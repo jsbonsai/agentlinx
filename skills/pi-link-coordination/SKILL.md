@@ -85,6 +85,10 @@ may mean the compaction is still running.
 Compaction discards detail. What survives is whatever the summary keeps, so
 anything the target learned but has not written down or reported can be lost.
 
+### `link_discover`
+
+Searches for active pi-link hubs and sessions across the user's Tailscale tailnet and LAN. Returns a list of reachable machines, endpoints, hub names, and connected terminals/projects. When disconnected or seeking to coordinate with an agent on another machine, use `link_discover` to locate target endpoints.
+
 ---
 
 ## Callbacks
@@ -110,12 +114,13 @@ an A → B → C → A delegation chain.
 
 ---
 
-## Constraints
+## Constraints & Network Environment
 
-- **Localhost only.** All terminals run on the same machine.
+- **Multi-Machine & Multi-Codebase support.** Terminals can communicate across multiple machines over Tailscale or LAN, as well as on localhost.
+- **Machine & Project Awareness.** `link_list` and incoming message headers report the sender's host machine (e.g. `mbp-worker`) and project/codebase context.
 - **Cwd is a hint, not proof.** Same cwd does not prove the same workspace, branch,
-  or access. Paths named in a message are only text: they do not change the
-  receiver's cwd, and relative commands resolve from the receiver's own cwd.
+  or access—especially across different machines. Paths named in a message are only text: they do not change the
+  receiver's cwd, and relative commands resolve from the receiver's own cwd on its own machine.
 - **Names are identities.** The hub suffixes collisions, so the name you remember
   may not be the name that is connected; `link_list` shows the current one.
 - **Mixed-version meshes are unsupported.** Across the current protocol break, a
