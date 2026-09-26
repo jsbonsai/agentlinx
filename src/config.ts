@@ -225,8 +225,11 @@ export function resolveBindPlan(input: BindPlanInput = {}): BindPlan {
     }
   }
   if (networkMode === null) {
+    // An address named with no mode decided the mode, so it is also where the mode came from:
+    // reporting "default" for `--bind 0.0.0.0` told the operator nothing had been set.
+    // `defaulted` below still means "neither a mode nor an address was named".
     networkMode = explicitBindHost ? "lan" : DEFAULT_NETWORK_MODE;
-    modeSource = "default";
+    modeSource = explicitBindHost ? bindSource : "default";
   }
 
   // The documented precedence puts `--bind` / `OMP_LINK_BIND` above `OMP_LINK_NETWORK` and

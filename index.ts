@@ -1885,7 +1885,9 @@ export default function (pi: ExtensionAPI) {
         }
         const net = getNetworkInfo();
         lines.push(`  network            ${networkMode} · lan ${net.lanIps[0] || "none"} · tailscale ${net.tailscaleIp || "not detected"}`);
-        lines.push(`  bind decided by    ${linkNode ? linkNode.bindPlan.modeSource : bindPlan.modeSource} (unset networkMode means loopback: other machines cannot join)`);
+        // The extension's own plan, never the node's: index.ts hands its resolved mode to
+        // LinkNode as an option, so the node's plan always says "option".
+        lines.push(`  bind decided by    ${bindPlan.modeSource} (unset networkMode means loopback: other machines cannot join)`);
         // Re-read rather than reuse the load from activation: doctor must describe the file as
         // it is right now, including a fix the user just made.
         const configNow = loadConfig();
