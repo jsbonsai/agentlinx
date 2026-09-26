@@ -383,7 +383,7 @@ Revoke a device and all of its grants from inside the agent: /link revoke <devic
 It selects 14 event types: the pairing decisions (approved, denied, both rejections), the
 four grant lifecycle events, `exec_executed`, `exec_blocked`, `file_transfer_received`,
 `permissions_updated`, `device_revoked`, `authorization_denied`. `--limit` clamps to
-1..500, default 20; `--json` emits `{auditLog, exists, total, shown, entries}`.
+1..500, default 20; `--json` emits `{auditLog, exists, total, shown, entries}`, except when `audit.log` does not exist, where the object is `{auditLog, exists: false, entries: []}` and `total`/`shown` are absent — branch on `exists`, not on the key count.
 
 Inside the agent:
 
