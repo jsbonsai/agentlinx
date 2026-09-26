@@ -2287,7 +2287,17 @@ export class LinkNode {
     // `rejectUnauthorized: false` the `checkServerIdentity` callback never runs. Record it so
     // the operator can see that this session relies on the post-handshake SPKI check in
     // `ws.on("open")` rather than on the TLS layer.
-    if (effectiveFingerprint && !willVerifyServerIdentity({
+    //
+    // Except for a pin on this device's own fingerprint: that is a sibling terminal's room
+    // (index.ts and the MCP server pin `identity.fingerprint` for every sibling join and
+    // succession), there is never a paired record for self, and an "investigate" line on every
+    // such join buried the event's real case — a typed fingerprint on a first join. The pin is
+    // still enforced, fail-closed, after the handshake. It is not anchored on our own certificate
+    // instead: an impostor would then be refused inside TLS with a bare chain error, which the
+    // hosts do not classify as a pin mismatch and which writes no `hub_pin_mismatch`.
+    const pinIsOwnDevice = this.pinnedHubFingerprint !== null
+      && this.pinnedHubFingerprint === normalizeFingerprint(this.identity.fingerprint);
+    if (effectiveFingerprint && !pinIsOwnDevice && !willVerifyServerIdentity({
       pinnedFingerprint: effectiveFingerprint,
       caCertPem,
       allowUnpaired: !effectiveFingerprint,
