@@ -1,6 +1,7 @@
-import { test, describe } from "node:test";
+import { test, describe, after } from "node:test";
 import assert from "node:assert";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import * as audit from "../../src/audit.js";
@@ -15,6 +16,20 @@ import * as audit from "../../src/audit.js";
 // `src/` or `index.ts` must be a declared member.
 
 const repoRoot = path.join(new URL(".", import.meta.url).pathname, "..", "..");
+
+let tmpDirs = [];
+function mkTmp(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+after(() => {
+  audit.closeAuditLog();
+  audit.setCustomAuditLogPath(null);
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+  tmpDirs = [];
+});
 
 function readSources() {
   const files = [];
@@ -124,9 +139,21 @@ describe("REGRESSION R75: AuditEventType really is the closed union the docs cla
   });
 
   test("appendAuditLog still accepts an undeclared string (the union is documentation, not a lock)", () => {
-    // Pinned so nobody reads the union as a runtime guard and starts trusting it for security.
-    assert.strictEqual(typeof audit.appendAuditLog, "function");
-    assert.ok(audit.AuditEventType === undefined, "the union is a type, not a runtime value");
+    // Pinned so nobody reads the union as a runtime guard and starts trusting it for security:
+    // a type nothing declares is written and read back like any other. A type alias has no
+    // runtime presence, so only the round trip can show that no allow-list grew in front of it.
+    const dir = mkTmp("f11-undeclared-");
+    const file = path.join(dir, "audit.log");
+    audit.setCustomAuditLogPath(file);
+    const timestamp = Date.now();
+    audit.appendAuditLog({ type: "not_a_declared_type", timestamp, marker: "f11" });
+    audit.closeAuditLog();
+
+    const written = audit.readAuditLogs(10).filter((r) => r.type === "not_a_declared_type");
+    assert.strictEqual(written.length, 1, "an undeclared type must be appended, not dropped");
+    assert.strictEqual(written[0].timestamp, timestamp);
+    assert.strictEqual(written[0].marker, "f11");
+    assert.ok(!declared.has("not_a_declared_type"), "test setup: the type must really be undeclared");
   });
 });
 
