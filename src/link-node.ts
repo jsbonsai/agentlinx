@@ -3265,7 +3265,15 @@ export class LinkNode {
       version: PROTOCOL_VERSION,
       // Stamped so a client can tell the hub's membership attestation from a peer's own status
       // frame relayed through the hub. Without it the two are indistinguishable on the wire.
-      id: `terms-${Date.now()}`,
+      //
+      // Must be unique per broadcast, so it is a uuid and not a timestamp: the inbound gate
+      // deduplicates on `id`, and `broadcastTerminalList()` fires several times inside one
+      // millisecond during churn (evict-superseded -> socket-close -> broadcast, then the
+      // newcomer's client_hello -> broadcast). Two frames stamped in the same millisecond
+      // collapse into one on every receiving peer, which is left holding a stale roster that
+      // omits a terminal the hub already considers live — and `resolveExpectedResponder` reads
+      // that roster, so the peer then refuses to address a terminal that is actually there.
+      id: `terms-${crypto.randomUUID()}`,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
       status: { terminals: list },
