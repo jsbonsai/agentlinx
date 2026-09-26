@@ -169,7 +169,7 @@ describe("OMP-LINK v5 Integration: Loopback Mesh & Node Coordination", () => {
     assert.match(ungrantedRes.error, /No active execution grant found/);
 
     // 2. Grant single-use permission on hub, for this client's agent instance
-    createExecGrant(client.identity.principalId, client.agentInstanceId, "client-secondary", {
+    createExecGrant(client.identity.principalId, client.agentInstanceId, "client-secondary", { allowUnboundCommand: true,
       maxUses: 1,
       durationMs: 10_000,
     });

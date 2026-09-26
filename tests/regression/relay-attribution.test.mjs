@@ -153,7 +153,7 @@ describe("REGRESSION R51: relayed traffic is authorized and audited as its real 
       attacker.identity.principalId,
       attacker.agentInstanceId,
       "f2-attacker",
-      { maxUses: 1, durationMs: 20_000 },
+      { allowUnboundCommand: true, maxUses: 1, durationMs: 20_000 },
     );
 
     const res = await attacker.executeRemoteRpc("f2-victim", "exec", {

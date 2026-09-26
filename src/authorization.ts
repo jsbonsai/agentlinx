@@ -176,8 +176,26 @@ export function createExecGrant(
      * the operator's real `~/.omp`.
      */
     customOmpDir?: string;
+    /**
+     * Must be explicitly `true` to create a grant with NO command digest. An undigested grant
+     * authorises any command the peer chooses, because `checkAndConsumeExecGrant` can only
+     * compare a digest that exists. Callers that mean a bound grant pass `command`; callers
+     * that knowingly mean "anything" pass `allowUnboundCommand: true`. Anything else is a
+     * caller bug and throws rather than silently widening the grant.
+     */
+    allowUnboundCommand?: boolean;
   } = {},
 ): ExecGrant {
+  if (!(typeof options.command === "string" && options.command.trim()) && options.allowUnboundCommand !== true) {
+    throw new Error(
+      "createExecGrant: a grant without a command digest authorises ANY command the peer "
+      + "chooses for the grant's lifetime. Pass `command` for a bound grant, or "
+      + "`allowUnboundCommand: true` to mean it.",
+    );
+  }
+  // Trim before digesting, so a whitespace-only `command` is read as "no command" rather than
+  // as a binding to the empty string — which would match nothing useful and say nothing true.
+  const boundCommand = typeof options.command === "string" ? options.command.trim() : "";
   // Replace only this agent instance's grant; sibling terminals on the same device keep theirs.
   revokeGrantsForPrincipal(principalId, agentInstanceId, "Replaced by new grant");
 
@@ -187,8 +205,8 @@ export function createExecGrant(
   // human-paced event and `getTimings` is memoised per directory, so this is not a hot read.
   const durationMs = options.durationMs ?? getTimings(options.customOmpDir).grantDefaultMs;
   const maxUses = options.maxUses ?? DEFAULT_GRANT_MAX_USES;
-  const commandDigest = options.command
-    ? crypto.createHash("sha256").update(options.command.trim()).digest("hex")
+  const commandDigest = boundCommand
+    ? crypto.createHash("sha256").update(boundCommand).digest("hex")
     : undefined;
 
   const grant: ExecGrant = {

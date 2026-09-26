@@ -1560,14 +1560,44 @@ export default function (pi: ExtensionAPI) {
           return;
         }
 
+        // The grant machinery binds a sha256 command digest and refuses any command that does
+        // not match it — but only when a digest was recorded. No caller ever recorded one, so
+        // `commandDigest` was `undefined`, the comparison was skipped, and a grant nominally
+        // bound to "one command" authorised whatever the peer chose at the moment it fired. A
+        // digest is now mandatory unless the operator says, in as many words, "any command".
+        const boundCommand = typeof inv.flags.command === "string" ? inv.flags.command.trim() : "";
+        const unbound = inv.flags.unbound === true;
+        if (boundCommand && unbound) {
+          ctx.ui.notify(
+            "`--command` and `--unbound` contradict each other. Nothing was granted.",
+            "warning",
+          );
+          return;
+        }
+        if (!boundCommand && !unbound) {
+          ctx.ui.notify(
+            "A command grant must be bound to the exact command it authorises.\n"
+            + `  /link grant ${target} --command "npm test"\n`
+            + "An unbound grant authorises ANY command the peer chooses for its lifetime. If you "
+            + "mean that, say so:\n"
+            + `  /link grant ${target} --unbound\n`
+            + "Nothing was granted.",
+            "warning",
+          );
+          return;
+        }
+
         createExecGrant(matched.principalId, peer.agentInstanceId, matched.deviceName, {
           workspaceId,
+          command: boundCommand || undefined,
+          allowUnboundCommand: unbound,
           durationMs,
           maxUses: uses,
         });
         ctx.ui.notify(
           `Command grant issued to "${matched.deviceName}" (agent ${peer.name}).\n`
           + `  workspace ${workspaceId} · ${Math.ceil(durationMs / 60000)}m · ${uses} use(s)\n`
+          + `  command ${boundCommand ? `"${boundCommand}" (sha256-bound)` : "ANY (--unbound)"}\n`
           + `  ${MUTATION_GUARD_ADVISORY}`,
           "warning",
         );

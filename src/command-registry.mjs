@@ -217,11 +217,18 @@ export const COMMANDS = Object.freeze([
   command({
     name: "grant",
     surface: "agent",
-    usage: "grant <device>",
+    usage: "grant <device> --command <cmd> | --unbound",
     summary: "Grant single-use remote exec to a paired device",
-    details: ["The grant is bound to this agent instance, one workspace and one command digest."],
+    details: [
+      "The grant is bound to this agent instance, one workspace and one command digest.",
+      "`--command` names the exact command; its sha256 is recorded and every execution is",
+      "compared against it. `--unbound` records no digest and therefore authorises ANY command",
+      "the peer chooses for the grant's lifetime - it is local-user access, and must be explicit.",
+    ],
     flags: [
       flag("--workspace", "value", "Workspace the grant is bound to", "id"),
+      flag("--command", "value", "Exact command this grant authorises (sha256-bound)", "cmd"),
+      flag("--unbound", "boolean", "Authorise any command (no digest). Explicit and dangerous", null),
       flag("--for", "value", "Lifetime, e.g. 10m (default 10m)", "duration"),
       flag("--uses", "value", "Number of executions (default 1)", "n"),
     ],

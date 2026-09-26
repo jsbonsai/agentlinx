@@ -1889,9 +1889,16 @@ export class LinkNode {
           command: req.params?.command,
         });
 
+        // The grant's workspace binding has to mean something for `exec` too. Resolving it the
+        // same way the inspection actions do keeps "confined to workspace X" from being a label
+        // on a command that then ran in whatever `workspaceRoot` happened to be.
+        const execWsId = req.params?.workspace || "default";
+        const execWsPolicy = getRegisteredWorkspace(execWsId);
+        const execCwd = execWsPolicy ? execWsPolicy.canonicalRoot : this.workspaceRoot;
+
         exec(
           req.params?.command || "",
-          { cwd: this.workspaceRoot, timeout: 15_000 },
+          { cwd: execCwd, timeout: 15_000 },
           (err, stdout, stderr) => {
             if (err) {
               sendRes(false, undefined, stderr || err.message);

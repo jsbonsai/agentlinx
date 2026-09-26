@@ -527,7 +527,7 @@ describe("tunables: handshake, transfer and grant deadlines are read from link.j
     const grantDir = fs.mkdtempSync(path.join(root, "grant-"));
     writeTimings(grantDir, { grantDefaultMs: 5_000 });
 
-    const grant = createExecGrant(GRANT_PRINCIPAL, "agent-timings", "timings-peer", { customOmpDir: grantDir });
+    const grant = createExecGrant(GRANT_PRINCIPAL, "agent-timings", "timings-peer", { allowUnboundCommand: true, customOmpDir: grantDir });
     const lifetimeMs = grant.expiresAt - grant.createdAt;
     assert.ok(
       Math.abs(lifetimeMs - 5_000) <= 50,
@@ -536,7 +536,7 @@ describe("tunables: handshake, transfer and grant deadlines are read from link.j
     assert.notStrictEqual(lifetimeMs, DEFAULT_TIMINGS.grantDefaultMs);
 
     // An explicit duration still wins: the tunable is the default, not a ceiling.
-    const explicit = createExecGrant(GRANT_PRINCIPAL, "agent-explicit", "timings-peer", {
+    const explicit = createExecGrant(GRANT_PRINCIPAL, "agent-explicit", "timings-peer", { allowUnboundCommand: true,
       customOmpDir: grantDir,
       durationMs: 30_000,
     });
