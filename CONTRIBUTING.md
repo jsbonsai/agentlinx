@@ -50,6 +50,11 @@ npm run ci               # typecheck + all four suites; run before every commit
 - **A new test must fail before your fix and pass after it.** If it passes unfixed it pins nothing.
   Denial paths matter more than happy paths: a suite that only pairs with `FULL_PERMISSIONS` cannot
   detect an authorization bypass.
+- **A few regression cases listen off loopback or sweep the LAN** (a real `lan` bind on `0.0.0.0`,
+  the real `link_discover` broadcast) and skip by default so a local run never reaches other hosts
+  on your network. Set `OMP_LINK_TEST_NETWORK=1` to run them locally; they also open automatically
+  when `CI=true` (GitHub Actions sets this), since its jobs run on throwaway VMs. Both files read
+  the shared gate in `tests/helpers/network-opt-in.mjs` rather than the variable directly.
 
 Hygiene that bites:
 

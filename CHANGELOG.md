@@ -48,11 +48,16 @@ defaults and commands changed: **read the breaking changes before upgrading.**
   capability granted it to every peer behind the hub. Now `rpc_request`, `compact_request` and
   file transfers relayed through the hub are checked against the receiving machine's own paired
   record of the originating device; with no record they are refused and audited
-  `authorization_denied`. Terminals on one device keep full access to each other, and chat and
-  direct messages stay room-wide by design. **Who is affected:** rooms of three or more devices
-  where a non-hub peer inspected, compacted or sent files to another client. **Migration: pair
-  those two devices directly (one hosts, the other joins and is approved), then grant the
-  capability on the receiving side with `/link devices allow`.** Exec grants are consumed against
+  `authorization_denied`. Terminals on one device keep full access to each other **only through
+  their own hub** — through a foreign hub a sibling has no paired record for itself and is refused
+  like any other unpaired origin — and chat and direct messages stay room-wide by design.
+  **Who is affected:** rooms of three or more devices where a non-hub peer inspected, compacted or
+  sent files to another client, *and* two terminals of one device that both joined a room hosted
+  elsewhere, which can no longer inspect, compact or send files to each other through that hub (a
+  device cannot pair with itself, so there is no record to grant). **Migration: for two distinct
+  devices, pair them directly (one hosts, the other joins and is approved), then grant the
+  capability on the receiving side with `/link devices allow`; for two terminals of one device,
+  host the room on that device instead.** Exec grants are consumed against
   the origin's `(principal, agent instance)`, and a grant issued to a hub's agent instance can
   now actually be used by it.
 - **MCP `link_status`: `attach.sasAvailable` replaces `attach.sasCode` (F12).** The pairing code
@@ -139,6 +144,74 @@ defaults and commands changed: **read the breaking changes before upgrading.**
   every remaining chunk into a refusal already given (about 800 redundant `authorization_denied`
   lines for one refused 50 MB transfer); the caller now gets the receiver's actual refusal, an
   ack timeout, or the disconnect reason, instead of a generic "peer is no longer reachable".
+- **The state-directory deny (F5, above) now runs on the path that is actually streamed.**
+  `path.resolve` leaves a backslash as an ordinary filename character on POSIX, while the path
+  `sendFile` streams had already had its separators normalised — so `.omp\paired-devices.json`,
+  an absolute backslash path, or `x/..\.omp\audit.log` passed the deny and were sent, defeating
+  the exact exfiltration F5 was meant to close. The deny is now checked on the same
+  separator-normalised, realpath-resolved path that is streamed, and again on its
+  `realpath.native` form.
+- **A refusal can no longer be refused in turn.** A client used to answer *every* refused frame
+  in the relayed origin's direction, including a `chat`, `direct_message` or `status_update` —
+  as an `"[Access Denied]"` chat with a fresh id. Two clients that had each denied their hub
+  `message` (which every terminal of one device shares) then refused each other's refusal, back
+  and forth at network speed: one send produced about 20,000 `authorization_denied` lines a
+  second and tens of megabytes of `audit.log` within seconds, stopping only when one side
+  disconnected. A refusal is now sent only for a request that waits for an answer
+  (`rpc_request`, `compact_request`, a transfer's `file_offer`/`file_chunk`) and only once per
+  request; a `chat`, `direct_message` or `status_update` refusal is still audited but gets no
+  reply.
+- **`/link off`, `/link create`, and `/link join` naming or picking an address now clear a
+  pin-mismatch `Blocked` state.** A remembered room whose host key changed (`/link on`, or the
+  `--link` startup path) used to leave the terminal `Blocked` even after standing down, hosting,
+  or joining a different room — every link tool kept refusing with the old room's mismatch text,
+  and only a restart cleared it. The block belongs to the room that mismatched: standing down or
+  choosing another room now ends it; retrying the *same* remembered room keeps it blocked until
+  that room verifies.
+- **A remembered host presenting a different key is a pin mismatch whatever its certificate's
+  dates.** Classification used to depend on the bare TLS chain-trust code, which deliberately
+  excludes `CERT_HAS_EXPIRED`/`CERT_NOT_YET_VALID` (the same certificate merely past its date is
+  not a different host) — but OpenSSL can also report one of those two codes for an *impostor's*
+  key once it is wrapped in an expired or not-yet-valid certificate, letting that impostor evade
+  `hub_pin_mismatch` and the `Blocked` card and read as an ordinary, unaudited connection
+  failure. The presented certificate's key now decides whenever it can be read, whatever the TLS
+  code; only when no certificate could be read at all does the bare chain-trust code decide.
+- **A file transfer now stops only on the receiver's refusal or the loss of the target's own
+  link.** The previous fix (above) stopped a stream as soon as its pending ack entry
+  disappeared, which also happened when the ack timer — armed before the first chunk — expired
+  mid-stream on a slow link (`fileAckTimeoutMs` capped the *whole* transfer instead of just the
+  wait for the final ack), and when a hub rejected every pending entry of a principal because a
+  different terminal of the same device disconnected, aborting a transfer to a live sibling and
+  naming the wrong peer in the error. The ack timer now arms after the last chunk, and a hub's
+  pending file ack is bound to the target terminal's `agentInstanceId`, so a sibling's disconnect
+  no longer touches it.
+- **Default-named sibling terminals get routing names distinct from the hub and each other.**
+  `uniqueDisplayName` never compared a joining terminal against the hub's own `terminalName`, so
+  in the default configuration (every terminal of a device names itself the same way) the first
+  sibling kept the hub's name and the router read that name as the hub itself — every reply
+  addressed to that sibling was swallowed by the hub. A third terminal also collided with the
+  second's `@<fp6>` suffix, since siblings share the fingerprint. The hub's own name now counts
+  as taken, and a repeated collision is disambiguated further, to `<name>@<fp6>-2`, `-3`, and so
+  on.
+- **The two LAN/discovery regression cases gated behind `OMP_LINK_TEST_NETWORK=1` now also run
+  in CI.** No CI job or npm script ever set that variable, so a real `lan` bind and the real LAN
+  discovery sweep were skipped on every push and pull request since it was introduced. The
+  shared gate (`tests/helpers/network-opt-in.mjs`) now also opens under `CI=true`, which GitHub
+  Actions sets on its throwaway runners; local and sandbox runs are unaffected.
+- **A frame addressed by name to a sibling terminal reaches that terminal.** Before, a hub
+  sharing its principal with an unnamed sibling answered a sibling-to-sibling request itself and
+  the reply was lost; routing reads the frame's `to` name to pick the right live connection
+  among several holding the same principal (see the naming fix above for the default
+  configuration, where this used to matter for every setup).
+- **A client's relayed refusal reaches the requester directly, and only for a request that
+  expects an answer.** `rpc_request`, `compact_request` and a transfer's `file_offer`/
+  `file_chunk` are addressed back to the frame's real origin, not the hub, so a denied relayed
+  action fails at once instead of after `rpcTimeoutMs`/`compactTimeoutMs`/`fileAckTimeoutMs`. A
+  refused `chat`, `direct_message` or `status_update` gets no reply at all (see the denial-loop
+  fix above) — only `authorization_denied` on the receiving machine.
+- `omp-link shared` and `/link shared` list `pairing_rate_limited` and
+  `hub_claimed_known_identity_unverified` among their event types; the CLI's peer column falls
+  back to `hubPrincipalId` or `remoteAddress` for them instead of printing `(unknown peer)`.
 
 #### Docs
 
@@ -153,6 +226,22 @@ defaults and commands changed: **read the breaking changes before upgrading.**
   `docs/security.md` now describe the remembered-host pin-mismatch fix above, and the audit
   table's `hub_pin_mismatch` and `hub_claimed_known_identity_unverified` rows name their new and
   previously-undocumented fields (`tlsErrorCode`, `inviteSecretSent`).
+- A final review pass found the relayed-origin model was still misdescribed after the docs above:
+  a relayed request needs **both** this machine's own record of the hub **and** its record of
+  the true origin, not the origin's record alone, and a sibling's full access holds only when
+  the hub relaying the frame is also that device. `SECURITY.md` §2, `docs/security.md`,
+  `docs/concepts.md`, `README.md` and `AGENTS.md` invariant 1 now say so, `SECURITY.md` §2 states
+  plainly that this attribution trusts the hub's own attestation (a malicious hub can act as any
+  device on its roster with the permissions this machine granted that device), and the
+  `SECURITY.md`/`AGENTS.md` passages that still named the `omp-link` CLI as a surface for
+  `create`/`join`/`accept` (which it refuses) now name `/link` instead. The status card's
+  `UNBOUND: any command` marking, and the CLI receipt's `hubPrincipalId`/`remoteAddress` peer
+  fallbacks, are now documented where they previously were not. `docs/troubleshooting.md` and
+  `docs/getting-started.md` drop "nothing was sent"-style overclaims where mutual TLS had, in
+  fact, already sent this machine's own certificate, and describe the round-4 fixes above: no
+  `"[Access Denied]"` reply for a refused chat/status update, how a `Blocked` state now clears,
+  and the date-independent pin-mismatch rule. `docs/scenarios.md` covers a third sibling's
+  `-2` suffix. The feature-request issue template no longer names a "Mutation Guard" (F4).
 
 ## 3.5.0 — 2026-09-10
 
