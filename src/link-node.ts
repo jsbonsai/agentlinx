@@ -43,6 +43,7 @@ import {
   type RpcRequestMsg,
   type RpcResponseMsg,
   parseWireMessage,
+  sanitizePeerText,
   HANDSHAKE_MESSAGE_TYPES,
 } from "./protocol-schema.js";
 
@@ -168,6 +169,18 @@ const CLOSE_CODE_SUPERSEDED = 4409;
  * resolve to "no extra root to protect" — the workspace containment check in
  * `validateOutboundFile` still applies.
  */
+/**
+ * A peer-authored command string, made safe for the audit log. `params` is not one of the
+ * `PEER_TEXT_FIELDS` the wire parser sanitises, so an `rpc_request` carries its command through
+ * untouched; `omp-link shared` then renders that field to the operator's terminal. Without this
+ * the audit tool becomes the delivery mechanism for screen clears, cursor moves, OSC title
+ * changes and forged lines chosen by the peer it is reporting on.
+ */
+function peerCommandForLog(command: unknown): string | undefined {
+  if (command === undefined || command === null) return undefined;
+  return sanitizePeerText(String(command));
+}
+
 function safeGetOmpDir(): string | null {
   try {
     return getOmpDir();
@@ -1890,7 +1903,7 @@ export class LinkNode {
             timestamp: Date.now(),
             principalId: callerPrincipalId,
             peer: callerDisplayName,
-            command: req.params?.command,
+            command: peerCommandForLog(req.params?.command),
             reason: grantCheck.reason,
           });
           sendRes(false, undefined, grantCheck.reason);
@@ -1902,7 +1915,7 @@ export class LinkNode {
           timestamp: Date.now(),
           principalId: callerPrincipalId,
           peer: callerDisplayName,
-          command: req.params?.command,
+          command: peerCommandForLog(req.params?.command),
         });
 
         // The grant's workspace binding has to mean something for `exec` too. Resolving it the

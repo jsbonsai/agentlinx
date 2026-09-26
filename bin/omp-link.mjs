@@ -572,13 +572,18 @@ function runShared(flags) {
   for (const record of entries) {
     const when = new Date(record.timestamp || 0).toISOString().replace("T", " ").slice(0, 19);
     // permissions_updated / device_revoked key the device as `target`, not `principalId`.
-    const who = record.principalId || record.peerPrincipalId || record.from || record.device || record.target || "(unknown peer)";
+    const who = plainLine(
+      record.principalId || record.peerPrincipalId || record.from || record.device || record.target || "(unknown peer)",
+      128,
+    );
     const what = [
-      record.workspaceId && `workspace=${record.workspaceId}`,
-      record.action && `action=${record.action}`,
-      record.command && `command=${String(record.command).slice(0, 60)}`,
-      record.filename && `file=${record.filename}`,
-      record.reason && `reason=${record.reason}`,
+      record.workspaceId && `workspace=${plainLine(record.workspaceId, 64)}`,
+      record.action && `action=${plainLine(record.action, 64)}`,
+      // Every field below is peer-authored. A record written by an older build may already hold
+      // raw escape sequences, so the renderer strips them too rather than trusting the log.
+      record.command && `command=${plainLine(record.command, 60)}`,
+      record.filename && `file=${plainLine(record.filename, 128)}`,
+      record.reason && `reason=${plainLine(record.reason, 200)}`,
     ]
       .filter(Boolean)
       .join(" ");

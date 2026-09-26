@@ -251,8 +251,14 @@ export function sanitizeDisplayName(name: string): string | null {
 const PEER_TEXT_FIELDS = ["error", "reason", "text"] as const;
 const MAX_PEER_TEXT_LENGTH = 2_000;
 
-/** Strip control characters and ANSI escapes, and bound the length. Never throws. */
-function sanitizePeerText(value: string): string {
+/**
+ * Strip control characters and ANSI escapes, and bound the length. Never throws.
+ *
+ * Exported: `parseWireMessage` applies it to `error`/`reason`/`text`, but a peer also controls
+ * strings that arrive inside an `rpc_request`'s `params` bag and are written straight into the
+ * audit log. Anything a peer authored that can reach a terminal must pass through here.
+ */
+export function sanitizePeerText(value: string): string {
   return value
     .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "")

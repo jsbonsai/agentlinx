@@ -3,6 +3,7 @@ import { type DevicePermissions, savePairedDevice, getPairedDevice } from "./ide
 import { type ApplicationMessage } from "./protocol-schema.js";
 import { type ConnectionContext } from "./connection-state.js";
 import { appendAuditLog } from "./audit.js";
+import { sanitizePeerText } from "./protocol-schema.js";
 import { getTimings } from "./config.js";
 
 export interface ExecGrant {
@@ -322,7 +323,7 @@ export function checkAndConsumeExecGrant(
     agentInstanceId,
     remainingUses: grant.remainingUses,
     workspaceId,
-    command: command ? `${command.slice(0, 32)}...` : undefined,
+    command: command ? sanitizePeerText(String(command).slice(0, 32)) : undefined,
   });
 
   if (grant.remainingUses <= 0) {

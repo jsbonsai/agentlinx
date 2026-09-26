@@ -55,6 +55,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
+import { sanitizePeerText } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
   readAuditLogs,
@@ -148,6 +149,17 @@ const RECEIPT_EVENT_TYPES: Record<string, true> = {
   hub_pin_mismatch: true,
   hub_claimed_known_identity_unverified: true,
 } satisfies Partial<Record<AuditEventType, true>>;
+
+/**
+ * One printable line from a receipt field a peer may have authored. The receipt is rendered
+ * from the audit log, and a log written by an older build can already hold raw escape sequences,
+ * so the renderer strips them rather than trusting what it reads. `sanitizePeerText` removes
+ * CSI/OSC and C0/C1 but keeps TAB and LF, which would break this one-record-per-line layout,
+ * so those are folded to spaces.
+ */
+function receiptField(value: unknown, max = 28): string {
+  return sanitizePeerText(String(value ?? "")).replace(/[\x09\x0a\x0d]/g, " ").slice(0, max);
+}
 
 /**
  * Turn what a human types into `host:port`. A missing port is the common case and means the
@@ -1672,7 +1684,7 @@ export default function (pi: ExtensionAPI) {
         }
         const lines = recent.map((e) => {
           const when = new Date(Number(e.timestamp)).toISOString().slice(11, 19);
-          const who = String(e.peer || e.displayName || e.principalId || e.target || e.from || "unknown").slice(0, 28);
+          const who = receiptField(e.peer || e.displayName || e.principalId || e.target || e.from || "unknown");
           return `  ${when}Z ${String(e.type).padEnd(28)} ${who}`;
         });
         ctx.ui.notify(
