@@ -79,11 +79,6 @@ defaults and commands changed: **read the breaking changes before upgrading.**
   by typed address or a discovery pick trusts whoever answers once that endpoint approves. Make
   a first join with the full line `/link invite` prints, which carries the host's fingerprint
   (`SECURITY.md` §8).
-- **A key change on a remembered host is reported as a TLS error, not a pin mismatch.** The
-  stored certificate is the connection's only CA, so node refuses the new key during chain
-  verification (`self-signed certificate`) before omp-link's own check runs: the refusal is
-  real, but it is not audited `hub_pin_mismatch` and does not show the blocked card. Treat that
-  error as a mismatch ([docs/troubleshooting.md](docs/troubleshooting.md#pin-mismatch)).
 
 #### Fixed
 
@@ -117,6 +112,33 @@ defaults and commands changed: **read the breaking changes before upgrading.**
 - Seven identity and lock events that were emitted without being declared are now in the
   closed `AuditEventType` union, fifteen undocumented types are in the `docs/security.md` table,
   and a test keeps union, emitters and table in step.
+- **A remembered host whose key changed is now a pin mismatch, not a silent TLS error.** The
+  stored certificate is the connection's only CA, so node still refuses the new key inside chain
+  verification before omp-link's own checks run — but `connectToHub` now recognises that failure
+  as the pin mismatch it is: it audits `hub_pin_mismatch` (a new `tlsErrorCode` field names the
+  chain-trust error; `actualFingerprint` is the presented certificate, read off the socket when
+  it can be) and rejects with the same "SPKI fingerprint mismatch" wording an ordinary mismatch
+  gets, so `/link` shows `Blocked` and the MCP server reports the identity change instead of an
+  unreachable room to retry. An expired certificate or a transport error is unaffected.
+- `/link doctor`'s "bind decided by" line now names the channel that actually decided the bind —
+  the flag, environment variable or config option that supplied an address — instead of always
+  reporting `option` once a node exists, or `default` for an address-derived mode before one
+  does; a terminal launched with `--bind 0.0.0.0` no longer reads as running on the default.
+- `/link doctor` prints an `AUDIT LOG MODE` line, with how to fix it, whenever the audit log's
+  mode could not be tightened to `0600` — previously this surfaced only as a writability check,
+  so a log other users could read showed nothing wrong as long as writes still succeeded (F13
+  follow-up).
+- MCP guidance (`link_status`, `link_send`, `link_discover`, `omp-link-mcp --help`, and every
+  "no room"/"host is down"/"pinned identity changed" detail) now tells the user to run
+  `/link create <name>`, `/link join <ip:port>` or `/link on` **in an omp or pi terminal**,
+  instead of `omp-link create`/`omp-link join`/`omp-link on`, which the CLI refuses.
+- The grant advisory (`MUTATION_GUARD_ADVISORY`) no longer names a "Mutation Guard": it says
+  plainly that the command runs verbatim through the shell, nothing filters or checks it, and
+  the grant is the only control.
+- `sendFile` stops streaming a transfer once the receiver has refused it, instead of pushing
+  every remaining chunk into a refusal already given (about 800 redundant `authorization_denied`
+  lines for one refused 50 MB transfer); the caller now gets the receiver's actual refusal, an
+  ack timeout, or the disconnect reason, instead of a generic "peer is no longer reachable".
 
 #### Docs
 
@@ -124,6 +146,13 @@ defaults and commands changed: **read the breaking changes before upgrading.**
   (auto-hosting, batched delivery, a "Mutation Guard", peers' context usage, pin enforcement,
   grant visibility) were corrected. `SECURITY.md` states the relayed-origin model and the joiner
   limitation.
+- A second pass caught two copies the first missed: `AGENT.md` still claimed `/link peers` and
+  `link_list` show agent state and context usage (neither does) and a 5-minute invite (it is 2),
+  and both shipped `SKILL.md` files still named the "Mutation Guard" the advisory text no longer
+  mentions. `docs/mcp.md`, `docs/getting-started.md`, `docs/troubleshooting.md` and
+  `docs/security.md` now describe the remembered-host pin-mismatch fix above, and the audit
+  table's `hub_pin_mismatch` and `hub_claimed_known_identity_unverified` rows name their new and
+  previously-undocumented fields (`tlsErrorCode`, `inviteSecretSent`).
 
 ## 3.5.0 — 2026-09-10
 
@@ -136,7 +165,7 @@ Released the same day as 3.4.0, from the pass that followed it. **No wire change
 - **Liveness and TTL, where there was none.** There was previously no heartbeat, no TTL and no idle detection: a suspended laptop or a dropped Wi-Fi link left a socket that neither end noticed, and the hub kept naming a dead agent in `link_list` indefinitely. Now every authenticated connection is pinged each `heartbeatIntervalMs`; any inbound frame or pong counts as alive; a peer silent for `heartbeatIntervalMs * heartbeatMissesBeforeDrop` (30 s by default) is closed `4408`, audited `peer_liveness_timeout` and torn down through the ordinary path — grants revoked, transfers and pending requests failed with a real reason, roster rebroadcast. Clients run the mirror check against the hub (`clientHubSilenceTimeoutMs`, 45 s, audited `hub_liveness_timeout`) and go `disconnected`, which is what triggers local hub succession. The client's deadline is deliberately the longer of the two: a spurious takeover is worse than a briefly stale roster.
 - **A reconnecting terminal no longer appears twice.** A terminal returning after a crash, a sleep or a network flap presents the same `agentInstanceId`; the hub evicts its own stale connection (`4409 Superseded by a newer connection from the same agent`, audited `peer_connection_superseded`) instead of double-counting the agent, splitting routing by display name and keeping the dead connection's exec grants.
 - **`src/config.ts`: one place for configuration and tunables.** `LinkConfig` (now carrying `configVersion`), `LinkTimings` with `DEFAULT_TIMINGS` and per-key floors, `loadConfig()` (never throws), `saveConfig()` and `getTimings()`. Ten timings that used to be `const`s scattered across four modules are now config keys, each read at its call site: `handshakeTimeoutMs`, `pairingWindowMs`, `heartbeatIntervalMs`, `heartbeatMissesBeforeDrop`, `clientHubSilenceTimeoutMs`, `rpcTimeoutMs`, `transferInactivityMs`, `transferAbsoluteMs`, `discoveryProbeMs` and `grantDefaultMs`. `discoveryProbeMs` also unifies every discovery sweep — `link_discover`, `/link scan` and the scan inside `/link join` — which each used to pass a different literal. **Retuning is a config edit, not a recompilation** — and the strings follow the setting: the close reason is now `Handshake timeout (<n>s)` and a stalled transfer aborts with `Absolute transfer timeout exceeded (<n>s)`, both interpolating the configured value instead of a baked-in `10s`/`120s`. Validation is per key with a floor, so one bad entry never poisons its neighbours.
-- **`omp-link-mcp`: omp-link stops being Pi-only.** A new MCP stdio server (`src/mcp-server.ts`, `bin/omp-link-mcp.mjs`) makes the mesh usable from **Claude Code CLI, Codex CLI and anything else that speaks MCP** — hand-rolled JSON-RPC 2.0 over stdio, **no new dependency** (`ws` is still the only runtime dep). Six tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`; parameter schemas are identical to the extension's and a regression test compares them. `link_compact` is deliberately excluded — compaction is meaningful only where the host exposes a compaction API for the agent's own context, and a tool that reports success while doing nothing is worse than an absent one. The server attaches to the room in `link.json`, re-attaches on a later call if a room appears while it runs, never hosts, never creates or joins a room, and never enables remote exec. `tools/list` works with the link down; every call made with no room names `omp-link create <name>` / `omp-link join <ip:port>`. It runs under bare `node` through a three-tier loader: Node 22.18+ type stripping, `tsx` when installed, or a re-exec with `--experimental-strip-types` for 22.6–22.17. Wiring for both hosts: [`docs/mcp.md`](docs/mcp.md).
+- **`omp-link-mcp`: omp-link stops being Pi-only.** A new MCP stdio server (`src/mcp-server.ts`, `bin/omp-link-mcp.mjs`) makes the mesh usable from **Claude Code CLI, Codex CLI and anything else that speaks MCP** — hand-rolled JSON-RPC 2.0 over stdio, **no new dependency** (`ws` is still the only runtime dep). Six tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`; parameter schemas are identical to the extension's and a regression test compares them. `link_compact` is deliberately excluded — compaction is meaningful only where the host exposes a compaction API for the agent's own context, and a tool that reports success while doing nothing is worse than an absent one. The server attaches to the room in `link.json`, re-attaches on a later call if a room appears while it runs, never hosts, never creates or joins a room, and never enables remote exec. `tools/list` works with the link down; every call made with no room names `/link create <name>` / `/link join <ip:port>`, run in an omp or pi terminal. It runs under bare `node` through a three-tier loader: Node 22.18+ type stripping, `tsx` when installed, or a re-exec with `--experimental-strip-types` for 22.6–22.17. Wiring for both hosts: [`docs/mcp.md`](docs/mcp.md).
 
 #### Changed
 
