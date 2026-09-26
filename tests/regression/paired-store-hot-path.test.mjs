@@ -10,6 +10,7 @@ import {
   DEFAULT_PERMISSIONS,
   loadPairedDevices,
   savePairedDevice,
+  getOrCreateDeviceIdentity,
 } from "../../src/identity.js";
 import { readAuditLogs, setCustomAuditLogPath, closeAuditLog } from "../../src/audit.js";
 
@@ -157,5 +158,140 @@ describe("REGRESSION R59: the inbound connection path never writes the paired st
     assert.ok(rec.lastSeen && rec.lastSeen > 1_600_000_000_001, "approval must record lastSeen");
     assert.ok(rec.lastAddress, "approval must record the address it paired from");
     await fresh.stop();
+  });
+});
+
+// ── R74: one client_hello, not four store reads (LHF 10) ───────────────────────────────────
+//
+// A single inbound `client_hello` used to read and JSON-parse the whole paired-devices file four
+// times: once for the display-name collision scan, once for the known-device lookup, once again
+// for the already-paired branch, and once in `handleHubInboundConnection`. The file embeds a full
+// PEM certificate per paired device, so ten paired devices meant tens of kilobytes parsed four
+// times per connection — the dominant cost of admission under reconnect churn.
+
+describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", () => {
+  let hubDir, peerDir, hub, peer;
+
+  before(async () => {
+    hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-hub-"));
+    peerDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-peer-"));
+    setCustomAuditLogPath(path.join(hubDir, "audit.log"));
+
+    hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "lhf10-hub" });
+    await hub.startHub();
+
+    const peerId = getOrCreateDeviceIdentity(peerDir);
+    peer = new LinkNode({ port: 0, customOmpDir: peerDir, terminalName: "lhf10-peer" });
+    savePairedDevice({
+      principalId: peerId.principalId,
+      fingerprint: peerId.fingerprint,
+      certPem: peerId.certPem,
+      deviceName: "lhf10-peer",
+      permissions: FULL_PERMISSIONS,
+      pairedAt: Date.now(),
+    }, hubDir);
+    // A few more paired devices so each parse carries real weight.
+    for (let i = 0; i < 4; i++) {
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-extra-"));
+      const id = getOrCreateDeviceIdentity(d);
+      savePairedDevice({
+        principalId: id.principalId,
+        fingerprint: id.fingerprint,
+        certPem: id.certPem,
+        deviceName: `idle-device-${i}`,
+        permissions: DEFAULT_PERMISSIONS,
+        pairedAt: Date.now(),
+      }, hubDir);
+    }
+  });
+
+  after(async () => {
+    try { await peer.stop(); } catch {}
+    try { await hub.stop(); } catch {}
+    closeAuditLog();
+    setCustomAuditLogPath(null);
+  });
+
+  test("the hello path loads the store once and threads it", () => {
+    // A runtime read-count would need to patch the `fs` namespace, which an ES module import
+    // binding does not allow from here, so the invariant is pinned structurally: the two
+    // functions that used to each reach for the file now take it as an argument and load at most
+    // once between them.
+    const src = fs.readFileSync(
+      path.join(new URL(".", import.meta.url).pathname, "../../src/link-node.ts"),
+      "utf8",
+    );
+    const body = (name) => {
+      const at = src.indexOf(`private ${name}(`);
+      assert.ok(at >= 0, `${name} not found`);
+      let depth = 0;
+      let i = src.indexOf("{", at);
+      const start = at; // include the parameter list: the threaded argument lives there
+      for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
+          depth--;
+          if (depth === 0) return src.slice(start, i + 1);
+        }
+      }
+      throw new Error(`unbalanced body for ${name}`);
+    };
+    const count = (hay, needle) => hay.split(needle).length - 1;
+
+    const hello = body("handleHubClientHello");
+    const unique = body("uniqueDisplayName");
+    assert.ok(
+      count(hello, "loadPairedDevices(") <= 1,
+      `handleHubClientHello loads the store ${count(hello, "loadPairedDevices(")} times; it must load once and pass it down`,
+    );
+    assert.ok(
+      count(unique, "loadPairedDevices(") <= 1,
+      `uniqueDisplayName loads the store ${count(unique, "loadPairedDevices(")} times; the caller passes it in`,
+    );
+    assert.match(hello, /pairedDevices\?\: Map<string, PairedDevice>/, "the hello must accept a threaded store");
+    assert.match(unique, /pairedDevices\?\: Map<string, PairedDevice>/, "the name scan must accept a threaded store");
+    // And the hello actually hands its loaded store to the name scan.
+    assert.match(hello, /uniqueDisplayName\([\s\S]*?store,?\s*\)/, "the loaded store must be passed to uniqueDisplayName");
+  });
+
+  test("the name-collision scan still sees the store it was handed", async () => {
+    // Two paired devices stored under one name: the newcomer must still be suffixed, proving the
+    // threaded map is the real store and not an empty stand-in.
+    const firstDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-first-"));
+    const firstId = getOrCreateDeviceIdentity(firstDir);
+    savePairedDevice({
+      principalId: firstId.principalId,
+      fingerprint: firstId.fingerprint,
+      certPem: firstId.certPem,
+      deviceName: "shared-routing-key",
+      permissions: FULL_PERMISSIONS,
+      pairedAt: Date.now(),
+    }, hubDir);
+
+    const clashDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-clash-"));
+    const clash = new LinkNode({ port: 0, customOmpDir: clashDir, terminalName: "shared-routing-key" });
+    const clashId = getOrCreateDeviceIdentity(clashDir);
+    savePairedDevice({
+      principalId: clashId.principalId,
+      fingerprint: clashId.fingerprint,
+      certPem: clashId.certPem,
+      deviceName: "shared-routing-key",
+      permissions: FULL_PERMISSIONS,
+      pairedAt: Date.now(),
+    }, hubDir);
+
+    const out = await clash.connectToHub(`wss://127.0.0.1:${hub.port}`, hub.identity.fingerprint);
+    assert.strictEqual(out.state, "authenticated");
+    assert.ok(await pollUntil(() => clash.isAuthenticated, 5_000));
+    const names = hub.getConnectedTerminalsList().map((t) => t.name);
+    assert.ok(
+      names.filter((n) => n === "shared-routing-key").length <= 1,
+      `two live connections share a routing key: ${names.join(", ")}`,
+    );
+    assert.ok(
+      names.some((n) => n.startsWith("shared-routing-key@")),
+      `the collision was not resolved with a suffix: ${names.join(", ")}`,
+    );
+    await clash.stop();
   });
 });

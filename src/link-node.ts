@@ -1014,6 +1014,9 @@ export class LinkNode {
     socket: WebSocket,
     peerCert: PeerCertificateInfo,
     agentInstanceId: string | undefined,
+    // The hello path already holds the store; making it re-read a file that embeds a full PEM per
+    // paired device just to answer "is this name taken?" was most of the admission cost.
+    pairedDevices?: Map<string, PairedDevice>,
   ): string {
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
     const key = (name: string): string =>
@@ -1028,7 +1031,8 @@ export class LinkNode {
       }
     }
     if (!taken) {
-      for (const [fp, device] of loadPairedDevices(this.customOmpDir)) {
+      const store = pairedDevices || loadPairedDevices(this.customOmpDir);
+      for (const [fp, device] of store) {
         if (fp !== canonicalFp && key(device.deviceName) === wanted) {
           taken = true;
           break;
@@ -1050,7 +1054,20 @@ export class LinkNode {
     return assigned;
   }
 
-  private handleHubClientHello(socket: any, ctx: ConnectionContext, msg: ClientHelloMsg, req?: any): void {
+  private handleHubClientHello(
+    socket: any,
+    ctx: ConnectionContext,
+    msg: ClientHelloMsg,
+    req?: any,
+    pairedDevices?: Map<string, PairedDevice>,
+  ): void {
+    // One read of the paired store for the whole hello. Before this, a single `client_hello` read
+    // and parsed the entire file — PEM certificate per paired device included — four times: once
+    // for the name-collision scan, once for the known-device lookup, once again for the
+    // already-paired branch, and once in `handleHubInboundConnection`. With ten paired devices
+    // that is tens of kilobytes parsed four times per connection, and it is the dominant cost of
+    // admission under reconnect churn.
+    const store = pairedDevices || loadPairedDevices(this.customOmpDir);
     ctx.helloReceived = true;
     const peerCert = ctx.peerCert!;
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
@@ -1068,12 +1085,13 @@ export class LinkNode {
     // know. For a paired device the authoritative name is the one stored locally when the
     // operator approved it; the wire name is honoured only for a device with no local record,
     // i.e. during pairing, which is the one case where it is the operator's own input.
-    const knownDevice = loadPairedDevices(this.customOmpDir).get(canonicalFp);
+    const knownDevice = store.get(canonicalFp);
     ctx.displayName = this.uniqueDisplayName(
       knownDevice?.deviceName || msg.displayName,
       socket,
       peerCert,
       msg.agentInstanceId,
+      store,
     );
 
     // Check one-time invite secret if provided.
@@ -1155,8 +1173,7 @@ export class LinkNode {
     }
 
     // Already paired device
-    const pairedDevices = loadPairedDevices(this.customOmpDir);
-    const paired = pairedDevices.get(canonicalFp);
+    const paired = store.get(canonicalFp);
 
     if (paired) {
       ctx.principalId = paired.principalId;
