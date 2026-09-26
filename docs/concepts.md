@@ -197,14 +197,20 @@ What the star *does* buy you:
   hub (`AGENTS.md` invariant 2).
 - Being the hub is a role, not a permission. A hub's `read_file` against a client is
   authorized against the capabilities *that client* stored for it. Both roles run
-  `gateInboundApplicationMessage`.
-- Relaying is not a permission either. When C asks B for a `read_file` through the hub, B
-  authorizes C's device against **B's own record of C** — the origin the hub attested — not
-  against B's record of the hub. The same holds for `compact_request` and file transfers. So
-  in a three-machine room, C can inspect B only if B and C have paired with each other
-  directly; granting the hub more does not reach past it. Terminals of one device (siblings)
-  have full access to each other. Chat and direct messages stay room-wide
-  (`SECURITY.md` §2).
+  `gateInboundApplicationMessage`, and that gate runs first even for a relayed frame — see next.
+- Relaying is not a permission either, but it does not bypass the gate above either. When C asks
+  B for a `read_file` through the hub H, the frame must first clear B's record of **H** (the
+  same gate any H-originated frame clears; a refusal here is audited against H, not C), and only
+  then does B separately authorize C's device against **B's own record of C** — the origin H
+  attested. Both records must allow it. The same holds for `compact_request` and file transfers.
+  So in a three-machine room, C can inspect B only if B's record of H allows it *and* B and C
+  have paired with each other directly; granting the hub more does not, by itself, reach past
+  it, and pairing directly does not either if B's record of H denies it. Terminals of one device
+  (siblings) have full access to each other **only when the hub relaying the frame is also that
+  device** — through a foreign hub a sibling has no paired record for "self" and is refused like
+  any other unpaired origin. Chat and direct messages stay room-wide (`SECURITY.md` §2). This
+  model trusts H's attestation of origin: a malicious hub can claim any of its roster as a
+  frame's origin and inherit whatever permissions this machine granted that principal.
 
 What it costs you: choose your host to be a machine you would trust with the contents of
 the conversation, because it has them.

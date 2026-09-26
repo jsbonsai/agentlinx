@@ -355,7 +355,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       attach = {
         phase: "unavailable",
         detail: blocked
-          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". Nothing was sent to it. Verify the new identity with the host operator, then re-pair by running \`/link join ${endpoint}\` in an omp or pi terminal on this machine; this server attaches to the room that join records.`
+          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". No application data was sent to it. Verify the new identity with the host operator, then re-pair by running \`/link join ${endpoint}\` in an omp or pi terminal on this machine; this server attaches to the room that join records.`
           : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the room is hosted (\`/link on\` in an omp or pi terminal on the host), then call any link tool again to retry.`,
       };
       logStderr(attach.detail);

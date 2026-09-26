@@ -27,15 +27,23 @@ grants it**. It is never sent by the peer and never inferred from a role: a hub'
 capabilities against a client come from that client's own
 `paired-devices.json`.
 
-The same holds for a request **relayed** through the hub. A client authorizes an
-`rpc_request`, `compact_request` or `file_offer`/`file_chunk` from another peer against its own
-record of *that peer's* device (the origin the hub attested), not against its record of the hub.
-A sibling terminal of this device has full permissions; an origin this machine has no record of
-is refused and audited `authorization_denied`. So granting the hub `readContent` does not let
-the other peers in the room read you: each of them needs its own record here, which exists only
-if its device and yours have paired directly. Chat and direct messages are the exception, by
-design: they are room-wide, gated by the hub's admission and your record of the hub
-([../SECURITY.md](../SECURITY.md) §2).
+The same holds for a request **relayed** through the hub, with one more condition first: the
+frame has to clear the ordinary inbound gate, which runs against **your own record of the hub**
+(a refusal there is audited against the hub's principal, not the origin's) before anything else
+runs. Only past that gate does a client separately authorize an `rpc_request`, `compact_request`
+or `file_offer`/`file_chunk` from another peer against its own record of *that peer's* device
+(the origin the hub attested). Both records must allow it. A sibling terminal of this device has
+full permissions only when the hub relaying the frame is also this device — through a foreign hub
+there is no paired record for "self", so the sibling is refused like any other origin with no
+record. An origin this machine has no record of is refused and audited `authorization_denied`.
+So granting the hub `readContent` does not let the other peers in the room read you: each of them
+needs its own record here, which exists only if its device and yours have paired directly, *and*
+your own record of the hub must allow the same capability. Chat and direct messages are the
+exception, by design: they are room-wide, gated by the hub's admission and your record of the hub
+([../SECURITY.md](../SECURITY.md) §2). This whole model trusts the hub to attest origin
+honestly — `originPrincipalId` is the hub's own claim, not something you can check independently,
+so a malicious hub can stamp any of its roster as a frame's origin and act with whatever
+permissions you granted that principal.
 
 | Capability | Permits the peer to | Gated frames / RPC actions | In `DEFAULT_PERMISSIONS` |
 |---|---|---|---|
@@ -240,8 +248,8 @@ does not exist — so such a grant authorises any command for its lifetime. That
 requested explicitly with `--unbound`; `/link grant` refuses when neither flag is given, and
 `createExecGrant` throws rather than silently widening a grant. An unbound grant's
 `grant_created` record carries `unbound: true`, and both `/link shared` and `omp-link shared`
-mark it `UNBOUND`. The status card and `link_status.details.activeGrants` only count live grants
-and do not tell the two kinds apart.
+mark it `UNBOUND`. The status card marks a live unbound grant `UNBOUND: any command`;
+`link_status.details.activeGrants` is a bare count and does not tell the two kinds apart.
 
 The workspace is **optional** confinement. It defaults to `*`, which lets the peer name any
 registered workspace; `--workspace <id>` refuses a request that does not name that id. The command runs
@@ -258,10 +266,11 @@ Grants are in-memory only and are destroyed by: expiry (`grant_expired`), exhaus
 written: the peer now has local-user shell access for the grant's scope, and nothing inspects
 or contains the commands it runs.
 
-Live grants are shown on the status card and counted in `link_status.details.activeGrants`:
+Live grants are shown on the status card and counted in `link_status.details.activeGrants`; the
+card marks an unbound grant on sight, the count does not:
 
 ```
-Live command grants: linux-box (9m, 1 use(s))
+Live command grants: linux-box (9m, 1 use(s)), mac-mini (4m, 1 use(s), UNBOUND: any command)
 ```
 
 ## Reading the audit log
@@ -456,7 +465,9 @@ selected window first.
 One thing to know before you trust a receipt: the peer column is the first identifying
 field the record happens to carry. The agent tries `peer`, `displayName`, `principalId`,
 `target`, `from` (truncated to 28 characters); the CLI tries `principalId`,
-`peerPrincipalId`, `from`, `device`, `target`. Both lists include `target`, so
+`peerPrincipalId`, `from`, `device`, `target`, then `hubPrincipalId` (so
+`hub_claimed_known_identity_unverified` names the host) and `remoteAddress` (so
+`pairing_rate_limited` names the address). Both lists include `target`, so
 `permissions_updated` and `device_revoked` name the device instead of printing
 `(unknown peer)`. A record carrying none of them falls back to `(unknown peer)` on the CLI
 and `unknown` in the agent — read the raw line.
