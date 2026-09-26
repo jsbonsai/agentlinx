@@ -90,6 +90,17 @@ export type AuditEventType =
   | "file_transfer_received"
   // Outbound payload limits
   | "message_too_long"
+  // Device identity and the paired-store lock (`src/identity.ts`). These were emitted but never
+  // declared, which made the documented "closed union of every event this codebase emits" false
+  // — and these are exactly the events an operator audits when a device vanishes from the store
+  // or an identity directory is refused.
+  | "identity_claim_reclaimed"
+  | "identity_pair_archived"
+  | "identity_dir_foreign_owner"
+  | "identity_dir_permissions_tightened"
+  | "paired_store_lock_broken"
+  | "paired_store_lock_timeout"
+  | "device_removal_refused"
   // Node lifecycle
   | "hub_started"
   | "hub_start_failed"
