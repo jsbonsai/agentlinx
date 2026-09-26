@@ -586,6 +586,8 @@ function runShared(flags) {
     "pairing_denied",
     "pairing_rejected_invalid_sas",
     "pairing_rejected_missing_sas",
+    "pairing_rate_limited",
+    "hub_claimed_known_identity_unverified",
     "grant_created",
     "grant_used",
     "grant_revoked",
@@ -629,9 +631,11 @@ function runShared(flags) {
   }
   for (const record of entries) {
     const when = new Date(record.timestamp || 0).toISOString().replace("T", " ").slice(0, 19);
-    // permissions_updated / device_revoked key the device as `target`, not `principalId`.
+    // permissions_updated / device_revoked key the device as `target`, not `principalId`;
+    // hub_claimed_known_identity_unverified names the hub, pairing_rate_limited only an address.
     const who = plainLine(
-      record.principalId || record.peerPrincipalId || record.from || record.device || record.target || "(unknown peer)",
+      record.principalId || record.peerPrincipalId || record.from || record.device || record.target
+        || record.hubPrincipalId || record.remoteAddress || "(unknown peer)",
       128,
     );
     // A grant with no digest authorises any command. Older builds wrote no `unbound` field, and
