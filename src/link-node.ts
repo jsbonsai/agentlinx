@@ -384,9 +384,15 @@ export class LinkNode {
   }>();
   private pendingFileAcks = new Map<string, {
     expectedPrincipalId?: string;
+    /**
+     * The one connection a hub is streaming to. Terminals of one device share a principal, so
+     * the loss of a sibling must not fail a transfer to this terminal (`rejectPendingRequests`).
+     */
+    targetAgentInstanceId?: string;
     resolve: (ack: FileAckMsg) => void;
     reject: (err: Error) => void;
-    timeout: NodeJS.Timeout;
+    /** Armed after the last chunk: `fileAckTimeoutMs` is the wait for the final ack. */
+    timeout?: NodeJS.Timeout;
   }>();
 
   // Event handlers
@@ -2244,7 +2250,7 @@ export class LinkNode {
       // file transfer to a peer that vanished mid-stream blocks its caller for the full ack
       // timeout (rpcTimeoutMs for an RPC, compactTimeoutMs for a compact) after the loss is
       // already known.
-      this.rejectPendingRequests(`Peer "${ctx.displayName}" disconnected`, ctx.principalId);
+      this.rejectPendingRequests(`Peer "${ctx.displayName}" disconnected`, ctx.principalId, ctx.agentInstanceId);
       appendAuditLog({
         type: "peer_disconnected",
         timestamp: Date.now(),
@@ -3432,14 +3438,16 @@ export class LinkNode {
       ts: Date.now(),
     };
 
+    // No timer yet: it starts after the last chunk (below). Armed here, `fileAckTimeoutMs`
+    // capped the whole stream, so a large file on a slow link timed out mid-stream and, once
+    // the stream stopped on the lost entry, never arrived at all.
     const ackPromise = new Promise<FileAckMsg>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingFileAcks.delete(transferId);
-        reject(new Error(
-          `Transfer ack timeout for "${transferId}" (${Math.round(this.timings.fileAckTimeoutMs / 1000)}s)`,
-        ));
-      }, this.timings.fileAckTimeoutMs);
-      this.pendingFileAcks.set(transferId, { expectedPrincipalId: targetPrincipalId, resolve, reject, timeout });
+      this.pendingFileAcks.set(transferId, {
+        expectedPrincipalId: targetPrincipalId,
+        targetAgentInstanceId: this.role === "hub" ? targetCtx?.agentInstanceId : undefined,
+        resolve,
+        reject,
+      });
     });
     // This promise is awaited only after every chunk has been streamed, but it can be rejected
     // long before that — a peer disconnecting mid-stream fails it at once. A rejection with no
@@ -3448,8 +3456,10 @@ export class LinkNode {
     ackPromise.catch(() => {});
     // A receiver answers before the last chunk only to refuse: an offer it will not take, or a
     // chunk it could not use. Every chunk sent after that is refused again, and audited again on
-    // the receiver, so the stream stops once the ack has settled (answered, timed out, or dropped
-    // with the link) and that outcome, not the stream stopping, is what the caller gets.
+    // the receiver, so the stream stops once the ack has settled, and that outcome, not the
+    // stream stopping, is what the caller gets. Mid-stream the ack settles only on the
+    // receiver's answer or on the loss of the target's own link (`rejectPendingRequests`); no
+    // timer runs and a sibling's disconnect does not touch it.
     const settled: { ack?: FileAckMsg; error?: string } = {};
     ackPromise.then(
       (ack) => { settled.ack = ack; },
@@ -3459,7 +3469,7 @@ export class LinkNode {
     this.sendApplicationFrame(targetSocket, targetCtx, offer);
 
     const sendChunkFn = (chunk: FileChunkMsg) => {
-      if (!this.pendingFileAcks.has(transferId)) return false;
+      if (settled.ack || settled.error !== undefined) return false;
       chunk.originPrincipalId = this.identity.principalId;
       chunk.originAgentId = this.agentInstanceId;
       chunk.toPrincipalId = targetPrincipalId;
@@ -3491,7 +3501,7 @@ export class LinkNode {
       );
     } catch (err: unknown) {
       // Nothing will consume the ack once the stream itself failed: drop the pending entry so
-      // its 60s timer does not fire into a caller that already has an answer.
+      // nothing later settles it for a caller that already has an answer.
       const pending = this.pendingFileAcks.get(transferId);
       if (pending) {
         clearTimeout(pending.timeout);
@@ -3501,6 +3511,16 @@ export class LinkNode {
       return { ok: false, error: settled.error ?? (err instanceof Error ? err.message : String(err)) };
     }
 
+    // Every chunk is out: now the receiver has `fileAckTimeoutMs` to verify and answer.
+    const awaiting = this.pendingFileAcks.get(transferId);
+    if (awaiting) {
+      awaiting.timeout = setTimeout(() => {
+        this.pendingFileAcks.delete(transferId);
+        awaiting.reject(new Error(
+          `Transfer ack timeout for "${transferId}" (${Math.round(this.timings.fileAckTimeoutMs / 1000)}s)`,
+        ));
+      }, this.timings.fileAckTimeoutMs);
+    }
     const finalAck = await ackPromise;
     return { ok: finalAck.ok, error: finalAck.error };
   }
@@ -3645,12 +3665,23 @@ export class LinkNode {
    * pending RPC otherwise waits out its full rpcTimeoutMs (compactTimeoutMs for a compact, fileAckTimeoutMs for a file
    * ack) after the peer is already known to be gone.
    */
-  private rejectPendingRequests(reason: string, onlyPrincipalId?: string): void {
-    const drop = <T extends { expectedPrincipalId?: string; timeout: NodeJS.Timeout; reject: (err: Error) => void }>(
+  private rejectPendingRequests(reason: string, onlyPrincipalId?: string, onlyAgentInstanceId?: string): void {
+    const drop = <T extends {
+      expectedPrincipalId?: string;
+      targetAgentInstanceId?: string;
+      timeout?: NodeJS.Timeout;
+      reject: (err: Error) => void;
+    }>(
       map: Map<string, T>,
     ): void => {
       for (const [key, p] of map) {
         if (onlyPrincipalId !== undefined && p.expectedPrincipalId !== onlyPrincipalId) continue;
+        // An entry bound to one terminal waits on that terminal only, not on its siblings.
+        if (
+          onlyAgentInstanceId !== undefined
+          && p.targetAgentInstanceId !== undefined
+          && p.targetAgentInstanceId !== onlyAgentInstanceId
+        ) continue;
         clearTimeout(p.timeout);
         map.delete(key);
         p.reject(new Error(reason));
