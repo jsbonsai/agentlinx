@@ -80,21 +80,29 @@ Instead, please report security vulnerabilities responsibly:
 9. **Room Identity & Discovery**:
    - A room is an opaque identifier bound to its host's device principal: `(roomId, hub principalId)`. The room id is what `server_hello` and `GET /status` publish; human session labels are never used as identity and never leave the machine.
    - **Discovery does not imply trust.** Scanning yields candidate endpoints only. No path derives trust from a discovery result — not a single discovered hub, not a single previously paired device, and not a name matched against a URL. Every unpaired candidate goes through certificate pinning and SAS approval.
-   - In-agent discovery (`/link scan`, `link_discover`) sweeps within the active `networkMode`, which is loopback by default. The `omp-link scan` CLI always probes loopback, LAN broadcast and the Tailnet, because scanning discloses nothing about this host.
+   - In-agent discovery (`/link scan`, `/link join` with no address, `link_discover`) sweeps within the active network mode, which is loopback by default — so a terminal with no network setting finds only hubs on its own machine. Joining by typed address always works. The `omp-link scan` CLI always probes loopback, LAN broadcast and the Tailnet, because scanning discloses nothing about this host.
    - Joining names an existing room and never creates one; creating a room is always explicit.
 
 10. **Network Segmentation & Tailscale**:
-    - **A hub binds loopback by default.** With no `networkMode` and no `bindHost` set — by
-      option, `link.json`, the `--bind` flag or the environment — the hub listens on
-      `127.0.0.1` and no other machine can reach it. Being reachable from the LAN or the
-      Tailnet is an explicit opt-in (`"network": "lan"`, `"network": "tailscale"`, or
-      `--bind <addr>`), because the hub reads and routes everything that crosses it (§1) and
-      `GET /status` on that same listener is unauthenticated (§12): an always-public default
-      made every deployment enumerable by anyone who could route a packet to `9900`. The
-      default is decided in exactly one place, `resolveBindPlan` (`src/config.ts`), and every
-      entry point consults it.
-    - The default fails **safe in the exposure direction**: an unrecognised `network` value is
-      rejected and falls through to loopback, never to `lan`.
+    - **A hub binds loopback by default.** With no network mode and no bind address from any
+      channel, the hub listens on `127.0.0.1` and no other machine can reach it. Reach is an
+      explicit opt-in — `"network": "lan"` (binds `0.0.0.0`) or `"tailscale"` (binds this
+      host's `100.x` address) in `link.json` or `OMP_LINK_NETWORK`, or an address given with
+      `--bind <addr>` / `OMP_LINK_BIND` — because the hub reads and routes everything that
+      crosses it (§1) and `GET /status` on that same listener is unauthenticated (§12): an
+      always-public default made every deployment enumerable by anyone who could route a
+      packet to `9900`. `resolveBindPlan` (`src/config.ts`) decides it for every entry point;
+      `bin/omp-link.mjs` mirrors it for `doctor`.
+    - Precedence, strongest first: programmatic option, `--bind`, `OMP_LINK_BIND`,
+      `OMP_LINK_NETWORK`, `link.json`, default. A non-loopback address from a stronger channel
+      than a `loopback` mode opens the hub; a loopback address never widens anything;
+      `tailscale` always binds the `100.x` address whatever address is named.
+    - The default fails **safe in the exposure direction**: an unrecognised mode value is
+      skipped (and reported as a config problem when it came from `link.json`), and with no
+      other channel set the result is loopback, never `lan`.
+    - Each terminal resolves its own reach when it starts. A sibling that takes over hosting
+      (§7) binds by its own settings, so reach given only on the original host terminal's
+      command line or environment does not carry over.
     - A loopback-only hub says so once at startup and repeats the same sentence in `/link
       status` and `/link doctor`. Peer-facing errors are unchanged — a peer that cannot connect
       is not told which interfaces the host has.

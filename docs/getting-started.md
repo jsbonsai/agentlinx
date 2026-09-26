@@ -94,47 +94,32 @@ Line-by-line reading of that report: [troubleshooting.md#reading-doctor](trouble
 
 ## 2. First room (machine A)
 
-Start the agent normally, then inside it:
+A hub listens on `127.0.0.1` only until you opt in, so machine B cannot reach it by default
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
+For this walkthrough, opt A in to the LAN **before** starting the agent, in `~/.omp/link.json`:
+
+```json
+{ "network": "lan" }
+```
+
+(or launch once with `omp --bind 0.0.0.0`). Then start the agent and, inside it:
 
 ```
 /link create backend
 ```
 
 ```
-Hosting room "backend" on 127.0.0.1:9900.
-Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
-networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
-No peer is admitted until you approve it. Share access with /link invite.
-```
-
-**That is the default, and it is deliberate.** A hub listens on loopback until you opt in, so
-nothing on your LAN can reach a hub you started by accident (finding F15; `SECURITY.md` §10).
-
-To let machine B in, opt in **before** hosting — either permanently, in
-`~/.omp/link.json`:
-
-```json
-{ "network": "lan" }
-```
-
-or for one launch:
-
-```bash
-omp --link --bind 0.0.0.0        # every interface
-omp --link --bind 192.168.1.42 # one address; naming it is itself the opt-in
-```
-
-The mode is read once when the terminal starts, so restart it after editing the file. Hosting
-again in `lan` mode:
-
-```
 Hosting room "backend" on 192.168.1.42:9900.
 No peer is admitted until you approve it. Share access with /link invite.
 ```
 
-The IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only collects
-non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint reads
-`127.0.0.1:9900`. In `tailscale` mode the hub binds the `100.x` address instead.
+Without the opt-in the same command answers `Hosting room "backend" on 127.0.0.1:9900.` followed
+by `Listening on 127.0.0.1:9900 only: other machines cannot join. …` — fine for terminals on
+one machine, useless for B.
+
+In `lan` mode the IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only
+collects non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint
+reads `127.0.0.1:9900`. In `tailscale` mode the hub binds the `100.x` address instead.
 
 Check the card:
 
@@ -151,13 +136,7 @@ Network       lan · hosting 192.168.1.42:9900
 Verification  0 peers admitted after SPKI pinning
 ```
 
-A loopback hub says so on the same line, in the same sentence it printed at startup:
-
-```
-Network       loopback · hosting 127.0.0.1:9900
-              Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN
-              peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
-```
+A loopback hub repeats its startup notice under the `Network` line.
 
 `create` always creates. It never joins something it discovered
 (`command-registry.mjs`: *"Always creates. It never silently joins something it found."*).
@@ -166,9 +145,19 @@ Network       loopback · hosting 127.0.0.1:9900
 
 ## 3. Second machine joins (machine B)
 
+B does not need any network setting to join: a client opens an outbound connection and binds
+nothing. Type A's address:
+
 ```
 /link join 192.168.1.42:9900
 ```
+
+This pairs by comparing a code, which is what the rest of this section shows. Only A enters
+that code, though: B has no confirmation step of its own, so a join by bare address trusts
+whoever answers there once that endpoint approves ([../SECURITY.md](../SECURITY.md) §8). The
+safer first join is the line A's `/link invite` prints, which carries A's fingerprint:
+`/link join 192.168.1.42:9900 <secret> <fingerprint>`
+([scenarios.md](scenarios.md#invite-instead-of-reading-a-code-aloud)).
 
 Machine B, still unpaired, reports two messages. From the extension:
 
@@ -199,11 +188,16 @@ Shared now  nothing — no file, diff or command has been sent
   /link off   cancel
 ```
 
-Don't know A's address? `/link scan` lists candidates and never picks one for you:
+Don't know A's address? `/link scan` inside B's agent follows **B's** network setting, so on a
+B with none it looks at loopback only and finds nothing. Either scan from a shell, which always
+probes loopback, LAN broadcast and the Tailnet:
 
+```bash
+omp-link scan
 ```
-/link scan
-```
+
+or give B `"network": "lan"` too, after which `/link scan` sweeps the LAN. Either way the result
+is a list of unverified candidates, and nothing is picked for you:
 
 ```
 Reachable hubs (1). Unverified — joining still requires a code or a pin:
@@ -383,13 +377,10 @@ No hubs responded on loopback. This terminal scans loopback only while networkMo
 set "network": "lan" or "tailscale" in link.json (or pass --bind <addr>) to look further.
 ```
 
-The word after "on" is the active `networkMode`, and **unset means `loopback`** — the F15
-default, so a fresh terminal looks no further than its own machine. In `lan` mode
-`discoverAllHubs` probes loopback and does a UDP broadcast sweep but **skips Tailscale**;
-in `tailscale` mode it probes loopback and Tailnet peers but **skips the LAN sweep**
-(`src/discovery.ts`, step 2 and step 3 guards). Mode comes from `network` in
-`<OMP_DIR>/link.json`, overridable by `OMP_LINK_NETWORK` or `--bind`. From a shell,
-`omp-link scan` always probes all three:
+The word after "on" is the terminal's network mode, and unset means `loopback`, so a fresh
+terminal looks no further than its own machine. `lan` adds the UDP broadcast sweep but skips
+Tailscale; `tailscale` adds Tailnet peers but skips the broadcast. From a shell, `omp-link scan`
+always probes all three:
 
 ```
 No omp-link hub answered /status (1 endpoint(s) probed).

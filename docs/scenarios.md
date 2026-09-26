@@ -25,9 +25,12 @@ inspect and message each other. **No pairing prompt appears** — and that is in
 ```
 
 ```
-Hosting room "backend" on 192.168.1.42:9900.
+Hosting room "backend" on 127.0.0.1:9900.
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
 No peer is admitted until you approve it. Share access with /link invite.
 ```
+
+Loopback is the default and exactly right here: both terminals are on this machine.
 
 ### Terminal 2 — `~/work/web`
 
@@ -93,7 +96,8 @@ Link · Connected
 Room          backend
 This agent    mac-mini · web (this)
 Other agents  1
-Network       lan · host 127.0.0.1:9900 · SPKI verified
+Network       loopback · host 127.0.0.1:9900
+Verification  host SPKI pinned for this room
 
 Agent                Workspace        Identity
 mac-mini@a1b2c3      api              ed25519-sha256:AA:BB:C…
@@ -168,9 +172,10 @@ device-wide on purpose (it also unpairs).
 
 ## (b) Two machines on a LAN
 
-Machine A hosts, machine B joins. Full first-run flow with output:
-[getting-started.md](getting-started.md). This section covers the invite shortcut and what
-to check afterwards.
+Machine A hosts, machine B joins. A must be opted in to LAN reach first (`"network": "lan"`
+in its `link.json`); B needs no setting to join by address. Full first-run flow with output:
+[getting-started.md](getting-started.md). This section covers the invite, which is also the
+safer first join, and what to check afterwards.
 
 ### Invite instead of reading a code aloud
 
@@ -228,10 +233,10 @@ Only `9900` is required. `9901` is discovery convenience; you can always
 
 ### What changes
 
-**1. `networkMode` must be `tailscale`.** There is no command for this — the only reader
-is `config.network` in `index.ts`, and the `link-network` verb was removed in 3.4.0 with
-no replacement (`REMOVED_COMMANDS["link-network"] = null`). Edit the config directly,
-before launching the agent:
+**1. The network mode must be `tailscale`.** There is no command for this — the
+`link-network` verb was removed in 3.4.0 with no replacement
+(`REMOVED_COMMANDS["link-network"] = null`). Set `"network": "tailscale"` in `link.json`
+(or `OMP_LINK_NETWORK=tailscale` for one launch) before launching the agent:
 
 ```bash
 node -e '
@@ -329,17 +334,9 @@ address explicitly:
 /link join 100.94.12.7:9900
 ```
 
-And before chasing a peer that "cannot see" your hub, check which mode it is actually in:
-with no `network` in `link.json` and no `--bind`, the mode is **`loopback`** and the hub
-binds `127.0.0.1` — no other machine can reach it, by design (F15, `SECURITY.md` §10).
-`omp-link doctor` prints the mode and which channel chose it.
-
-| Mode | Binds | LAN peers | Tailnet peers | In-agent `scan` looks at |
-|---|---|---|---|---|
-| unset / `loopback` (default) | `127.0.0.1` | no | no | loopback only |
-| `lan` | `0.0.0.0` (or `--bind`) | yes | yes (routing permitting) | loopback + LAN UDP |
-| `tailscale` | this host's `100.x` | no | yes | loopback + Tailnet |
-| `--bind <addr>` with no mode | that address | depends on the address | depends on the address | `lan` sweep |
+And before chasing a peer that "cannot see" your hub, check the hub's mode: with no setting
+it is `loopback`, bound to `127.0.0.1`, and no other machine can reach it
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
 ---
 
@@ -401,9 +398,11 @@ happened:
 grep local_hub_succession ~/.omp/audit.log
 ```
 
-Two limits, both deliberate. A `/link off` sets `intentionalDisconnect` in the terminal
-that typed it, so releasing the port on purpose never triggers a takeover there. And
-succession is **local only**: when the last terminal on the hosting machine exits there is
+Three limits, all deliberate. A `/link off` sets `intentionalDisconnect` in the terminal
+that typed it, so releasing the port on purpose never triggers a takeover there. The
+successor binds by **its own** network settings, so a reach that came only from the old host
+terminal's `--bind` or environment does not carry over — keep it in `link.json` if remote
+peers must be able to come back. And succession is **local only**: when the last terminal on the hosting machine exits there is
 nobody to claim the port and the room ends. Remote peers are not woken either — there is no
 reconnect backoff in v3.5.0, so they rejoin with `/link on`.
 

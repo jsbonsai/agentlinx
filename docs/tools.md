@@ -304,8 +304,8 @@ find the file in its repo. See
 
 ## link_discover
 
-> Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified
-> candidates, not trusted peers.
+> Discover reachable omp-link hubs on <network mode>. Results are unverified candidates,
+> not trusted peers.
 
 No parameters. Does not require a usable link — this is how you find one.
 
@@ -332,7 +332,7 @@ Reachable hubs (1). These are candidates only — joining requires verification:
 ```
 
 ```
-No omp-link hubs responded on LAN or Tailscale.
+No omp-link hubs responded on loopback. This terminal scans loopback only while networkMode is unset; set "network": "lan" or "tailscale" in link.json (or pass --bind <addr>) to look further.
 ```
 
 `source` is `local`, `lan` or `tailscale`. Every field here is a **claim by an
@@ -341,7 +341,9 @@ unauthenticated endpoint** — `fetchPublicHubStatus` probes with
 from this payload as if it were verified, and do not join a hub because it was the only
 result. Joining is a human decision (`/link join`), and no tool joins for you.
 
-The probe skips Tailscale in `lan` mode and skips the LAN UDP sweep in `tailscale` mode.
+The sweep follows the network mode: `loopback` (the default) probes this machine only, `lan`
+skips Tailscale, `tailscale` skips the LAN UDP sweep
+([README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
 ---
 

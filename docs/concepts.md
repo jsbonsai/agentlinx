@@ -310,7 +310,7 @@ room list and the terminal name, nothing cryptographic.
 {
   "configVersion": 1,               // CONFIG_SCHEMA_VERSION; absent in files written by 3.4.0 and earlier
   "terminalName": "mac-studio",     // display name; --link-name still wins for one launch
-  "network": "lan",                 // "loopback" | "lan" | "tailscale"; ABSENT MEANS "loopback" (F15)
+  "network": "lan",                 // "loopback" | "lan" | "tailscale"; absent means "loopback"
   "currentRoomId": "…uuid…",        // must match a rooms[] entry to be usable
   "rooms": [
     { "roomId": "…", "label": "backend", "hubPrincipalId": "…", "hubFingerprint": "…",

@@ -53,38 +53,54 @@ Most multi-agent or remote terminal tools require setting up an external relay s
 | **Server Management** | Must maintain, monitor, and pay for background daemons | **None**. No daemon processes, no external services |
 | **Connection Topology** | Hub-and-spoke routed through third-party cloud | **Peer-Hosted Network** across Tailscale & local LAN |
 | **Security Architecture** | Third-party relay operator can read and retain your traffic | **Mutual TLS 1.3** with client & server SPKI pinning. The hub is one of *your* machines — it terminates TLS and routes every message, so there is no client-to-client E2EE (`SECURITY.md` §1) |
-| **Reachability** | Manual port-forwarding or relay join tokens | **Autonomous discovery** across Tailnet & LAN UDP |
+| **Reachability** | Manual port-forwarding or relay join tokens | **Discovery** across Tailnet & LAN UDP, once you opt in to that reach — a hub is loopback-only by default ([below](#who-can-reach-your-hub-loopback-until-you-say-otherwise)) |
 
 ### The Peer-Hosted Model
 Instead of requiring external servers, `omp-link` uses an autonomous peer-host model:
 1. **Remembered-Room Resume**: `/link on` resumes the room this machine last joined. If that room's hub is this machine, it hosts; otherwise it reconnects to the stored endpoint. It never joins a room it has not been told about — a discovery result is a candidate, not trust. Use `/link join <endpoint|invite>` to join a new room and `/link create <name>` to anchor one.
 2. **Local Terminal Multiplexing**: If you open multiple terminal windows on the same laptop, a second terminal that runs `/link create` or `/link on` finds the sibling's hub on port 9900 and joins it as a client instead of colliding on the port. Nothing happens in a terminal until you run a `/link` command, or launch it with `--link`.
-3. **Link in a Single Command**: You don't manage IP tables or firewalls. Start your terminals and run `/link on` or `/link scan` to coordinate your machines into a unified swarm.
+3. **Link in a Few Commands**: You don't manage IP tables or firewalls. Opt the hosting machine in to LAN or Tailnet reach once, `/link create` a room there, and `/link join` it from the others; afterwards `/link on` resumes it.
 
 ### Who can reach your hub: loopback until you say otherwise
 
-**A hub listens on `127.0.0.1` by default.** Other machines cannot join until you opt in.
-Reaching a hub from across the LAN or the Tailnet is a decision someone made, not a side effect
-of a default nobody read (`SECURITY.md` §10, finding F15).
+**A hub listens on `127.0.0.1` by default.** Other machines cannot join until you opt in:
+reach from the LAN or the Tailnet is a decision someone made, not a side effect of a default
+nobody read (`SECURITY.md` §10).
 
-| You want | You set |
+| You want | Set, then restart the terminal |
 |---|---|
-| This machine only (the default) | nothing — `networkMode` is `loopback` |
-| Reachable on the local LAN | `"network": "lan"` in `~/.omp/link.json`, or `--bind 0.0.0.0` |
-| Reachable on a specific interface | `--bind 192.168.1.10` (naming an address is itself the opt-in) |
-| Reachable over the Tailnet only | `"network": "tailscale"` |
+| This machine only (the default) | nothing |
+| The local LAN | `"network": "lan"` in `~/.omp/link.json` (binds `0.0.0.0`), or launch with `--bind 0.0.0.0` |
+| One interface | `--bind 192.168.1.10` — naming a non-loopback address is itself the opt-in |
+| The Tailnet only | `"network": "tailscale"` (binds this host's `100.x` address) |
 
-Precedence is `LinkNode` option → `--bind` / `OMP_LINK_BIND` → `OMP_LINK_NETWORK` → `link.json`
-→ default, resolved in one function (`resolveBindPlan` in `src/config.ts`) so no entry point can
-disagree about what "unset" means. When a hub comes up loopback-only it says so once at startup,
-and repeats it in `/link status` and `/link doctor`:
+`OMP_LINK_NETWORK` and `OMP_LINK_BIND` set the same two things from the environment.
+Strongest first: programmatic `LinkNode` option → `--bind` → `OMP_LINK_BIND` →
+`OMP_LINK_NETWORK` → `"network"` in `link.json` → loopback. One function decides it for every
+entry point (`resolveBindPlan`, `src/config.ts`), with three rules:
+
+- A non-loopback address from a stronger channel than a `loopback` mode opens the hub (the
+  mode becomes `lan`). A loopback address never widens anything.
+- `tailscale` always binds this host's `100.x` address, whatever address is named.
+- An unusable mode value is skipped; with nothing usable left the answer is loopback, never
+  `lan`. A bad `"network"` in `link.json` is reported as a config problem.
+
+The setting is read once when a terminal starts, and **each terminal reads its own**. A sibling
+that takes over hosting when the host terminal exits binds by its own settings, so if the room
+must survive succession, put the reach in `link.json` rather than on one terminal's command line.
+
+A loopback-only hub says so once at startup, and repeats it in `/link status` and `/link doctor`:
 
 ```
 Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
 networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
 ```
 
-`lan`, `tailscale` and an explicit `--bind` behave exactly as they did before this change.
+**Joining from another machine.** Discovery inside the agent follows the same setting: on a
+terminal with no network setting, `/link scan`, `/link join` with no address and
+`link_discover` look at loopback only. Typing the address always works — best as the full line
+`/link invite` prints on the host — and `omp-link scan` in a shell probes loopback, LAN
+broadcast and the Tailnet whatever the setting.
 
 ---
 
@@ -325,7 +341,7 @@ Timeouts are configuration, not a recompile. The file is created and maintained 
 ```jsonc
 {
   "configVersion": 1,
-  "network": "tailscale",          // or "lan"
+  "network": "tailscale",          // or "lan"; absent means "loopback" (this machine only)
   "currentRoomId": "8f2c1d4a-…",
   "rooms": [ /* opaque room id + the hub principal and SPKI it is pinned to */ ],
   "timings": {
@@ -368,7 +384,7 @@ On **every machine**, run:
 omp
 ```
 - With the `--link` launch flag, `omp-link` resumes the remembered room at startup (loopback probe for a sibling hub, then the stored endpoint). Without `--link` it does nothing until you run a `/link` command — it never probes, joins or hosts on its own.
-- **A hub you start is loopback-only unless you opted in.** To join from another machine, set `"network": "lan"` (or `"tailscale"`) in `~/.omp/link.json`, or launch with `--bind <addr>`. See [Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise).
+- **A hub you start is loopback-only until you opt in**: [Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise).
 - A discovered hub is a **candidate**: joining pins its SPKI on first pairing, and only a paired, authenticated peer is shown as active.
 - Nothing is hosted for you. Create a room with `/link create <name>`, or join one with `/link join` (for a first join, the line `/link invite` prints on the host). Type `/link` for the status card.
 
@@ -395,8 +411,9 @@ Global flags: `--json` for machine-readable output, `--no-input` to refuse inste
 
 Launch flags read by the extension itself: `--link` (resume the remembered room at startup),
 `--link-name <name>` (this terminal's display name) and `--unsafe-remote-exec` (per-launch,
-never persisted). `--bind <addr>` makes the hub reachable off this machine — with no mode set,
-naming an address means `lan`. All of them are forwarded by the launcher: `omp --link --bind 0.0.0.0`.
+never persisted) and `--bind <addr>` (the hub's bind address — see
+[Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise)). All of them
+are forwarded by the launcher: `omp --link --bind 0.0.0.0`.
 
 ---
 

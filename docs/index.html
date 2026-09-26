@@ -395,9 +395,19 @@ omp-link version   <span class="cm"># 3.5.0</span></pre>
       <div class="term-bar"><i></i><i></i><i></i><span>~/dev/api — omp</span></div>
 <pre><span class="p">/link</span> create backend
 
-Hosting room <span class="b">"backend"</span> on <span class="k">192.168.1.44:9900</span>.
+Hosting room <span class="b">"backend"</span> on <span class="k">127.0.0.1:9900</span>.
+<span class="w">Listening on 127.0.0.1:9900 only: other machines cannot join.</span> To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind &lt;addr&gt;.
 No peer is admitted until you approve it. Share access with /link invite.</pre>
     </div>
+
+    <p>
+      A hub listens on loopback until you opt in, so nothing off this machine can reach one you
+      started by accident. To host for other machines, set <code>"network": "lan"</code> (or
+      <code>"tailscale"</code>) in <code>~/.omp/link.json</code>, or launch with
+      <code>--bind &lt;addr&gt;</code>, before starting the terminal. The full rules are in the
+      README, under <em>Who can reach your hub</em>.
+    </p>
 
     <p>
       When something looks wrong, ask. Every line of <code>doctor</code> is measured at the moment
@@ -534,7 +544,8 @@ No peer is admitted until you approve it. Share access with /link invite.</pre>
 Room          backend
 This agent    web-worker · web (this)
 Other agents  1
-Network       lan · host 127.0.0.1:9900 · SPKI verified</pre>
+Network       loopback · host 127.0.0.1:9900
+Verification  host SPKI pinned for this room</pre>
         </div>
       </li>
       <li>
@@ -574,6 +585,14 @@ Network       lan · host 127.0.0.1:9900 · SPKI verified</pre>
       compared by a human on two screens. The words are <strong>never transmitted</strong>: both
       sides derive them independently from the TLS session, so a match proves you share one channel
       and nobody sits in the middle.
+    </p>
+    <p>
+      Two things first. The host must be opted in to LAN reach (<code>"network": "lan"</code>);
+      a default hub listens on loopback only. And only the host types the code, so the joining
+      side trusts whoever answers at the address it typed — for a first join, prefer the full
+      line <code>/link invite</code> prints on the host, which carries its fingerprint. The
+      joiner's own <code>/link scan</code> also follows its network setting, so with none it
+      looks at loopback only; type the address, or run <code>omp-link scan</code> in a shell.
     </p>
 
     <div class="term">
@@ -626,8 +645,8 @@ denied for this device</span>
     </p>
 
     <div class="tw"><table>
-      <tr><th></th><th>LAN</th><th>Tailscale</th></tr>
-      <tr><td>Hub binds to</td><td>all interfaces</td><td>the detected <code>100.x</code> address only</td></tr>
+      <tr><th></th><th>LAN (<code>"network": "lan"</code>)</th><th>Tailscale (<code>"network": "tailscale"</code>)</th></tr>
+      <tr><td>Hub binds to</td><td>all interfaces (default with nothing set: <code>127.0.0.1</code> only)</td><td>the detected <code>100.x</code> address only</td></tr>
       <tr><td>Discovery</td><td>UDP broadcast on 9901, plus loopback</td><td><code>tailscale status --json</code>, peers in <code>100.64/10</code></td></tr>
       <tr><td>Reachability</td><td>same subnet</td><td>anywhere the tailnet reaches</td></tr>
       <tr><td>Pairing</td><td colspan="2">identical — four words, compared by a human</td></tr>
@@ -906,7 +925,7 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>join</code></td><td>agent</td><td><code>join [endpoint|invite]</code></td><td>Never creates. No target: lists candidates, does not pick</td></tr>
       <tr><td><code>off</code></td><td>agent</td><td><code>off</code></td><td>Detach this agent only. Aliases <code>leave</code>, <code>link-leave</code></td></tr>
       <tr><td><code>end</code></td><td>agent</td><td><code>end</code></td><td>Stop hosting for everyone. Hub only; names who gets dropped</td></tr>
-      <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded. Labelled unverified</td></tr>
+      <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded, within this terminal's network setting (loopback by default; the shell form probes everything). Labelled unverified</td></tr>
       <tr><td><code>peers</code></td><td>agent</td><td><code>peers</code></td><td>Roster with what each peer may actually do</td></tr>
       <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use invite, 2 minutes, printed as the full <code>/link join</code> line including the host's fingerprint. Hub only</td></tr>
       <tr><td><code>accept</code></td><td>agent</td><td><code>accept &lt;id&gt; &lt;code&gt;</code></td><td>Code required. <code>--allow</code> sets initial capabilities</td></tr>
@@ -1138,6 +1157,11 @@ Revoke every live command grant: /link revoke</pre>
         <td>A received file is not in the repo</td>
         <td>Also by design — quarantine, never the working tree</td>
         <td>Look in <code>~/.omp/inbox/&lt;workspace&gt;/rx-&lt;pid&gt;-…/</code></td>
+      </tr>
+      <tr>
+        <td><code>Listening on 127.0.0.1:9900 only: other machines cannot join</code>, and peers get <code>ECONNREFUSED</code></td>
+        <td>The default: a hub binds loopback until you opt in</td>
+        <td>Set <code>"network": "lan"</code> or <code>"tailscale"</code> in <code>link.json</code>, or launch with <code>--bind &lt;addr&gt;</code>, and restart that terminal</td>
       </tr>
       <tr>
         <td>Tailscale scan finds nothing</td>

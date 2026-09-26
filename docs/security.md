@@ -485,10 +485,10 @@ Before you host a room:
 - [ ] Would you accept the host reading every message and file in this room? It does.
 - [ ] Is the export directory the one you meant? The workspace is `process.cwd()` —
       [concepts.md#workspace](concepts.md#workspace).
-- [ ] Do you actually mean for other machines to reach `9900`? By default you do not: the
-      hub binds `127.0.0.1` and a LAN peer simply cannot connect. `"network": "lan"` binds
-      `0.0.0.0`, `"network": "tailscale"` binds the `100.x` address, and `--bind <addr>`
-      binds one address. Check what you chose with `omp-link doctor`.
+- [ ] Do you actually mean for other machines to reach `9900`? By default they cannot: the
+      hub binds `127.0.0.1` until you opt in
+      ([README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)). Check
+      what is in force with `/link doctor` (`listening`) in the hosting terminal.
 - [ ] For experiments, is `OMP_DIR` pointed at a scratch directory?
 
 Before you join a room for the first time:

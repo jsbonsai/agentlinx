@@ -199,9 +199,10 @@ Refuses when this terminal is not the hub:
 
 ### scan
 
-Probes for reachable hubs within the active `networkMode` — loopback only while that mode is
-unset, which is the default. A sweep that could not look beyond this machine says so and names
-the setting that widens it.
+Probes for reachable hubs within the active network mode — loopback only on a terminal with
+no network setting, which is the default. A sweep that could not look beyond this machine says
+so and names the setting that widens it; typing the address always works
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
 ```
 Reachable hubs (1). Unverified — joining still requires a code or a pin:
@@ -449,12 +450,10 @@ The prefix in the message adapts to the surface: `/link create` inside the agent
 `omp-link create` in a shell. `omp-link help <removed-verb>` prints the note followed by
 the full overview.
 
-`link-network` having no replacement is the reason `networkMode` is edited in
-`link.json` directly (`{"network": "loopback" | "lan" | "tailscale"}`), or set for one
-launch with `--bind <addr>` / `OMP_LINK_NETWORK` — see
-[scenarios.md#c-two-machines-over-tailscale](scenarios.md#c-two-machines-over-tailscale).
-The default when neither is set is `loopback`: other machines cannot connect
-(`SECURITY.md` §10).
+`link-network` having no replacement is the reason the network mode is set in `link.json`
+(`"network": "loopback" | "lan" | "tailscale"`), the environment or the `--bind` launch flag
+instead; unset means `loopback`. The whole ladder is in the README,
+[Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise).
 
 ## Refusal messages
 
