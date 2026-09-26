@@ -156,6 +156,9 @@ const CLOSE_HANDSHAKE_GRACE_MS = 250;
 /** Upper bound on a hub-published roster. Membership feeds routing, so it is never unbounded. */
 const MAX_ROSTER_ENTRIES = 64;
 
+/** Transfers remembered as already refused (see `sendDenial`); the oldest is forgotten first. */
+const MAX_REFUSED_TRANSFER_IDS = 256;
+
 /** Ceiling on distinct rate-limit keys before stale buckets are swept. */
 const MAX_RATE_LIMIT_KEYS = 1024;
 
@@ -334,6 +337,9 @@ export class LinkNode {
     createdAt: number;
     timer: NodeJS.Timeout;
   }>();
+
+  // Transfers `sendDenial` has already answered with a refusal, so each is answered once.
+  private refusedTransferIds = new Set<string>();
 
   // Concurrency tracking for RPCs
   private activeRpcsByPeer = new Map<string, number>();
@@ -932,6 +938,15 @@ export class LinkNode {
    * Answer a refused request in its own protocol shape. A denial delivered as a chat frame
    * never matches the caller's pending map, so the caller waits out its full timeout instead
    * of learning it was refused.
+   *
+   * Only a request that waits for an answer is answered (`rpc_request`, `compact_request`, and a
+   * transfer's `file_offer` / `file_chunk`), and only once: every answer is a correlated
+   * response, which no gate refuses, so a refusal can never be refused in turn. A chat, direct
+   * message or status update expects no answer and gets none; the refusal is on the receipt.
+   * Answering those with an "[Access Denied]" chat is what looped: on a client the refusal goes
+   * to the relayed origin, and when that origin's client also refuses its hub's `message`, it
+   * refused the refusal with another chat, back and forth at network speed with an audit line
+   * per frame, until one side disconnected.
    */
   private sendDenial(
     socket: WebSocket,
@@ -939,6 +954,21 @@ export class LinkNode {
     appMsg: ApplicationMessage,
     reason: string,
   ): void {
+    const isTransfer = appMsg.type === "file_offer" || appMsg.type === "file_chunk";
+    if (!isTransfer && appMsg.type !== "rpc_request" && appMsg.type !== "compact_request") return;
+    // An rpc or compact id is answered once already (`checkMessageDeduplication`). A refused
+    // transfer is followed by the chunks the sender had in flight, all refused by the same gate:
+    // one file_ack says so, the rest are only audited.
+    if (isTransfer) {
+      const transferId = (appMsg as FileOfferMsg | FileChunkMsg).transferId;
+      if (this.refusedTransferIds.has(transferId)) return;
+      this.refusedTransferIds.add(transferId);
+      if (this.refusedTransferIds.size > MAX_REFUSED_TRANSFER_IDS) {
+        const oldest = this.refusedTransferIds.values().next().value;
+        if (oldest !== undefined) this.refusedTransferIds.delete(oldest);
+      }
+    }
+
     // On a client every inbound frame arrived relayed, so the refusal goes back to the frame's
     // origin through the hub. Addressed to the hub, it lands there as an answer to nothing and
     // the requester waits out its full timeout. A frame the hub itself sent names the hub.
@@ -971,14 +1001,7 @@ export class LinkNode {
         transferId: appMsg.transferId,
         error: reason,
       } as WireMessage);
-      return;
     }
-    this.trySendApplicationFrame(socket, ctx, {
-      ...envelope,
-      type: "chat",
-      id: crypto.randomUUID(),
-      text: `[Access Denied] ${reason}`,
-    } as WireMessage);
   }
 
   private handleHubSocketMessage(socket: any, ctx: ConnectionContext, rawData: any, req?: any): void {
