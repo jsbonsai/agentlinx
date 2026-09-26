@@ -75,7 +75,7 @@ Two entry points, with different semantics. This trips people up.
 /link accept 1 canyon-ember-violet-rapid --allow message,metadata
 ```
 
-`parsePermissionList` builds a complete `DevicePermissions`, so anything you do not name
+`parseCapabilities` (with `permissionsFrom`) builds a complete `DevicePermissions`, so anything you do not name
 becomes `false`. It always sets `observe: true`.
 
 **Afterwards** — `devices allow` / `devices deny` **merge** only the named keys:
@@ -406,7 +406,7 @@ Revoke every live command grant: /link revoke
 The agent-side filter is `RECEIPT_EVENT_TYPES` in `index.ts`: the same decisions as the
 CLI plus `local_sibling_admitted` and `hub_pin_mismatch`, minus `grant_expired`. Every name
 in it is an event `src/` really emits, `file_transfer_received` included, so a file
-transfer shows up on both surfaces. `--limit` clamps to 1..200, default 15; oldest of the
+transfer shows up on both surfaces. `--limit` clamps at 200 with a default of 15, and a value below 1 is rejected with a warning rather than silently clamped; oldest of the
 selected window first.
 
 One thing to know before you trust a receipt: the peer column is the first identifying
@@ -424,7 +424,7 @@ and `unknown` in the agent — read the raw line.
 | Kill all exec elevation now, keep pairings | `/link revoke` | `revokeAllGrants("Manual revoke all")` → `Revoked N active command grant(s). Paired devices are unchanged.` |
 | Remove one device entirely | `/link revoke <device>` | Its grants revoked, record deleted, live socket closed `4403 Device pairing revoked`, audits `device_revoked` |
 | Narrow a device without unpairing | `/link devices deny <device> content,diff,file` | Merges those capabilities off, live |
-| Unpair without touching grants explicitly | `/link devices remove <device>` | `revokeDevice` — same underlying call |
+| Unpair a device | `/link devices remove <device>` | `revokeDevice` — which **does** touch grants: it calls `revokeGrantsForPrincipal` before closing the socket, so the caller never has to remember the second half |
 | Cut this terminal off the mesh | `/link off` | `stop()` + `revokeAllGrants("Link deactivated")` |
 | Stop hosting for everyone | `/link end --yes` | Every peer dropped |
 

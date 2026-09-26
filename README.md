@@ -85,7 +85,7 @@ Every command is defined once in `src/command-registry.mjs`, which is what the a
 | **`/link grant`** | `/link grant <device> --command <cmd>` | **Execution elevation**: exec grant bound to this agent instance, one workspace and one command digest. `--command` is recorded at creation and every execution is checked against it; `--unbound` is the explicit, audited way to authorise any command. Requires `--unsafe-remote-exec`, a connected peer and a paired record that already carries `execRequest`. |
 | **`/link revoke`** | `/link revoke <device>` | **One verb, no half state**: drops the device's exec grants *and* unpairs it. Re-pairing needs a fresh SAS. |
 | **`/link shared`** | `/link shared` | **Sharing receipt**: what this machine actually shared and decided, rendered from `audit.log`. |
-| **`/link doctor`** | `/link doctor` | **Measured diagnostics**: identity files, negotiated TLS version, listeners, effective policy — observed values, not adjectives. *(Alias: `/link-doctor`)* |
+| **`/link doctor`** | `/link doctor` | **Measured diagnostics**: identity files, listeners, effective policy, config origin and audit writability — observed values, not adjectives. The negotiated TLS version is reported only while this node is a **client**; a hub does not report what its own listeners negotiated. *(Alias: `/link-doctor`)* |
 | **`/link cleanup`** | — | **CLI only.** `omp-link cleanup [--apply]` in a terminal. Inside `/link` this reports that it runs in a shell; there is no slash-command form. |
 | **`/link help`** | `/link help [command]` | **Command reference**: the same text as `omp-link help`. |
 
@@ -100,7 +100,7 @@ Global flags: `--yes` works on both surfaces. `--json` and `--no-input` are **CL
 
 ## Agent Tools (Autonomous Swarm Operation)
 
-Agents running inside OMP have access to 7 registered coordination and execution tools. Six of them — everything except `link_compact` — are also exposed to MCP hosts by `omp-link-mcp`, with identical parameters ([docs/mcp.md](docs/mcp.md)):
+Agents running inside OMP have access to 7 registered coordination and execution tools. Six of them — everything except `link_compact` — are also exposed to MCP hosts by `omp-link-mcp`, with identical parameters — same inputs, not the same output; MCP's `link_status` adds `attach`, `configWarning` and `messages` ([docs/mcp.md](docs/mcp.md)):
 
 ### 1. `link_exec` (Direct Tool RPC — Structured Inspection, Zero LLM Tokens)
 Execute fast, safe, structured inspection operations directly on a remote terminal without shell injection risks or waking up the remote agent's LLM reasoning loop!
@@ -170,7 +170,7 @@ candidates, and trust is only established by pairing.
 
 ## Using omp-link from Claude Code or Codex CLI (MCP)
 
-`omp-link-mcp` is an MCP stdio server: hand-rolled JSON-RPC 2.0, **no new dependency**, and it joins a room as an ordinary mesh client — same device certificate, same pairing, same capability gating. It never hosts, never creates or joins a room on its own, and never enables remote exec.
+`omp-link-mcp` is an MCP stdio server: hand-rolled JSON-RPC 2.0, **no new dependency**, and it joins a room as an ordinary mesh client — same device certificate, same pairing, same capability gating. It never hosts, never creates a room, and never enables remote exec. It resumes the room already in `link.json` on first use; no tool call joins a new one.
 
 **Claude Code** ([docs](https://code.claude.com/docs/en/mcp)):
 
@@ -229,7 +229,7 @@ When you send a message with `link_send` and wait for a reply, the turn takes 15
 
 1. **Persistent Device Identity & Principals (TLS 1.3 Self-Signed Certificates)**:
    - Each node generates a persistent self-signed device certificate and private key (`~/.omp/identity/device-cert.pem`, `device-key.pem`).
-   - Device principals are derived exclusively from the canonical SHA-256 fingerprint of the certificate/SPKI: `ed25519-sha256:<full-256-bit-fingerprint>`.
+   - Device principals are derived exclusively from the canonical SHA-256 fingerprint of the certificate's SPKI: `<keyType>-sha256:<full-256-bit-fingerprint>`. `keyType` is `ed25519` normally, and falls back to `ec` (prime256v1) on a runtime that cannot mint ed25519 — so match the `<keyType>-sha256:` shape, not the literal `ed25519-` prefix.
    - Node names, hostnames, and device IDs are untrusted mutable metadata. Only the cryptographic principal is authoritative.
 2. **Mutual TLS 1.3 Transport with SPKI Pinning (Authenticated Encrypted Transport, Hop-by-Hop)**:
    - All connections across LAN and Tailscale require TLS 1.3 mutual certificate exchange (`minVersion: "TLSv1.3"`).
