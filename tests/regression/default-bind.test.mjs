@@ -21,6 +21,7 @@ import {
   resolveBindPlan,
 } from "../../src/config.js";
 import extension from "../../index.js";
+import { networkTestsEnabled } from "../helpers/network-opt-in.mjs";
 
 // F15 (maintainer decision: option b). Before this, a hub bound `0.0.0.0` unless the operator
 // said otherwise, so "my coordination hub answers every host that can route a packet to 9900"
@@ -41,9 +42,10 @@ const repoRoot = path.join(new URL(".", import.meta.url).pathname, "..", "..");
  * Listening off loopback is an opt-in for the test suite too. A `lan` hub binds 0.0.0.0 and
  * answers UDP discovery on 9901 for every host on the developer's network; a `tailscale` hub
  * binds the tailnet address. Those cases assert the resolved plan on every run and bring the
- * listener up only when the operator running the tests has said so.
+ * listener up only when the operator running the tests has said so, or in CI
+ * (`tests/helpers/network-opt-in.mjs`).
  */
-const NETWORK_TESTS = process.env.OMP_LINK_TEST_NETWORK === "1";
+const NETWORK_TESTS = networkTestsEnabled();
 const NETWORK_OPT_IN = "set OMP_LINK_TEST_NETWORK=1 to listen off loopback from the test suite";
 
 const tmpDirs = [];

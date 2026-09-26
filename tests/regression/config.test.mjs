@@ -24,6 +24,7 @@ import {
   readAuditLogs,
 } from "../../src/audit.js";
 import extension from "../../index.js";
+import { networkTestsEnabled } from "../helpers/network-opt-in.mjs";
 import { LinkNode } from "../../src/link-node.js";
 import { getOrCreateDeviceIdentity } from "../../src/identity.js";
 import { TransferReceiver, CHUNK_SIZE } from "../../src/transfer-receiver.js";
@@ -563,7 +564,8 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
     // returns in milliseconds — the budget under test would never be exercised and the case
     // would skip. The sweep this test was written against is the LAN sweep, so it opts in
     // explicitly and must be written before the extension resolves its mode. Nothing is sent
-    // until the case below calls the tool, and it does so only under OMP_LINK_TEST_NETWORK=1.
+    // until the case below calls the tool, and it does so only under OMP_LINK_TEST_NETWORK=1
+    // or in CI (tests/helpers/network-opt-in.mjs).
     fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan" }));
 
     const tools = new Map();
@@ -596,8 +598,8 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
   test("a short discoveryProbeMs shortens the real link_discover sweep", async (t) => {
     // The LAN sweep broadcasts to 255.255.255.255:9901 and every subnet broadcast address, then
     // HTTPS-probes whatever answers: real traffic on whatever network the developer is on. It
-    // runs only when the operator running the suite has opted in.
-    if (process.env.OMP_LINK_TEST_NETWORK !== "1") {
+    // runs only when the operator running the suite has opted in, or in CI.
+    if (!networkTestsEnabled()) {
       t.skip("the LAN discovery sweep broadcasts to this host's networks; set OMP_LINK_TEST_NETWORK=1 to run it");
       return;
     }
