@@ -305,8 +305,14 @@ export function sanitizePeerText(value: string, maxLength = MAX_PEER_TEXT_LENGTH
  *
  * Truncation must never be silent. A receiver holding a partial payload has to be able to see
  * it is partial, and a sender that was promised delivery must not be told "sent" about a
- * message the wire cut down. The marker is appended after the bound so the reader can tell how
- * much was there.
+ * message the wire cut down. The marker says how much was there.
+ *
+ * The marker counts against the bound, so the result is itself within it. Every hop parses: a
+ * hub parses the frame, relays the parsed object, and the client parses it again. When the
+ * marker was appended past the bound, that second parse truncated again and replaced the real
+ * original size with the first hop's output length (`…[truncated from 64035 characters]` for a
+ * 100 000-character message). A bound too small to hold the marker at all keeps the old shape;
+ * no wire bound is that small.
  */
 export function sanitizePeerTextReporting(
   value: string,
@@ -314,8 +320,10 @@ export function sanitizePeerTextReporting(
 ): { text: string; truncated: boolean } {
   const clean = stripControlChars(value);
   if (clean.length <= maxLength) return { text: clean, truncated: false };
+  const marker = `\n…[truncated from ${clean.length} characters]`;
+  const keep = marker.length < maxLength ? maxLength - marker.length : maxLength;
   return {
-    text: `${clean.slice(0, maxLength)}\n…[truncated from ${clean.length} characters]`,
+    text: `${clean.slice(0, keep)}${marker}`,
     truncated: true,
   };
 }
