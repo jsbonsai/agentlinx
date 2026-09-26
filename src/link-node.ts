@@ -1300,8 +1300,17 @@ export class LinkNode {
     inviteSecret?: string,
     req?: any,
   ): void {
-    // Rate limit pairing attempts per IP (max 10/min)
+    // Rate limit pairing attempts per IP (max 10/min). Audited like the invite bucket: a flood on
+    // the SAS path is the same "someone is working through addresses" signal, and a refusal that
+    // leaves no record tells the operator nothing happened.
     if (!this.checkRateLimit(this.pairingRateMap, ctx.remoteAddress, 10)) {
+      appendAuditLog({
+        type: "pairing_rate_limited",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        remoteAddress: ctx.remoteAddress,
+        path: "sas",
+      });
       closeSocket(socket, 4429, "Pairing rate limit exceeded");
       return;
     }
