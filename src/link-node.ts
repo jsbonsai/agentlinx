@@ -2041,17 +2041,29 @@ export class LinkNode {
         const execWsPolicy = getRegisteredWorkspace(execWsId);
         const execCwd = execWsPolicy ? execWsPolicy.canonicalRoot : this.workspaceRoot;
 
-        exec(
-          req.params?.command || "",
-          { cwd: execCwd, timeout: 15_000 },
-          (err, stdout, stderr) => {
-            if (err) {
-              sendRes(false, undefined, stderr || err.message);
-            } else {
-              sendRes(true, stdout || "[Command succeeded with no output]");
-            }
-          },
-        );
+        // Await the child rather than firing it off. The per-peer concurrency limit is released
+        // in this function's `finally`, so returning here handed the slot back the moment the
+        // process was *spawned*: a peer holding a multi-use grant could have N children running
+        // at once with no cap at all, because the one action that actually consumes the machine
+        // was the one the limiter did not cover. Waiting on 'close' (not 'exit') also keeps the
+        // slot until stdio has drained, so the response is complete before the next one starts.
+        await new Promise<void>((resolve) => {
+          const child = exec(
+            req.params?.command || "",
+            { cwd: execCwd, timeout: 15_000 },
+            (err, stdout, stderr) => {
+              if (err) {
+                sendRes(false, undefined, stderr || err.message);
+              } else {
+                sendRes(true, stdout || "[Command succeeded with no output]");
+              }
+            },
+          );
+          child.on("close", () => resolve());
+          // A spawn failure (EACCES, ENOENT) surfaces on 'error' and, depending on the failure,
+          // may never reach 'close'. Resolve on both so the slot cannot leak.
+          child.on("error", () => resolve());
+        });
         return;
       }
 
