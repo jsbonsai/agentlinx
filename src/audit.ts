@@ -130,6 +130,13 @@ export interface AuditLogStatus {
   writable: boolean;
   /** Why the last failure happened, for `doctor`. Null while healthy. */
   error: string | null;
+  /**
+   * Set when the log is readable by other users and could not be tightened to 0600. Kept apart
+   * from `error` on purpose: the writes still succeed, and a successful write is what clears
+   * `error`, so a mode problem stored there was erased by the very append that found it.
+   * Cleared only when a (re)opened log is found private, or the destination changes.
+   */
+  modeWarning: string | null;
   /** The file that was (or would be) written. */
   path: string;
   /** Lines this process has successfully appended. */
@@ -140,6 +147,7 @@ let customAuditFile: string | null = null;
 let sequence = 0;
 let writtenCount = 0;
 let lastWriteError: string | null = null;
+let modeWarning: string | null = null;
 let processAgentInstanceId: string | null = null;
 
 function auditFilePath(): string {
@@ -150,6 +158,7 @@ export function setCustomAuditLogPath(logPath: string | null): void {
   customAuditFile = logPath;
   // A new destination has a new fate: do not carry a previous path's failure into it.
   lastWriteError = null;
+  modeWarning = null;
 }
 
 /**
@@ -184,19 +193,20 @@ function openAuditFd(file: string): number {
   //
   // Tightened through the descriptor already held, so a symlink swap cannot redirect the chmod
   // to some other file. Failure is not fatal — the log may live on a filesystem without chmod —
-  // but it is remembered and surfaced by `getAuditLogStatus()` like any other log problem.
+  // but it is remembered in `modeWarning` and surfaced by `getAuditLogStatus()`. Not in
+  // `lastWriteError`: this runs inside `appendAuditLog`, whose successful write clears that field
+  // a moment later, so the warning was gone before any caller could read it.
   try {
     const st = fs.fstatSync(fd);
-    if ((st.mode & 0o077) !== 0) {
+    let mode = st.mode;
+    if ((mode & 0o077) !== 0) {
       fs.fchmodSync(fd, 0o600);
-      const after = fs.fstatSync(fd);
-      if ((after.mode & 0o077) !== 0) {
-        lastWriteError = `${file}: mode 0${(after.mode & 0o777).toString(8)} leaves the audit log `
-          + "readable by other users and it could not be tightened to 0600";
-      } else if (lastWriteError !== null) {
-        lastWriteError = null;
-      }
+      mode = fs.fstatSync(fd).mode;
     }
+    modeWarning = (mode & 0o077) !== 0
+      ? `${file}: mode 0${(mode & 0o777).toString(8)} leaves the audit log `
+        + "readable by other users and it could not be tightened to 0600"
+      : null;
   } catch {
     // No fstat/fchmod on this platform or descriptor; the append still works, so continue.
   }
@@ -264,7 +274,13 @@ export function getAuditLogStatus(): AuditLogStatus {
   } catch {
     file = "audit.log";
   }
-  return { writable: lastWriteError === null, error: lastWriteError, path: file, written: writtenCount };
+  return {
+    writable: lastWriteError === null,
+    error: lastWriteError,
+    modeWarning,
+    path: file,
+    written: writtenCount,
+  };
 }
 
 /**
