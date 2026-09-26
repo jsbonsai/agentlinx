@@ -160,7 +160,19 @@ export async function streamFileChunks(
           }
         }
 
-        await sendChunk(msg);
+        // The sender's contract is "false means it did not go anywhere": `LinkNode`'s
+        // implementation returns false when the target socket is gone or unauthenticated. The
+        // result used to be discarded, so a peer that died at chunk 1 of 800 caused this loop to
+        // keep reading the file, base64-encoding 64 KiB at a time for the whole 50 MB into a
+        // no-op, and only then reach the ack that had already been rejected. Stop at the first
+        // false instead of burning seconds and CPU on a vanished peer.
+        const sent = await sendChunk(msg);
+        if (sent === false) {
+          throw new Error(
+            `Transfer "${transferId}" aborted after ${chunkIndex} chunk(s): the peer is no longer `
+            + `reachable, so the remaining data was not sent.`,
+          );
+        }
         bytesSent += buf.length;
         chunkIndex++;
       }
