@@ -90,6 +90,7 @@ import {
   getRegisteredWorkspace,
   registerWorkspace,
   validateOutboundFile,
+  isPathWithinDenyRoot,
 } from "./inspection.js";
 
 import { TransferReceiver } from "./transfer-receiver.js";
@@ -3252,19 +3253,25 @@ export class LinkNode {
     // graph, from a surface a prompt injection can drive (any agent turn, and MCP).
     // Workspace confinement is the control here; widening it to the secrets directory removes it
     // at exactly the wrong place.
+    //
+    // Both sides are canonicalised with `realpathSync.native` and compared by
+    // `isPathWithinDenyRoot`: on macOS and Windows `~/.OMP/paired-devices.json` is the same file
+    // as `~/.omp/paired-devices.json`, and the JS `realpathSync` keeps the caller's spelling, so a
+    // case-sensitive compare let a differently-cased request past this deny.
     const stateRoots: string[] = [];
     for (const root of [this.customOmpDir, safeGetOmpDir()]) {
       if (!root) continue;
-      try { stateRoots.push(fs.realpathSync(root)); } catch { stateRoots.push(path.resolve(root)); }
+      try { stateRoots.push(fs.realpathSync.native(root)); } catch { stateRoots.push(path.resolve(root)); }
     }
     const resolvedRequest = path.resolve(this.workspaceRoot, filePath || "");
     // Check the literal path and the symlink-resolved one: a link planted in the workspace that
     // points at the state directory must be refused as surely as the absolute path is.
     const candidates = new Set<string>([resolvedRequest]);
+    try { candidates.add(fs.realpathSync.native(resolvedRequest)); } catch {}
     try { candidates.add(fs.realpathSync(resolvedRequest)); } catch {}
     for (const root of stateRoots) {
       for (const candidate of candidates) {
-        if (candidate === root || candidate.startsWith(root + path.sep)) {
+        if (isPathWithinDenyRoot(candidate, root)) {
           appendAuditLog({
             type: "outbound_state_dir_refused",
             timestamp: Date.now(),

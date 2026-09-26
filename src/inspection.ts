@@ -192,6 +192,28 @@ export function validateOutboundFile(
   }
 }
 
+/**
+ * Is `candidate` the directory `root`, or inside it — for a DENY check.
+ *
+ * macOS and Windows default to case-insensitive filesystems, where `~/.OMP/audit.log` and
+ * `~/.omp/audit.log` are one file. Callers canonicalise with `fs.realpathSync.native`, which
+ * returns the on-disk spelling there (the JS `fs.realpathSync` keeps the caller's); this also
+ * compares case-insensitively on those platforms, for a path that could not be resolved. On a
+ * case-sensitive volume of those platforms that can match a directory differing only in case,
+ * which errs toward refusing. Never use it to widen an allow-list.
+ */
+export function isPathWithinDenyRoot(
+  candidate: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const foldCase = platform === "darwin" || platform === "win32";
+  const sep = platform === "win32" ? "\\" : "/";
+  const c = foldCase ? candidate.toLowerCase() : candidate;
+  const r = foldCase ? root.toLowerCase() : root;
+  return c === r || c.startsWith(r.endsWith(sep) ? r : r + sep);
+}
+
 export function isSensitivePath(filePath: string): boolean {
   if (!filePath) return true;
   const baseName = path.basename(filePath);
