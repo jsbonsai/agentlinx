@@ -24,7 +24,6 @@ export interface ConnectionContext {
   principalId?: string;
   /** Distinguishes terminals sharing one device certificate. Set from client_hello. */
   agentInstanceId?: string;
-  agentId?: string;
   displayName: string;
   workspaceLabel?: string;
   permissions?: DevicePermissions;

@@ -1700,15 +1700,34 @@ export class LinkNode {
     senderSocket: any,
     senderCtx: ConnectionContext | null,
   ): Promise<void> {
-    const callerPrincipalId = senderCtx?.principalId || req.originPrincipalId;
-    const callerDisplayName = senderCtx?.displayName || req.from;
+    // On a client, `senderCtx` is the HUB's connection context: in the star topology every
+    // peer frame arrives relayed over the single hub socket. Authorizing and auditing that
+    // frame as the hub means (a) any peer borrows the hub's capability set — grant the hub
+    // `readContent` and every peer in the room can read this machine through it, including
+    // ones paired with `readContent:false`; (b) an exec grant issued to the hub device is
+    // spendable by any peer the hub happens to relay for; and (c) `exec_blocked` /
+    // `exec_executed` name the hub as the actor, so the security receipt blames the wrong
+    // machine. `attributeOrigin()` already refuses to rewrite a client's wire `from` for
+    // exactly this reason; the RPC handler must read the same field.
+    //
+    // The hub stamped the real sender into `originPrincipalId` / `originAgentId` in
+    // `bindMessageOrigin()` after authenticating it on its own inbound socket.
+    const relayed = this.role === "client";
+    const callerPrincipalId = relayed
+      ? req.originPrincipalId
+      : (senderCtx?.principalId || req.originPrincipalId);
+    const callerAgentInstanceId = relayed ? req.originAgentId : senderCtx?.agentInstanceId;
+    const callerDisplayName = relayed
+      ? req.from
+      : (senderCtx?.displayName || req.from);
     const callerDevice = callerPrincipalId
       ? getPairedDevice(callerPrincipalId, this.customOmpDir)
       : undefined;
-    const callerPermissions =
-      senderCtx?.permissions ||
-      callerDevice?.permissions ||
-      NO_PERMISSIONS;
+    // A relayed caller's capabilities come from THIS machine's record of that peer, never from
+    // the hub's record. No local record means no capabilities, not the hub's.
+    const callerPermissions = relayed
+      ? (callerDevice?.permissions ?? NO_PERMISSIONS)
+      : (senderCtx?.permissions || callerDevice?.permissions || NO_PERMISSIONS);
 
     const sendRes = (ok: boolean, result?: any, error?: string) => {
       const resp: RpcResponseMsg = {
@@ -1735,6 +1754,29 @@ export class LinkNode {
 
     // Concurrency limiting per peer
     const peerKey = callerPrincipalId || callerDisplayName || "unknown";
+
+    // A relayed request must name a principal this machine can actually place: the hub itself,
+    // or an entry in the hub-published roster. An anonymous or unknown relayed origin is
+    // refused outright rather than executed under borrowed authority.
+    if (relayed) {
+      const placeable = !!callerPrincipalId && (
+        callerPrincipalId === this.clientContext?.principalId
+        || this.hubRoster.some((t) => t.principalId === callerPrincipalId)
+      );
+      if (!placeable) {
+        appendAuditLog({
+          type: "authorization_denied",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          principalId: callerPrincipalId ?? null,
+          action: req.action,
+          reason: "Relayed RPC carries an origin this machine cannot place in its roster",
+        });
+        sendRes(false, undefined, "Relayed request refused: unplaceable origin principal");
+        return;
+      }
+    }
+
     const currentActive = this.activeRpcsByPeer.get(peerKey) || 0;
     if (currentActive >= LinkNode.MAX_CONCURRENT_RPCS) {
       sendRes(false, undefined, `Inspection concurrency limit exceeded (max ${LinkNode.MAX_CONCURRENT_RPCS} in flight)`);
@@ -1756,6 +1798,19 @@ export class LinkNode {
       // discloses the principal, roster and live grants.
       const permCheck = isActionPermitted(callerPermissions, req);
       if (!permCheck.permitted) {
+        // The RPC path denied in silence before: the gate audits what it can reject up front,
+        // but an action-level refusal never reached the receipt. "Someone tried to read this
+        // machine and was refused" is exactly what the operator's log is for, and on a client
+        // it must name the relayed origin rather than the hub that carried the frame.
+        appendAuditLog({
+          type: "authorization_denied",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          principalId: callerPrincipalId ?? null,
+          peer: callerDisplayName ?? null,
+          action: req.action,
+          reason: permCheck.reason,
+        });
         sendRes(false, undefined, permCheck.reason);
         return;
       }
@@ -1803,10 +1858,12 @@ export class LinkNode {
           return;
         }
 
-        // Check execution grant with workspace confinement & command digest
+        // Check execution grant with workspace confinement & command digest.
+        // Keyed on the REAL caller, not on the hub that relayed the frame: a grant issued to
+        // the hub must not be spendable by every peer the hub relays for (invariant 9).
         const grantCheck = checkAndConsumeExecGrant(
           callerPrincipalId || "",
-          senderCtx?.agentInstanceId || "",
+          callerAgentInstanceId || "",
           req.params?.workspace,
           req.params?.command,
         );

@@ -153,7 +153,10 @@ export function bindMessageOrigin(
     ...message,
     from: ctx.displayName,
     originPrincipalId: ctx.principalId,
-    originAgentId: ctx.agentId,
+    // `agentInstanceId`, not a hypothetical `agentId`: the hello handler writes
+    // `ctx.agentInstanceId`, and a second near-identical field that nothing ever assigns is how
+    // the agent-instance half of this attestation silently went out as `undefined`.
+    originAgentId: ctx.agentInstanceId,
   };
 }
 
