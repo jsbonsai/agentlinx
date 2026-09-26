@@ -395,9 +395,10 @@ link_exec to="mac-mini" action="exec" command="git commit -am wip"
 link_send to="mac-mini" message="Your working tree has uncommitted changes to src/tls.ts. Please review and commit them if intended. [FINAL ANSWER - No reply needed]"
 ```
 
-Before dispatching anything, call `link_list`. If a peer is above 75 % context, call
-`link_compact` first. End a terminal reply with `[FINAL ANSWER - No reply needed]` so the
-other agent does not answer an acknowledgment.
+Before dispatching anything, call `link_list`. It carries no peer context usage — the mesh
+does not observe that — so call `link_compact` on a peer before a large payload rather than
+guessing whether it needs it. End a terminal reply with `[FINAL ANSWER - No reply needed]` so
+the other agent does not answer an acknowledgment.
 
 ## The shared preflight
 
