@@ -609,3 +609,111 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
     );
   });
 });
+
+// ── R57: cross-key timing invariant (F8) ───────────────────────────────────────────────────
+//
+// Every timing is validated against its own floor, but two of them are a *relationship*, not two
+// numbers: the hub drops a silent peer after heartbeatIntervalMs x heartbeatMissesBeforeDrop,
+// and a client that gives up on its hub before that fires a local hub succession. A client tuned
+// below the hub's own budget therefore arms every terminal on the machine to declare a working
+// hub dead — spurious takeovers, roster churn, and `peer_connection_superseded` evictions of
+// healthy connections. The invariant is stated in AGENTS.md #26 and was enforced nowhere.
+
+describe("REGRESSION R57: clientHubSilenceTimeoutMs must stay above the hub's drop budget (F8)", () => {
+  let dir;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-cross-"));
+    setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+  });
+
+  beforeEach(() => {
+    clearTimingsCache();
+    const file = path.join(dir, "link.json");
+    if (fs.existsSync(file)) fs.rmSync(file);
+  });
+
+  after(() => {
+    setCustomAuditLogPath(null);
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("the shipped defaults satisfy the invariant, so nothing is adjusted", () => {
+    const t = DEFAULT_TIMINGS;
+    assert.ok(
+      t.clientHubSilenceTimeoutMs > t.heartbeatIntervalMs * t.heartbeatMissesBeforeDrop,
+      "the built-in defaults must already keep the client's budget longer than the hub's",
+    );
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.warning, null);
+    assert.deepStrictEqual(loaded.timings, { ...DEFAULT_TIMINGS });
+  });
+
+  test("a client timeout below the hub's budget is raised, and the warning names both keys", () => {
+    // The exact misconfiguration from the finding: slow-link heartbeats, short client fuse.
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const loaded = loadConfig(dir);
+    // 60000 x 2 = 120000 budget, plus one interval of margin.
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 180_000);
+    assert.ok(loaded.warning, "the correction must be reported");
+    assert.match(loaded.warning, /clientHubSilenceTimeoutMs/);
+    assert.match(loaded.warning, /heartbeatIntervalMs/);
+    assert.match(loaded.warning, /heartbeatMissesBeforeDrop/);
+    assert.match(loaded.warning, /raised to 180000ms/);
+    assert.ok(
+      loaded.timings.clientHubSilenceTimeoutMs > loaded.timings.heartbeatIntervalMs * loaded.timings.heartbeatMissesBeforeDrop,
+      "the effective values must satisfy the invariant",
+    );
+  });
+
+  test("equality with the hub budget is still a violation (strictly greater)", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 10_000, heartbeatMissesBeforeDrop: 3, clientHubSilenceTimeoutMs: 30_000 });
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 40_000);
+    assert.match(loaded.warning, /raised to 40000ms/);
+  });
+
+  test("a deliberately fast but consistent configuration is left alone", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 1_000, heartbeatMissesBeforeDrop: 1, clientHubSilenceTimeoutMs: 5_000 });
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.timings.heartbeatIntervalMs, 1_000);
+    assert.strictEqual(loaded.timings.heartbeatMissesBeforeDrop, 1);
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 5_000);
+    assert.strictEqual(loaded.warning, null, "a consistent file must not be lectured about");
+  });
+
+  test("the correction reaches getTimings(), which is what the node actually reads", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const t = getTimings(dir);
+    assert.strictEqual(t.clientHubSilenceTimeoutMs, 180_000);
+    assert.ok(t.clientHubSilenceTimeoutMs > t.heartbeatIntervalMs * t.heartbeatMissesBeforeDrop);
+  });
+
+  test("a rejected per-key value and a cross-key correction are both reported", () => {
+    writeTimings(dir, {
+      heartbeatIntervalMs: 60_000,
+      clientHubSilenceTimeoutMs: "fast",
+      rpcTimeoutMs: 5_000,
+    });
+    const loaded = loadConfig(dir);
+    // The bad key falls back to its default (45000), which then violates the cross-key rule and
+    // is corrected too: one bad value must not leave the pair inconsistent.
+    assert.match(loaded.warning, /clientHubSilenceTimeoutMs/);
+    assert.ok(
+      loaded.timings.clientHubSilenceTimeoutMs > loaded.timings.heartbeatIntervalMs * loaded.timings.heartbeatMissesBeforeDrop,
+      `effective timings still violate the invariant: ${JSON.stringify(loaded.timings)}`,
+    );
+    assert.strictEqual(loaded.timings.rpcTimeoutMs, 5_000, "a good neighbour is untouched");
+  });
+
+  test("a node's live timings honour the invariant with a hostile config on disk", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const node = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "cross-key-node" });
+    // The node reads getTimings() once; what it holds must be safe, not what the file said.
+    const hubBudget = node.timings.heartbeatIntervalMs * node.timings.heartbeatMissesBeforeDrop;
+    assert.ok(
+      node.timings.clientHubSilenceTimeoutMs > hubBudget,
+      `node would time out against a healthy hub: silence ${node.timings.clientHubSilenceTimeoutMs} vs budget ${hubBudget}`,
+    );
+  });
+});

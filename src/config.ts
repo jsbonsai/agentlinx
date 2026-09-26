@@ -181,13 +181,18 @@ function validRoom(value: unknown): RoomRecord | null {
 /**
  * Per-key coercion: one bad entry never poisons its neighbours, and callers are promised
  * positive integers so nobody re-clamps at the use site.
+ *
+ * `adjusted` is separate from `rejected` because the two need different sentences: a rejected key
+ * fell back to its default, an adjusted key is the operator's own value moved to the nearest
+ * value that satisfies an invariant between keys.
  */
-function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[] } {
+function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[]; adjusted: string[] } {
   const timings = { ...DEFAULT_TIMINGS } as LinkTimings;
   const rejected: string[] = [];
+  const adjusted: string[] = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     if (raw !== undefined) rejected.push("timings");
-    return { timings, rejected };
+    return { timings, rejected, adjusted };
   }
   const bag = raw as Record<string, unknown>;
   for (const key of Object.keys(DEFAULT_TIMINGS) as (keyof LinkTimings)[]) {
@@ -200,7 +205,31 @@ function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[]
     const floored = Math.floor(value);
     timings[key] = floored < TIMING_FLOORS[key] ? TIMING_FLOORS[key] : floored;
   }
-  return { timings, rejected };
+
+  // Cross-key invariant (AGENTS.md #26): a client that declares its hub dead triggers local hub
+  // succession, and a spurious takeover is worse than a stale roster. The client's silence
+  // budget must therefore stay strictly ABOVE the hub's own drop budget
+  // (heartbeatIntervalMs x heartbeatMissesBeforeDrop). The per-key loop above cannot see this
+  // relationship, so a typo in either key silently arms every client on the network to time out
+  // against a hub that is working fine — a cascade of hub takeovers, roster churn and
+  // `peer_connection_superseded` evictions of healthy connections.
+  //
+  // The margin is one whole heartbeat interval, so clock skew and a single lost pong cannot
+  // close the gap either. Raised to the minimum that satisfies the invariant rather than to the
+  // default, so a deliberately fast link stays fast.
+  const hubDropBudget = timings.heartbeatIntervalMs * timings.heartbeatMissesBeforeDrop;
+  const minClientSilence = hubDropBudget + timings.heartbeatIntervalMs;
+  if (timings.clientHubSilenceTimeoutMs <= hubDropBudget) {
+    const requested = timings.clientHubSilenceTimeoutMs;
+    timings.clientHubSilenceTimeoutMs = minClientSilence;
+    adjusted.push(
+      `clientHubSilenceTimeoutMs ${requested}ms is not longer than the hub's own drop budget of `
+      + `${hubDropBudget}ms (heartbeatIntervalMs ${timings.heartbeatIntervalMs}ms x `
+      + `heartbeatMissesBeforeDrop ${timings.heartbeatMissesBeforeDrop}); raised to ${minClientSilence}ms`,
+    );
+  }
+
+  return { timings, rejected, adjusted };
 }
 
 function configPathFor(customOmpDir?: string): string {
@@ -305,15 +334,21 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
   }
   config.rooms = rooms;
 
-  const { timings, rejected } = coerceTimings(config.timings);
+  const { timings, rejected, adjusted } = coerceTimings(config.timings);
   if (rejected.length > 0) {
     warning = `${file} has unusable timing value(s) (${rejected.join(", ")}); the built-in default was used for each. Timings must be positive numbers of milliseconds.`;
+  }
+  if (adjusted.length > 0) {
+    const adjustment = `${file} has timing values that contradict each other (${adjusted.join("; ")}).`
+      + ` A client that gives up on its hub before the hub would drop it triggers a local hub takeover,`
+      + ` so clientHubSilenceTimeoutMs must stay the longer of the two.`;
+    warning = warning ? `${warning} ${adjustment}` : adjustment;
   }
   if (config.timings !== undefined) config.timings = { ...(config.timings as Partial<LinkTimings>) };
 
   const usedDefaults =
     !hadTerminalName && !hadNetwork && !hadCurrentRoom && rooms.length === 0 && rejected.length === 0
-    && config.timings === undefined;
+    && adjusted.length === 0 && config.timings === undefined;
 
   return { config, timings, path: file, exists: true, usedDefaults, migrated, warning };
 }
