@@ -12,10 +12,10 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/security.test.mjs",
-    "test:integration": "node --import tsx --test tests/integration/**/*.test.mjs",
-    "test:fuzz": "node --import tsx --test tests/fuzz/**/*.test.mjs",
-    "test:regression": "node --import tsx --test tests/regression/**/*.test.mjs",
+    "test": "node --import tsx --import ./tests/helpers/isolate-env.mjs --test tests/security.test.mjs",
+    "test:integration": "node --import tsx --import ./tests/helpers/isolate-env.mjs --test tests/integration/**/*.test.mjs",
+    "test:fuzz": "node --import tsx --import ./tests/helpers/isolate-env.mjs --test tests/fuzz/**/*.test.mjs",
+    "test:regression": "node --import tsx --import ./tests/helpers/isolate-env.mjs --test tests/regression/**/*.test.mjs",
     "ci": "npm run typecheck && npm test && npm run test:integration && npm run test:fuzz && npm run test:regression",
     "setup": "./setup.sh"
   },
