@@ -38,12 +38,20 @@ export function getClientTlsOptions(
     onServerCertificate?: (certInfo: PeerCertificateInfo) => void;
   } = {},
 ): WsClientOptions {
+  // IMPORTANT: node invokes `checkServerIdentity` only while it is actually verifying the chain.
+  // With `rejectUnauthorized: false` the callback is never called at all — verified empirically
+  // on node 26: `tls.connect({ rejectUnauthorized:false, checkServerIdentity })` completes the
+  // handshake against a foreign certificate with the callback untouched. So the SPKI pin below
+  // is live exactly when `isPairedPinned` is true, which needs BOTH a pin and a certificate to
+  // anchor trust on. A pin supplied without `caCertPem` — the first join with a typed
+  // fingerprint — enforces nothing here. Callers must test that with
+  // `willVerifyServerIdentity()` and enforce the pin themselves after the handshake.
   const isPairedPinned = Boolean(options.pinnedFingerprint && options.caCertPem && !options.allowUnpaired);
 
-  // node invokes `checkServerIdentity` with a tls.PeerCertificate and treats **any** truthy
-  // return as a verification failure, so the accepting path returns undefined. @types/ws
-  // re-declares the callback as `(servername, cert: CertMeta) => boolean`, which describes
-  // neither argument nor result: type it against node:tls and cast this one field.
+  // node treats **any** truthy return from `checkServerIdentity` as a verification failure, so
+  // the accepting path returns undefined. @types/ws re-declares the callback as
+  // `(servername, cert: CertMeta) => boolean`, which describes neither argument nor result:
+  // type it against node:tls and cast this one field.
   const checkServerIdentity = (_host: string, cert: PeerCertificate): Error | undefined => {
     let rawDer: Buffer | null = null;
     if (cert.raw && Buffer.isBuffer(cert.raw)) {
@@ -113,6 +121,71 @@ export function getClientTlsOptions(
   }
 
   return opts;
+}
+
+/**
+ * Will the SPKI pin inside `checkServerIdentity` actually run for these options?
+ *
+ * `rejectUnauthorized: false` makes node skip certificate verification entirely, and with it
+ * `checkServerIdentity`. A caller that needs a hard pin must ask this and, when the answer is
+ * false, verify the peer's SPKI itself after the handshake — or refuse the connection.
+ *
+ * Exported because `getClientTlsOptions()` returns an opaque options bag whose shape does not
+ * tell the caller whether the pin is wired into the handshake.
+ */
+export function willVerifyServerIdentity(options: {
+  pinnedFingerprint?: string;
+  caCertPem?: string;
+  allowUnpaired?: boolean;
+} = {}): boolean {
+  return Boolean(options.pinnedFingerprint && options.caCertPem && !options.allowUnpaired);
+}
+
+/**
+ * The post-handshake pin check, for sessions where `willVerifyServerIdentity()` is false and the
+ * TLS layer therefore enforced nothing.
+ *
+ * It fails **closed**. The previous inline guard was
+ * `if (effectiveFingerprint && (peerCert || tlsSocket))`, so when both accessors were
+ * unavailable — a `ws` internal-field change, a proxy layer — the pin was silently skipped and
+ * the connection proceeded as authenticated. No certificate plus a pin is a mismatch.
+ *
+ * Constant-time, because this is the check that actually carries the pin, and compare on the
+ * canonical form so two spellings of one fingerprint cannot disagree.
+ *
+ * Never throws: it is called from the `ws` "open" callback, where an uncaught exception (for
+ * example from `verifyPeerSpki`) takes the host process down.
+ */
+export function verifyPinnedSpkiAfterHandshake(
+  peerCert: PeerCertificateInfo | null | undefined,
+  socket: TlsCapableSocket | null | undefined,
+  expectedFingerprint: string,
+): { verified: boolean; actual?: string; error?: string } {
+  let want: Buffer;
+  try {
+    want = Buffer.from(normalizeFingerprint(expectedFingerprint), "utf8");
+  } catch (err: unknown) {
+    return { verified: false, error: `Unparsable pinned fingerprint: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  try {
+    if (peerCert) {
+      const actual = Buffer.from(normalizeFingerprint(peerCert.fingerprint), "utf8");
+      if (actual.length !== want.length || !crypto.timingSafeEqual(actual, want)) {
+        return { verified: false, actual: peerCert.fingerprint };
+      }
+      return { verified: true, actual: peerCert.fingerprint };
+    }
+
+    if (socket) {
+      const peer = verifyPeerSpki(socket, expectedFingerprint);
+      return { verified: true, actual: peer.fingerprint };
+    }
+
+    return { verified: false, error: "No peer certificate available to check the pin against" };
+  } catch (err: unknown) {
+    return { verified: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /**

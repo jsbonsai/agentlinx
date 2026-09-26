@@ -48,7 +48,8 @@ import {
   getServerTlsOptions,
   getClientTlsOptions,
   extractPeerCertificate,
-  verifyPeerSpki,
+  verifyPinnedSpkiAfterHandshake,
+  willVerifyServerIdentity,
   type PeerCertificateInfo,
 } from "./tls.js";
 
@@ -2032,6 +2033,24 @@ export class LinkNode {
       ? normalizeFingerprint(effectiveFingerprint)
       : null;
 
+    // A pin we cannot also install as a TLS trust anchor is not enforced by node: with
+    // `rejectUnauthorized: false` the `checkServerIdentity` callback never runs. Record it so
+    // the operator can see that this session relies on the post-handshake SPKI check in
+    // `ws.on("open")` rather than on the TLS layer.
+    if (effectiveFingerprint && !willVerifyServerIdentity({
+      pinnedFingerprint: effectiveFingerprint,
+      caCertPem,
+      allowUnpaired: !effectiveFingerprint,
+    })) {
+      appendAuditLog({
+        type: "hub_pin_not_tls_enforced",
+        timestamp: Date.now(),
+        endpoint: hubUrl,
+        pinnedFingerprint: this.pinnedHubFingerprint,
+        reason: "no stored certificate for this fingerprint; pin enforced only after the handshake",
+      });
+    }
+
     let capturedServerCert: PeerCertificateInfo | null = null;
     const tlsOptions = getClientTlsOptions(this.identity, {
       pinnedFingerprint: effectiveFingerprint,
@@ -2084,16 +2103,17 @@ export class LinkNode {
           this.capturedServerCert = peerCert;
         }
 
-        if (effectiveFingerprint && (peerCert || tlsSocket)) {
-          const verified = peerCert
-            ? normalizeFingerprint(peerCert.fingerprint) === normalizeFingerprint(effectiveFingerprint)
-            : verifyPeerSpki(tlsSocket, effectiveFingerprint);
-          if (!verified) {
+        if (effectiveFingerprint) {
+          // The TLS layer may not have enforced the pin (see `willVerifyServerIdentity`), so
+          // this check is load-bearing. It fails closed and never throws.
+          const pinCheck = verifyPinnedSpkiAfterHandshake(peerCert, tlsSocket, effectiveFingerprint);
+          if (!pinCheck.verified) {
             appendAuditLog({
               type: "hub_pin_mismatch",
               timestamp: Date.now(),
               expectedFingerprint: effectiveFingerprint,
-              actualFingerprint: peerCert?.fingerprint,
+              actualFingerprint: pinCheck.actual,
+              error: pinCheck.error,
               endpoint: hubUrl,
             });
             ws.terminate();

@@ -15,7 +15,7 @@ import {
   savePairedDevice,
   normalizeFingerprint,
 } from "../../src/identity.js";
-import { getServerTlsOptions } from "../../src/tls.js";
+import { getServerTlsOptions, willVerifyServerIdentity, verifyPinnedSpkiAfterHandshake, extractPeerCertificate } from "../../src/tls.js";
 import { readAuditLogs, setCustomAuditLogPath, closeAuditLog } from "../../src/audit.js";
 
 // A client must never decide it is trusted because the *server* said so. These tests put a
@@ -209,6 +209,122 @@ describe("REGRESSION R50: a hub asserting an existing pairing is honoured only a
     assert.strictEqual(client.role, "client");
 
     await client.stop();
+    await hub.stop();
+  });
+});
+
+describe("REGRESSION R52: a supplied SPKI pin is enforced even when node will not run checkServerIdentity (F3)", () => {
+  let clientDir, hubDir, auditFile;
+
+  before(() => {
+    clientDir = mkTmp("f3-client-");
+    hubDir = mkTmp("f3-hub-");
+    auditFile = path.join(clientDir, "audit.log");
+    setCustomAuditLogPath(auditFile);
+  });
+
+  after(async () => {
+    closeAuditLog();
+    for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+    tmpDirs = [];
+  });
+
+  test("willVerifyServerIdentity reports when the TLS-layer pin is inert", () => {
+    const fp = "AA:BB";
+    // First join with a typed fingerprint: a pin but no trust anchor. node skips the callback.
+    assert.strictEqual(willVerifyServerIdentity({ pinnedFingerprint: fp }), false);
+    assert.strictEqual(willVerifyServerIdentity({ pinnedFingerprint: fp, allowUnpaired: true }), false);
+    assert.strictEqual(willVerifyServerIdentity({ caCertPem: "PEM" }), false);
+    assert.strictEqual(willVerifyServerIdentity({}), false);
+    // Only a pin anchored on a certificate actually verifies.
+    assert.strictEqual(willVerifyServerIdentity({ pinnedFingerprint: fp, caCertPem: "PEM" }), true);
+  });
+
+  test("verifyPinnedSpkiAfterHandshake fails closed and never throws", () => {
+    const id = getOrCreateDeviceIdentity(mkTmp("f3-id-"));
+    const good = {
+      certDer: id.certDer,
+      certPem: id.certPem,
+      fingerprint: id.fingerprint,
+      spkiDer: id.spkiDer,
+      principalId: id.principalId,
+      keyType: id.keyType,
+    };
+    const otherId = getOrCreateDeviceIdentity(mkTmp("f3-id2-"));
+    const bad = { ...good, fingerprint: otherId.fingerprint, principalId: otherId.principalId };
+
+    assert.strictEqual(verifyPinnedSpkiAfterHandshake(good, null, id.fingerprint).verified, true);
+    assert.strictEqual(verifyPinnedSpkiAfterHandshake(bad, null, id.fingerprint).verified, false);
+
+    // The fail-closed case: a pin and nothing to check it against must never read as verified.
+    const closed = verifyPinnedSpkiAfterHandshake(null, null, id.fingerprint);
+    assert.strictEqual(closed.verified, false);
+    assert.ok(closed.error, "the fail-closed path must say why");
+
+    // An unparsable pin is a refusal, not an exception.
+    assert.strictEqual(verifyPinnedSpkiAfterHandshake(good, null, "not-a-fingerprint").verified, false);
+  });
+
+  test("the post-handshake check verifies a live TLS socket", async () => {
+    const rogue = await startRogueHub(() => null);
+    const id = getOrCreateDeviceIdentity(mkTmp("f3-sock-"));
+    const tls = await import("node:tls");
+    const sock = tls.connect({
+      host: "127.0.0.1",
+      port: new URL(rogue.url).port,
+      key: id.keyPem,
+      cert: id.certPem,
+      minVersion: "TLSv1.3",
+      rejectUnauthorized: false,
+    });
+    await new Promise((resolve, reject) => {
+      sock.once("secureConnect", resolve);
+      sock.once("error", reject);
+    });
+    try {
+      assert.strictEqual(
+        verifyPinnedSpkiAfterHandshake(null, sock, rogue.identity.fingerprint).verified,
+        true,
+        "the socket's peer SPKI must satisfy a pin for the key actually on the other end",
+      );
+      assert.strictEqual(
+        verifyPinnedSpkiAfterHandshake(null, sock, id.fingerprint).verified,
+        false,
+        "a pin for some other key must not be satisfied",
+      );
+    } finally {
+      sock.destroy();
+      await rogue.close();
+    }
+  });
+
+  test("a wrong pin is refused on a session node did not verify, and the inert pin is disclosed", async () => {
+    const hub = new LinkNode({
+      port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "f3-hub",
+    });
+    await hub.startHub();
+    const url = `wss://127.0.0.1:${hub.port}`;
+
+    const client = new LinkNode({ port: 0, customOmpDir: clientDir, terminalName: "f3-client" });
+    const bogus = normalizeFingerprint("11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:01");
+    await assert.rejects(
+      client.connectToHub(url, bogus),
+      /fingerprint mismatch/i,
+      "a pinned join must fail when the peer's SPKI differs",
+    );
+    assert.strictEqual(client.role, "disconnected");
+    const mismatches = readAuditLogs(200).filter((r) => r.type === "hub_pin_mismatch");
+    assert.ok(mismatches.length >= 1, "the pin mismatch must be audited");
+    assert.strictEqual(mismatches[0].expectedFingerprint, bogus);
+
+    // A pin with no stored certificate is not enforced by node; that must be visible, not silent.
+    const before = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced").length;
+    const client2 = new LinkNode({ port: 0, customOmpDir: clientDir, terminalName: "f3-client2" });
+    const outcome = await client2.connectToHub(url, normalizeFingerprint(hub.identity.fingerprint));
+    assert.strictEqual(outcome.state, "pairing-required");
+    const after = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced");
+    assert.ok(after.length > before, "a pin the TLS layer did not enforce must be recorded");
+    await client2.stop();
     await hub.stop();
   });
 });
