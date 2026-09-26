@@ -704,3 +704,71 @@ describe("REGRESSION R61: MCP never publishes the SAS code as structured content
     assert.ok(res.result.content[0].text.includes(sas), "the text content must still show it too");
   });
 });
+
+// ── r3 K1: a remembered host whose key changed is reported as blocked, not unreachable ───────
+
+describe("REGRESSION r3 K1: the MCP server reports a changed host key as a pin mismatch", () => {
+  const MCP_NAME = "mcp-rekeyed";
+  let root, mcpDir, hubA, hubB, mcp;
+
+  before(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-mcp-rekey-"));
+    const hubADir = path.join(root, "hub-a");
+    const hubBDir = path.join(root, "hub-b");
+    mcpDir = path.join(root, "mcp");
+    for (const dir of [hubADir, hubBDir, mcpDir]) fs.mkdirSync(dir, { recursive: true });
+    setCustomAuditLogPath(path.join(root, "audit.log"));
+
+    // The host this machine paired with: its certificate is on record and the room points at it.
+    hubA = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubADir, terminalName: "rekey-hub" });
+    await hubA.startHub();
+    const port = hubA.port;
+    const mcpIdentity = getOrCreateDeviceIdentity(mcpDir);
+    savePairedDevice(deviceRecord(mcpIdentity, MCP_NAME, FULL_PERMISSIONS), hubADir);
+    savePairedDevice(deviceRecord(hubA.identity, "rekey-hub", FULL_PERMISSIONS), mcpDir);
+    const room = {
+      roomId: hubA.roomId,
+      label: "rekey-room",
+      hubPrincipalId: hubA.identity.principalId,
+      hubFingerprint: hubA.identity.fingerprint,
+      endpoint: `127.0.0.1:${port}`,
+      lastJoinedAt: Date.now(),
+    };
+    fs.writeFileSync(
+      path.join(mcpDir, "link.json"),
+      `${JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION, currentRoomId: room.roomId, rooms: [room] }, null, 2)}\n`,
+    );
+    await hubA.stop();
+
+    // The same address now answers with a different key.
+    hubB = new LinkNode({ port, bindHost: "127.0.0.1", customOmpDir: hubBDir, terminalName: "rekey-hub" });
+    await hubB.startHub();
+
+    mcp = new McpChild(mcpDir, ["--name", MCP_NAME]);
+    await mcp.handshake();
+  });
+
+  after(async () => {
+    await mcp?.close();
+    for (const hub of [hubA, hubB]) { try { await hub?.stop(); } catch {} }
+    setCustomAuditLogPath(null);
+    if (root && fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("link_status says the pinned identity changed instead of 'Could not reach'", async () => {
+    const res = await mcp.callTool("link_status", {});
+    assert.ok(res.result, JSON.stringify(res.error));
+    const { state, attach } = res.result.structuredContent;
+    assert.strictEqual(state, "off");
+    assert.strictEqual(attach.phase, "unavailable", JSON.stringify(attach));
+    assert.match(attach.detail, /no longer matches the identity pinned/, `blocked, not unreachable: ${attach.detail}`);
+    assert.doesNotMatch(attach.detail, /Could not reach/);
+  });
+
+  test("the refusal is audited as hub_pin_mismatch on the MCP server's machine", () => {
+    const lines = fs.readFileSync(path.join(mcpDir, "audit.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const mismatch = lines.filter((r) => r.type === "hub_pin_mismatch");
+    assert.ok(mismatch.length >= 1, `no hub_pin_mismatch in ${JSON.stringify(lines.map((r) => r.type))}`);
+    assert.strictEqual(mismatch[0].actualFingerprint, hubB.identity.fingerprint);
+  });
+});

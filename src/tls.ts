@@ -142,6 +142,32 @@ export function willVerifyServerIdentity(options: {
 }
 
 /**
+ * OpenSSL's verdicts for "this certificate does not chain to a trusted anchor". When the only
+ * anchor installed is the certificate stored for a paired host (`willVerifyServerIdentity()` is
+ * true), each of them means that host presented something other than that certificate: node
+ * verifies the chain first and never reaches `checkServerIdentity`, so this is how a changed key
+ * on a remembered host actually surfaces. The validity-period codes (`CERT_HAS_EXPIRED`,
+ * `CERT_NOT_YET_VALID`) are deliberately absent: the same certificate past its date is not a
+ * different host.
+ */
+const CHAIN_TRUST_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_SIGNATURE_FAILURE",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+]);
+
+/** The TLS error code when `err` is a chain-trust failure (see above), otherwise null. */
+export function chainTrustFailureCode(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && CHAIN_TRUST_FAILURE_CODES.has(code) ? code : null;
+}
+
+/**
  * The post-handshake pin check, for sessions where `willVerifyServerIdentity()` is false and the
  * TLS layer therefore enforced nothing.
  *

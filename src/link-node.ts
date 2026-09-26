@@ -56,6 +56,7 @@ import {
   extractPeerCertificate,
   verifyPinnedSpkiAfterHandshake,
   willVerifyServerIdentity,
+  chainTrustFailureCode,
   type PeerCertificateInfo,
 } from "./tls.js";
 
@@ -2293,15 +2294,16 @@ export class LinkNode {
     // succession), there is never a paired record for self, and an "investigate" line on every
     // such join buried the event's real case — a typed fingerprint on a first join. The pin is
     // still enforced, fail-closed, after the handshake. It is not anchored on our own certificate
-    // instead: an impostor would then be refused inside TLS with a bare chain error, which the
-    // hosts do not classify as a pin mismatch and which writes no `hub_pin_mismatch`.
+    // instead: an impostor would then be refused inside TLS with a bare chain error, where the
+    // certificate it presented can only be read best-effort (see the "error" handler below).
     const pinIsOwnDevice = this.pinnedHubFingerprint !== null
       && this.pinnedHubFingerprint === normalizeFingerprint(this.identity.fingerprint);
-    if (effectiveFingerprint && !pinIsOwnDevice && !willVerifyServerIdentity({
+    const pinAnchoredInTls = willVerifyServerIdentity({
       pinnedFingerprint: effectiveFingerprint,
       caCertPem,
       allowUnpaired: !effectiveFingerprint,
-    })) {
+    });
+    if (effectiveFingerprint && !pinIsOwnDevice && !pinAnchoredInTls) {
       appendAuditLog({
         type: "hub_pin_not_tls_enforced",
         timestamp: Date.now(),
@@ -2328,6 +2330,25 @@ export class LinkNode {
         perMessageDeflate: false,
       });
       this.clientWs = ws;
+
+      // With the stored certificate as the only trust anchor, node verifies the chain before
+      // `checkServerIdentity` and destroys the socket on failure, so by the time "error" fires
+      // the certificate a changed host presented is gone. Read it as the handshake completes:
+      // node emits "secure" there and runs its own verification in an earlier listener, so this
+      // one is prepended. `ws` exposes the request only as an internal field. Best effort: the
+      // refusal below does not depend on it, only the fingerprint it records does.
+      let presentedCert: PeerCertificateInfo | null = null;
+      if (pinAnchoredInTls) {
+        const req = (ws as unknown as {
+          _req?: { once?: (event: "socket", listener: (socket: TLSSocket) => void) => unknown };
+        })._req;
+        req?.once?.("socket", (socket) => {
+          if (typeof socket?.prependListener !== "function") return;
+          socket.prependListener("secure", () => {
+            try { presentedCert = extractPeerCertificate(socket); } catch {}
+          });
+        });
+      }
 
       // "Connected" means authenticated and admitted, or a definite answer that pairing is
       // needed. Resolving at socket open reports transport-open as a usable connection.
@@ -2453,6 +2474,29 @@ export class LinkNode {
       // failed to recover from exactly the failure succession exists for. One path now, and
       // `finalizeClientDisconnect` is idempotent so the trailing close is a no-op.
       ws.on("error", (err) => {
+        // A remembered, paired host is pinned by installing its stored certificate as the only
+        // CA, so a changed key fails inside TLS with a bare chain error before any pin check
+        // runs. That is a pin mismatch and must read as one: audited, and worded so the hosts
+        // show it as blocked rather than as an unreachable room to retry.
+        const chainFailure = pinAnchoredInTls && this.clientWs === ws ? chainTrustFailureCode(err) : null;
+        if (chainFailure) {
+          appendAuditLog({
+            type: "hub_pin_mismatch",
+            timestamp: Date.now(),
+            expectedFingerprint: effectiveFingerprint,
+            actualFingerprint: presentedCert?.fingerprint ?? null,
+            error: err.message,
+            tlsErrorCode: chainFailure,
+            endpoint: hubUrl,
+          });
+          const mismatch = new Error(
+            `SPKI fingerprint mismatch: expected ${effectiveFingerprint}, but the host presented `
+            + `${presentedCert ? presentedCert.fingerprint : "a certificate"} that is not the one stored `
+            + `for it (TLS ${chainFailure})`,
+          );
+          this.finalizeClientDisconnect(ws, mismatch.message, mismatch);
+          return;
+        }
         this.finalizeClientDisconnect(ws, `Hub connection failed: ${err.message}`, err);
       });
     });
