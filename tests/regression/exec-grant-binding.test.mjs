@@ -122,53 +122,56 @@ describe("REGRESSION R53: an exec grant is bound to a command digest unless expl
       port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "f4-hub",
       allowRemoteExec: true, workspaceRoot: wsA,
     });
-    await hub.startHub();
-    const url = `wss://127.0.0.1:${hub.port}`;
-
     const peer = new LinkNode({ port: 0, customOmpDir: peerDir, terminalName: "f4-peer" });
-    let req = null;
-    hub.onPairingRequested = (r) => { req = r; };
-    const outcome = await peer.connectToHub(url);
-    assert.strictEqual(outcome.state, "pairing-required");
-    assert.ok(await pollUntil(() => !!req));
-    hub.approvePairing(req.id, FULL_PERMISSIONS, outcome.sasCode);
-    assert.ok(await pollUntil(() => peer.isAuthenticated));
-    peer.updatePeerPermissions(hub.identity.principalId, FULL_PERMISSIONS);
+    try {
+      await hub.startHub();
+      const url = `wss://127.0.0.1:${hub.port}`;
 
-    const P = peer.identity.principalId;
-    const A = peer.agentInstanceId;
+      let req = null;
+      hub.onPairingRequested = (r) => { req = r; };
+      const outcome = await peer.connectToHub(url);
+      assert.strictEqual(outcome.state, "pairing-required");
+      assert.ok(await pollUntil(() => !!req));
+      hub.approvePairing(req.id, FULL_PERMISSIONS, outcome.sasCode);
+      assert.ok(await pollUntil(() => peer.isAuthenticated));
+      peer.updatePeerPermissions(hub.identity.principalId, FULL_PERMISSIONS);
 
-    createExecGrant(P, A, "f4-peer", { command: "echo approved", maxUses: 3, durationMs: 30_000 });
+      const P = peer.identity.principalId;
+      const A = peer.agentInstanceId;
 
-    const wrong = await peer.executeRemoteRpc("f4-hub", "exec", { command: "echo NOT_APPROVED" });
-    assert.strictEqual(wrong.ok, false, "a command outside the digest must be refused");
-    assert.match(String(wrong.error), /does not match/);
+      createExecGrant(P, A, "f4-peer", { command: "echo approved", maxUses: 3, durationMs: 30_000 });
 
-    const right = await peer.executeRemoteRpc("f4-hub", "exec", { command: "echo approved" });
-    assert.strictEqual(right.ok, true, `the bound command must run: ${JSON.stringify(right)}`);
-    assert.match(String(right.result), /approved/);
+      const wrong = await peer.executeRemoteRpc("f4-hub", "exec", { command: "echo NOT_APPROVED" });
+      assert.strictEqual(wrong.ok, false, "a command outside the digest must be refused");
+      assert.match(String(wrong.error), /does not match/);
 
-    // The workspace the grant names is the directory the command actually runs in.
-    createExecGrant(P, A, "f4-peer", {
-      command: "pwd", workspaceId: "alt", maxUses: 1, durationMs: 30_000,
-    });
-    const { registerWorkspace } = await import("../../src/inspection.js");
-    registerWorkspace({ id: "alt", rootDir: wsB });
-    const pwd = await peer.executeRemoteRpc("f4-hub", "exec", { command: "pwd", workspace: "alt" });
-    assert.strictEqual(pwd.ok, true, `pwd in workspace alt must run: ${JSON.stringify(pwd)}`);
-    assert.strictEqual(
-      String(pwd.result).trim(),
-      fs.realpathSync(wsB),
-      "grant.workspaceId must select the working directory, not be a label on the request",
-    );
+      const right = await peer.executeRemoteRpc("f4-hub", "exec", { command: "echo approved" });
+      assert.strictEqual(right.ok, true, `the bound command must run: ${JSON.stringify(right)}`);
+      assert.match(String(right.result), /approved/);
 
-    const blocked = readAuditLogs(300).filter((r) => r.type === "exec_blocked");
-    assert.ok(
-      blocked.some((r) => /NOT_APPROVED/.test(String(r.command))),
-      "the refused command must be on the receipt",
-    );
+      // The workspace the grant names is the directory the command actually runs in.
+      createExecGrant(P, A, "f4-peer", {
+        command: "pwd", workspaceId: "alt", maxUses: 1, durationMs: 30_000,
+      });
+      const { registerWorkspace } = await import("../../src/inspection.js");
+      registerWorkspace({ id: "alt", rootDir: wsB });
+      const pwd = await peer.executeRemoteRpc("f4-hub", "exec", { command: "pwd", workspace: "alt" });
+      assert.strictEqual(pwd.ok, true, `pwd in workspace alt must run: ${JSON.stringify(pwd)}`);
+      assert.strictEqual(
+        String(pwd.result).trim(),
+        fs.realpathSync(wsB),
+        "grant.workspaceId must select the working directory, not be a label on the request",
+      );
 
-    await peer.stop();
-    await hub.stop();
+      const blocked = readAuditLogs(300).filter((r) => r.type === "exec_blocked");
+      assert.ok(
+        blocked.some((r) => /NOT_APPROVED/.test(String(r.command))),
+        "the refused command must be on the receipt",
+      );
+    } finally {
+      // A failed assertion must not leave the listener holding the event loop: the file would
+      // never exit and CI would sit until its job timeout instead of reporting the failure.
+      for (const n of [peer, hub]) { try { await n.stop(); } catch {} }
+    }
   });
 });

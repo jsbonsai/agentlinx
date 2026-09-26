@@ -190,26 +190,28 @@ describe("REGRESSION R50: a hub asserting an existing pairing is honoured only a
       customOmpDir: hubDir,
       terminalName: "f1-hub",
     });
-    await hub.startHub();
-    const url = `wss://127.0.0.1:${hub.port}`;
+    try {
+      await hub.startHub();
+      const url = `wss://127.0.0.1:${hub.port}`;
 
-    savePairedDevice({
-      principalId: hub.identity.principalId,
-      fingerprint: normalizeFingerprint(hub.identity.fingerprint),
-      certPem: hub.identity.certPem,
-      deviceName: "f1-hub",
-      permissions: DEFAULT_PERMISSIONS,
-      pairedAt: Date.now(),
-      lastSeen: Date.now(),
-      lastAddress: url,
-    }, clientDir);
+      savePairedDevice({
+        principalId: hub.identity.principalId,
+        fingerprint: normalizeFingerprint(hub.identity.fingerprint),
+        certPem: hub.identity.certPem,
+        deviceName: "f1-hub",
+        permissions: DEFAULT_PERMISSIONS,
+        pairedAt: Date.now(),
+        lastSeen: Date.now(),
+        lastAddress: url,
+      }, clientDir);
 
-    const outcome = await withDeadline(client.connectToHub(url), 12_000, "pinned rejoin");
-    assert.deepStrictEqual(outcome, { state: "authenticated" });
-    assert.strictEqual(client.role, "client");
-
-    await client.stop();
-    await hub.stop();
+      const outcome = await withDeadline(client.connectToHub(url), 12_000, "pinned rejoin");
+      assert.deepStrictEqual(outcome, { state: "authenticated" });
+      assert.strictEqual(client.role, "client");
+    } finally {
+      // Stopped even when an assertion fails: a live listener keeps the file from ever exiting.
+      for (const n of [client, hub]) { try { await n.stop(); } catch {} }
+    }
   });
 });
 
@@ -302,29 +304,32 @@ describe("REGRESSION R52: a supplied SPKI pin is enforced even when node will no
     const hub = new LinkNode({
       port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "f3-hub",
     });
-    await hub.startHub();
-    const url = `wss://127.0.0.1:${hub.port}`;
-
     const client = new LinkNode({ port: 0, customOmpDir: clientDir, terminalName: "f3-client" });
-    const bogus = normalizeFingerprint("11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:01");
-    await assert.rejects(
-      client.connectToHub(url, bogus),
-      /fingerprint mismatch/i,
-      "a pinned join must fail when the peer's SPKI differs",
-    );
-    assert.strictEqual(client.role, "disconnected");
-    const mismatches = readAuditLogs(200).filter((r) => r.type === "hub_pin_mismatch");
-    assert.ok(mismatches.length >= 1, "the pin mismatch must be audited");
-    assert.strictEqual(mismatches[0].expectedFingerprint, bogus);
-
-    // A pin with no stored certificate is not enforced by node; that must be visible, not silent.
-    const before = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced").length;
     const client2 = new LinkNode({ port: 0, customOmpDir: clientDir, terminalName: "f3-client2" });
-    const outcome = await client2.connectToHub(url, normalizeFingerprint(hub.identity.fingerprint));
-    assert.strictEqual(outcome.state, "pairing-required");
-    const after = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced");
-    assert.ok(after.length > before, "a pin the TLS layer did not enforce must be recorded");
-    await client2.stop();
-    await hub.stop();
+    try {
+      await hub.startHub();
+      const url = `wss://127.0.0.1:${hub.port}`;
+
+      const bogus = normalizeFingerprint("11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:01");
+      await assert.rejects(
+        client.connectToHub(url, bogus),
+        /fingerprint mismatch/i,
+        "a pinned join must fail when the peer's SPKI differs",
+      );
+      assert.strictEqual(client.role, "disconnected");
+      const mismatches = readAuditLogs(200).filter((r) => r.type === "hub_pin_mismatch");
+      assert.ok(mismatches.length >= 1, "the pin mismatch must be audited");
+      assert.strictEqual(mismatches[0].expectedFingerprint, bogus);
+
+      // A pin with no stored certificate is not enforced by node; that must be visible, not silent.
+      const before = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced").length;
+      const outcome = await client2.connectToHub(url, normalizeFingerprint(hub.identity.fingerprint));
+      assert.strictEqual(outcome.state, "pairing-required");
+      const after = readAuditLogs(500).filter((r) => r.type === "hub_pin_not_tls_enforced");
+      assert.ok(after.length > before, "a pin the TLS layer did not enforce must be recorded");
+    } finally {
+      // Stopped even when an assertion fails: a live listener keeps the file from ever exiting.
+      for (const n of [client, client2, hub]) { try { await n.stop(); } catch {} }
+    }
   });
 });
