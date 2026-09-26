@@ -17,7 +17,7 @@
  *    LAN because a config file remembers a room. When there is nothing to attach to, every tool
  *    answers with the command the human should run.
  * 3. **`tools/list` works even when the link is down.** A host builds its tool catalogue at
- *    startup, long before the user has run `omp-link create`. Discovery must never depend on
+ *    startup, long before the user has run `/link create`. Discovery must never depend on
  *    connectivity, and a call made while the link is down must fail fast with an actionable
  *    message rather than block.
  *
@@ -289,7 +289,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       phase: "unavailable",
       detail: attach.phase === "pairing"
         ? "The host closed the connection before admitting this agent. Nothing was shared. Ask for a new code and call any link tool again to retry."
-        : "The hub this agent was joined to went away. Call any link tool again to retry, or start the room with `omp-link on`.",
+        : "The hub this agent was joined to went away. Call any link tool again to retry once the room is hosted again: the host brings it back by running `/link on` in an omp or pi terminal.",
     };
     logStderr(attach.detail);
   };
@@ -355,8 +355,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       attach = {
         phase: "unavailable",
         detail: blocked
-          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". Nothing was sent to it. Verify with the host operator, then re-pair from a terminal with \`omp-link join ${endpoint}\`.`
-          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the host is running \`omp-link on\`, then call any link tool again to retry.`,
+          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". Nothing was sent to it. Verify the new identity with the host operator, then re-pair by running \`/link join ${endpoint}\` in an omp or pi terminal on this machine; this server attaches to the room that join records.`
+          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the room is hosted (\`/link on\` in an omp or pi terminal on the host), then call any link tool again to retry.`,
       };
       logStderr(attach.detail);
     }
@@ -372,7 +372,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     if (!room) {
       attach = {
         phase: "no-room",
-        detail: `No room is configured in ${loaded.path}. Rooms are created and joined by a human: run \`omp-link create <name>\` to host one, or \`omp-link join <ip:port>\` to enter one, then call any link tool again.`,
+        detail: `No room is configured in ${loaded.path}. Rooms are created and joined by a human in an omp or pi terminal: run \`/link create <name>\` there to host one, or \`/link join <ip:port>\` to enter one. This server attaches to that room on the next link tool call.`,
       };
       return;
     }
@@ -392,7 +392,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       // operator made. Say exactly that, and name the command that does host it.
       attach = {
         phase: "unavailable",
-        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it with \`omp-link on\` (or \`/link on\` inside Pi) and call any link tool again. This MCP server never opens a listening port by itself.`,
+        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it by running \`/link on\` in an omp or pi terminal on this machine, then call any link tool again. This MCP server never opens a listening port by itself.`,
       };
       return;
     }
@@ -407,7 +407,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   /**
    * Retry the attach when a tool is called on a down link. A host starts this server once, at the
    * beginning of a session — usually before the operator has created or joined anything. Without
-   * a retry the very first demo ordering ("open Claude Code, then run omp-link create") would
+   * a retry the very first demo ordering ("open Claude Code, then run /link create") would
    * leave every tool permanently dead with no way back but restarting the editor.
    */
   async function ensureAttached(): Promise<void> {
@@ -626,13 +626,13 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             : "";
           return textResult(
             `No omp-link hubs responded on ${networkMode}. ` + scopeHint
-            + "Ask the host operator to run `omp-link create <name>`, or `omp-link join <ip:port>` if you know the address.",
+            + "Ask the host operator to run `/link create <name>` in an omp or pi terminal, or run `/link join <ip:port>` in one on this machine if you know the address.",
             { hubs: [] },
           );
         }
         const lines = hubs.map((h) => `  - ${h.host}:${h.port} [${h.source}] room ${h.roomId || "unknown"} (unverified)`);
         return textResult(
-          `Reachable hubs (${hubs.length}). These are candidates only — joining requires verification by a human with \`omp-link join <ip:port>\`:\n${lines.join("\n")}`,
+          `Reachable hubs (${hubs.length}). These are candidates only — joining requires verification by a human running \`/link join <ip:port>\` in an omp or pi terminal:\n${lines.join("\n")}`,
           { hubs },
         );
       },

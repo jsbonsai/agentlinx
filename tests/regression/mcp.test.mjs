@@ -300,7 +300,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.strictEqual(res.result.isError, true, "a call on a dead link must be flagged as an error");
     const text = res.result.content[0].text;
     assert.match(text, /No room is configured/);
-    assert.match(text, /omp-link create <name>/, "the failure must name the next action");
+    assert.match(text, /\/link create <name>/, "the failure must name the next action");
     assert.ok(!/\n\s+at /.test(text), `a stack trace leaked into a user-facing string: ${text}`);
   });
 
@@ -312,7 +312,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.strictEqual(res.result.structuredContent.usable, false);
     assert.strictEqual(res.result.structuredContent.room, null);
     assert.match(res.result.content[0].text, /^Link is off\./);
-    assert.match(res.result.content[0].text, /omp-link (create|join)/);
+    assert.match(res.result.content[0].text, /\/link (create|join)/);
   });
 
   test("malformed and unknown frames produce proper JSON-RPC errors, never a crash", async () => {
@@ -401,7 +401,7 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
     savePairedDevice(deviceRecord(mcpIdentity, MCP_NAME, FULL_PERMISSIONS), hubDir);
     savePairedDevice(deviceRecord(hub.identity, HUB_NAME, FULL_PERMISSIONS), mcpDir);
 
-    // The room the operator would have created with `omp-link create`. The MCP server attaches
+    // The room the operator would have created with `/link create`. The MCP server attaches
     // to whatever this says and never creates a room of its own.
     const room = {
       roomId: hub.roomId,
@@ -534,7 +534,7 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
 // ── Attaching to a room created after the host started the server ────────────
 
 // An MCP host starts its servers once, when the session opens — normally before the operator has
-// run `omp-link create`. If the server only ever attached at startup, that ordering would leave
+// run `/link create`. If the server only ever attached at startup, that ordering would leave
 // every tool permanently dead with no way back but restarting the editor, which is a wedge a
 // viewer cannot debug and cannot fix from inside the host.
 describe("REGRESSION R30: a room created after the MCP server started is picked up without a restart", () => {
@@ -595,7 +595,7 @@ describe("REGRESSION R30: a room created after the MCP server started is picked 
       assert.strictEqual(res.result.isError, true, `${name} must report the dead link`);
       const text = res.result.content[0].text;
       assert.match(text, /No room is configured/, `${name} must say why, not just fail: ${text}`);
-      assert.match(text, /omp-link create <name>/, `${name} must name the next action: ${text}`);
+      assert.match(text, /\/link create <name>/, `${name} must name the next action: ${text}`);
       assert.ok(!/\n\s+at /.test(text), `${name} leaked a stack trace: ${text}`);
     }
   });

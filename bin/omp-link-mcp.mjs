@@ -48,7 +48,8 @@ Options:
   -v, --version     Show version
 
 The server attaches to the room already recorded in link.json. Creating and joining rooms
-stay human decisions: use \`omp-link create <name>\` or \`omp-link join <ip:port>\`.
+stay human decisions, made in an omp or pi terminal: \`/link create <name>\` or
+\`/link join <ip:port>\`.
 `;
 
 function fail(message) {
