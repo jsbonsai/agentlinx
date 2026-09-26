@@ -37,6 +37,15 @@ import extension from "../../index.js";
 
 const repoRoot = path.join(new URL(".", import.meta.url).pathname, "..", "..");
 
+/**
+ * Listening off loopback is an opt-in for the test suite too. A `lan` hub binds 0.0.0.0 and
+ * answers UDP discovery on 9901 for every host on the developer's network; a `tailscale` hub
+ * binds the tailnet address. Those cases assert the resolved plan on every run and bring the
+ * listener up only when the operator running the tests has said so.
+ */
+const NETWORK_TESTS = process.env.OMP_LINK_TEST_NETWORK === "1";
+const NETWORK_OPT_IN = "set OMP_LINK_TEST_NETWORK=1 to listen off loopback from the test suite";
+
 const tmpDirs = [];
 function mkTmp(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -199,7 +208,21 @@ describe("REGRESSION R78: nothing set means loopback, not 0.0.0.0 (F15 option b)
 // ── 2. Every opt-in path still works ──────────────────────────────────────────────────────────
 
 describe("REGRESSION R78b: lan, tailscale and an explicit address are honoured unchanged", () => {
-  test("networkMode lan binds every interface and emits no loopback notice", async () => {
+  test("networkMode lan resolves to every interface", () => {
+    const dir = mkTmp("f15-lan-plan-");
+    const hub = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-lan", networkMode: "lan" });
+    assert.strictEqual(hub.networkMode, "lan");
+    assert.strictEqual(hub.bindHost, "0.0.0.0");
+    assert.strictEqual(hub.loopbackOnly, false);
+    assert.strictEqual(hub.bindPlan.modeSource, "option");
+    assert.strictEqual(hub.bindPlan.defaulted, false);
+  });
+
+  test("networkMode lan really binds every interface and emits no loopback notice", async (t) => {
+    if (!NETWORK_TESTS) {
+      t.skip(`a lan hub is reachable from every host on this network; ${NETWORK_OPT_IN}`);
+      return;
+    }
     const dir = mkTmp("f15-lan-");
     const notices = [];
     const hub = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-lan", networkMode: "lan" });
@@ -239,21 +262,26 @@ describe("REGRESSION R78b: lan, tailscale and an explicit address are honoured u
     assert.strictEqual(node.bindHost, "127.0.0.3");
   });
 
-  test("networkMode tailscale is honoured: the tailnet address, or a refusal, never loopback", async () => {
+  test("networkMode tailscale is honoured: the tailnet address, or a refusal, never loopback", async (t) => {
     const dir = mkTmp("f15-tailscale-");
     const node = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-ts", networkMode: "tailscale" });
     assert.strictEqual(node.networkMode, "tailscale");
+    assert.strictEqual(node.loopbackOnly, false, "the plan must never read a tailscale hub as loopback");
     const info = getNetworkInfo();
-    if (info.tailscaleIp) {
-      await startNode(node);
-      assert.strictEqual(node.bindHost, info.tailscaleIp);
-      assert.strictEqual(node.loopbackOnly, false);
-    } else {
+    if (!info.tailscaleIp) {
       // No tailnet here. The mode must still be the one driving the decision, and it must fail
       // loudly rather than quietly falling back to a loopback hub nobody asked for.
       await assert.rejects(() => node.startHub(), /Tailscale IPv4 address not found/);
       assert.notStrictEqual(node.bindHost, LOOPBACK_BIND_HOST);
+      return;
     }
+    if (!NETWORK_TESTS) {
+      t.skip(`a tailnet is up (${info.tailscaleIp}) and a tailscale hub would bind it; ${NETWORK_OPT_IN}`);
+      return;
+    }
+    await startNode(node);
+    assert.strictEqual(node.bindHost, info.tailscaleIp);
+    assert.strictEqual(node.loopbackOnly, false);
   });
 
   test("link.json's network value decides the mode for a node that passes nothing", () => {

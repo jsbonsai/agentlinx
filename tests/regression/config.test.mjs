@@ -562,7 +562,8 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
     // F15 made the default networkMode `loopback`, and a loopback sweep is one probe that
     // returns in milliseconds — the budget under test would never be exercised and the case
     // would skip. The sweep this test was written against is the LAN sweep, so it opts in
-    // explicitly and must be written before the extension resolves its mode.
+    // explicitly and must be written before the extension resolves its mode. Nothing is sent
+    // until the case below calls the tool, and it does so only under OMP_LINK_TEST_NETWORK=1.
     fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan" }));
 
     const tools = new Map();
@@ -593,6 +594,13 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
   });
 
   test("a short discoveryProbeMs shortens the real link_discover sweep", async (t) => {
+    // The LAN sweep broadcasts to 255.255.255.255:9901 and every subnet broadcast address, then
+    // HTTPS-probes whatever answers: real traffic on whatever network the developer is on. It
+    // runs only when the operator running the suite has opted in.
+    if (process.env.OMP_LINK_TEST_NETWORK !== "1") {
+      t.skip("the LAN discovery sweep broadcasts to this host's networks; set OMP_LINK_TEST_NETWORK=1 to run it");
+      return;
+    }
     // Observable effect: the tool is the consumer, and the sweep's own duration is the only
     // thing the budget changes. The default run is measured first and doubles as the guard: an
     // environment where UDP broadcast cannot be sent resolves the sweep immediately, and there
