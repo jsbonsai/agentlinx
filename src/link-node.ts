@@ -3421,10 +3421,20 @@ export class LinkNode {
     // handler attached yet is reported as unhandled, and Node turns that into a fatal
     // uncaught exception. The real outcome is still awaited below; this only claims it early.
     ackPromise.catch(() => {});
+    // A receiver answers before the last chunk only to refuse: an offer it will not take, or a
+    // chunk it could not use. Every chunk sent after that is refused again, and audited again on
+    // the receiver, so the stream stops once the ack has settled (answered, timed out, or dropped
+    // with the link) and that outcome, not the stream stopping, is what the caller gets.
+    const settled: { ack?: FileAckMsg; error?: string } = {};
+    ackPromise.then(
+      (ack) => { settled.ack = ack; },
+      (err: unknown) => { settled.error = err instanceof Error ? err.message : String(err); },
+    );
 
     this.sendApplicationFrame(targetSocket, targetCtx, offer);
 
     const sendChunkFn = (chunk: FileChunkMsg) => {
+      if (!this.pendingFileAcks.has(transferId)) return false;
       chunk.originPrincipalId = this.identity.principalId;
       chunk.originAgentId = this.agentInstanceId;
       chunk.toPrincipalId = targetPrincipalId;
@@ -3462,7 +3472,8 @@ export class LinkNode {
         clearTimeout(pending.timeout);
         this.pendingFileAcks.delete(transferId);
       }
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      if (settled.ack) return { ok: settled.ack.ok, error: settled.ack.error };
+      return { ok: false, error: settled.error ?? (err instanceof Error ? err.message : String(err)) };
     }
 
     const finalAck = await ackPromise;
