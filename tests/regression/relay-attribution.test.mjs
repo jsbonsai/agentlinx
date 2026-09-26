@@ -13,6 +13,7 @@ import {
   normalizeFingerprint,
 } from "../../src/identity.js";
 import {
+  bindMessageOrigin,
   createExecGrant,
   getActiveGrants,
   revokeAllGrants,
@@ -200,5 +201,59 @@ describe("REGRESSION R51: relayed traffic is authorized and audited as its real 
     const res = await hub.executeRemoteRpc("f2-victim", "read_file", { filePath: "readable.txt" });
     assert.strictEqual(res.ok, true, `hub->victim read must work: ${JSON.stringify(res)}`);
     assert.strictEqual(res.result, "victim readable token");
+  });
+});
+
+// ── R70: the agent half of the origin attestation is actually assigned (LHF 6) ──────────────
+//
+// `bindMessageOrigin` used to stamp `originAgentId: ctx.agentId`, and `ConnectionContext.agentId`
+// was never assigned anywhere in the codebase — every real write went to `agentInstanceId`. The
+// field read as "the originating agent" and was permanently `undefined`, so a consumer that
+// trusted it for attribution got nothing, and the near-identical names were exactly the pair the
+// identity model is careful to keep apart. F2 wired it; this pins it so it cannot drift back.
+
+describe("REGRESSION R70: originAgentId carries the real agent instance (LHF 6)", () => {
+  test("bindMessageOrigin stamps agentInstanceId, not a phantom agentId", () => {
+    const ctx = {
+      id: "conn-1",
+      socket: {},
+      phase: "authenticated",
+      displayName: "attrib-test",
+      principalId: "ed25519-sha256:AA:AA",
+      agentInstanceId: "agent-instance-42",
+      connectedAt: Date.now(),
+    };
+    const out = bindMessageOrigin({ type: "chat", version: 5, id: "m-1", to: "x" }, ctx);
+    assert.strictEqual(out.originAgentId, "agent-instance-42");
+    assert.strictEqual(out.originPrincipalId, "ed25519-sha256:AA:AA");
+    assert.strictEqual(out.from, "attrib-test");
+  });
+
+  test("a connection with no agent instance yields no originAgentId, not a stale one", () => {
+    const ctx = {
+      id: "conn-2",
+      socket: {},
+      phase: "authenticated",
+      displayName: "no-agent",
+      principalId: "ed25519-sha256:BB:BB",
+      connectedAt: Date.now(),
+    };
+    const out = bindMessageOrigin({ type: "chat", version: 5, id: "m-2", to: "x" }, ctx);
+    assert.ok(
+      out.originAgentId === undefined || out.originAgentId === null,
+      `expected no agent id, got ${out.originAgentId}`,
+    );
+  });
+
+  test("ConnectionContext has no second, never-assigned agent field", async () => {
+    const src = fs.readFileSync(
+      path.join(new URL(".", import.meta.url).pathname, "../../src/connection-state.ts"),
+      "utf8",
+    );
+    assert.ok(
+      !/\bagentId\?:/.test(src),
+      "`agentId?:` must not come back alongside `agentInstanceId` — two near-identical fields, "
+      + "one of which nothing ever assigns, is how this attestation went out as undefined",
+    );
   });
 });
