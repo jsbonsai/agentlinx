@@ -42,8 +42,13 @@ Instead, please report security vulnerabilities responsibly:
 5. **Shell Execution & Local-User Access**:
    - Shell command execution (`exec` RPC) grants arbitrary process execution on the host running the command.
    - **Full shell elevation equals local-user access**.
-   - The regex-based Mutation Guard is an advisory warning layer against accidental modifications and **does NOT provide OS-level containerization or isolation**.
-   - Shell execution requires **both** base `execRequest` permission **and** an explicit, time-bounded, use-bounded in-memory `ExecGrant` (one execution by default), optionally confined further to a single workspace and a single command digest.
+   - There is **no command filter and no mutation guard**. What exists is a single advisory string
+     (`MUTATION_GUARD_ADVISORY`, `src/authorization.ts`) printed to the approver when a grant is
+     created. The exec path runs the command verbatim through `child_process.exec()` with no
+     inspection of its contents, so this layer provides **no OS-level containerization,
+     isolation or interception of any kind**. Treat an approved `exec` grant as handing the
+     peer your local-user shell for the duration and scope of that grant.
+   - Shell execution requires **both** base `execRequest` permission **and** an explicit, time-bounded, use-bounded in-memory `ExecGrant` (one execution by default), confined further to a single workspace and — when created with `--command` — a single command digest recorded at grant creation. A grant created with `--unbound` has no digest and authorises any command; that is deliberate and auditable.
    - Grants are keyed to `(device principal, agent instance)`, not to the device principal alone. Two terminals on the same machine share one device certificate but not one grant: granting to one agent instance leaves the other unelevated, and revocation can target a single instance or every instance of a principal.
 
 6. **Untrusted File Quarantine**:

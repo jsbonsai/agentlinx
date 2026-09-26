@@ -129,3 +129,23 @@ describe("REGRESSION R75: AuditEventType really is the closed union the docs cla
     assert.ok(audit.AuditEventType === undefined, "the union is a type, not a runtime value");
   });
 });
+
+describe("REGRESSION R76: the documented event table covers the union (CLAIMS-CHECK F11, docs half)", () => {
+  const unionSrc = fs.readFileSync(path.join(repoRoot, "src/audit.ts"), "utf8");
+  const declared = [...unionSrc.matchAll(/^\s*\|\s*"([a-z0-9_]+)"/gm)].map((m) => m[1]);
+  const doc = fs.readFileSync(path.join(repoRoot, "docs/security.md"), "utf8");
+
+  test("every declared event type appears in the docs/security.md event table", () => {
+    const undocumented = declared.filter((t) => !doc.includes(`\`${t}\``));
+    assert.deepStrictEqual(
+      undocumented,
+      [],
+      "declared but undocumented event types: the table claims to list every event type, so an "
+      + "operator auditing for one would conclude it never happens",
+    );
+  });
+
+  test("the docs still make the closed-union claim this test enforces", () => {
+    assert.match(doc, /closed union of every event this codebase emits/);
+  });
+});

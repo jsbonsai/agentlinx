@@ -203,9 +203,15 @@ Shell execution needs **three** independent gates:
 3. A live single-use `ExecGrant` keyed `(principalId, agentInstanceId)`.
 
 A grant is bound to a `workspaceId` (default `*`), an expiry (`grantDefaultMs`, 10 min by
-default, overridden per grant by the approver) and a use count (default 1). On first use
-`checkAndConsumeExecGrant` records a sha256 `commandDigest`, so the remaining uses are
-locked to that exact command string.
+default, overridden per grant by the approver) and a use count (default 1). The command digest is
+recorded at **creation**, not on first use: `/link grant <device> --command <cmd>` hashes the
+exact command string into `commandDigest`, and `checkAndConsumeExecGrant` verifies every
+execution against it, so a multi-use grant replays one command and nothing else.
+
+A grant created **without** `--command` has no digest, and the digest check cannot compare what
+does not exist — so such a grant authorises any command for its lifetime. That is why it must be
+requested explicitly with `--unbound`; `createExecGrant` throws rather than silently widening a
+grant. Unbound grants are visible in `/link shared` and in `link_status`'s grant listing.
 
 Grants are in-memory only and are destroyed by: expiry (`grant_expired`), exhaustion,
 `revokeGrantsForPrincipal` (`grant_revoked`), peer disconnect
@@ -311,6 +317,19 @@ Every event type, and what it tells you:
 | `unexpected_handshake_frame` / `client_unexpected_handshake_frame` | Hub / client dispatcher | A handshake frame arrived on an authenticated connection |
 | `roster_update_rejected` | Client dispatcher | **Investigate.** A `status_update` carrying membership came from something other than this client's hub; membership is the hub's attestation alone |
 | `message_dispatch_failed` / `client_message_dispatch_failed` | Hub / client dispatcher | A frame threw while being handled; the connection survived, the message did not |
+| `pairing_rate_limited` | `initiatePairingForSocket` / `enforceInviteRateLimit` | Too many pairing attempts from one address in a minute. `path` is `"sas"` or `"invite"`. A burst means someone is working through a list of addresses |
+| `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host claimed an identity this machine knows but did not prove it: the SPKI presented in the session did not match the paired record or the pin you passed. Nothing was joined and no local hub succession was armed |
+| `hub_pin_not_tls_enforced` | `connectToHub` | **Investigate.** The pin check could not be enforced by the TLS layer on this runtime, so the app-level post-handshake verification is the only thing standing between you and a substituted key |
+| `outbound_state_dir_refused` | `sendFile` | A send was refused because the source lives under the state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key). Nothing left this machine |
+| `message_too_long` | `sendMessage` | An outbound payload exceeded `MAX_PEER_MESSAGE_LENGTH`. Nothing was written to the socket, so the sender was not lied to |
+| `rpc_response_unresolvable_responder` / `compact_response_unresolvable_responder` / `file_ack_unresolvable_responder` | `originMatchesPending` | **Investigate.** A correlated response arrived and this machine could not resolve who was allowed to send it. Fails closed: the response is dropped rather than trusted |
+| `identity_claim_reclaimed` | `claimIdentityAtomically` (`src/identity.ts`) | First-run identity was claimed by winning an atomic `link()`; another starter raced and lost. Routine on concurrent starts |
+| `identity_pair_archived` | `archiveBrokenIdentity` | A key/cert pair was unusable and was archived rather than left to fail every start. `reason` says why |
+| `identity_dir_foreign_owner` | `ensureIdentityDirIsPrivate` | **Investigate.** The identity directory is owned by another uid; omp-link refused to write to it |
+| `identity_dir_permissions_tightened` | `ensureIdentityDirIsPrivate` | The identity directory was group/world accessible and has been set back to `0700` |
+| `paired_store_lock_broken` | `withPairedStoreLock` | A stale `paired-devices.lock` was removed (its holder is gone). Routine after a crash; a burst means lock contention |
+| `paired_store_lock_timeout` | `withPairedStoreLock` | **Investigate.** The lock could not be acquired in time, so a paired-store write did not happen. Two terminals were fighting over the file |
+| `device_removal_refused` | `removePairedDevice` | An unpair was refused — the record was not found, or removal was not authorised. `target` names what was asked |
 
 Useful queries:
 
