@@ -91,7 +91,6 @@ import {
   getRegisteredWorkspace,
   registerWorkspace,
   validateOutboundFile,
-  isPathWithinDenyRoot,
 } from "./inspection.js";
 
 import { TransferReceiver } from "./transfer-receiver.js";
@@ -3312,45 +3311,44 @@ export class LinkNode {
     // `isPathWithinDenyRoot`: on macOS and Windows `~/.OMP/paired-devices.json` is the same file
     // as `~/.omp/paired-devices.json`, and the JS `realpathSync` keeps the caller's spelling, so a
     // case-sensitive compare let a differently-cased request past this deny.
+    //
+    // The deny runs inside `validateOutboundFile`, on the path it resolves and returns, and that
+    // returned path is the only one streamed. It used to run here on `path.resolve` of the raw
+    // request, which on POSIX keeps `\` as a filename character while `validateOutboundFile`
+    // reads it as a separator: `.omp\paired-devices.json` was checked as one name and sent as
+    // the trust graph. A literal path, a symlink planted in the workspace, a differently-cased
+    // or a backslash spelling all reach the same check.
     const stateRoots: string[] = [];
     for (const root of [this.customOmpDir, safeGetOmpDir()]) {
       if (!root) continue;
       try { stateRoots.push(fs.realpathSync.native(root)); } catch { stateRoots.push(path.resolve(root)); }
-    }
-    const resolvedRequest = path.resolve(this.workspaceRoot, filePath || "");
-    // Check the literal path and the symlink-resolved one: a link planted in the workspace that
-    // points at the state directory must be refused as surely as the absolute path is.
-    const candidates = new Set<string>([resolvedRequest]);
-    try { candidates.add(fs.realpathSync.native(resolvedRequest)); } catch {}
-    try { candidates.add(fs.realpathSync(resolvedRequest)); } catch {}
-    for (const root of stateRoots) {
-      for (const candidate of candidates) {
-        if (isPathWithinDenyRoot(candidate, root)) {
-          appendAuditLog({
-            type: "outbound_state_dir_refused",
-            timestamp: Date.now(),
-            roomId: this.roomId,
-            to,
-            stateRoot: root,
-            requested: filePath,
-          });
-          return {
-            ok: false,
-            error: `Outbound transfer from the omp-link state directory (${root}) is forbidden: it holds paired-device records, the audit log and room configuration.`,
-          };
-        }
-      }
     }
 
     const outboundCheck = validateOutboundFile(
       this.workspaceRoot,
       filePath,
       [],
+      stateRoots,
     );
-    if (!outboundCheck.allowed) {
+    if (outboundCheck.deniedRoot !== undefined) {
+      const root = outboundCheck.deniedRoot;
+      appendAuditLog({
+        type: "outbound_state_dir_refused",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        to,
+        stateRoot: root,
+        requested: filePath,
+      });
+      return {
+        ok: false,
+        error: `Outbound transfer from the omp-link state directory (${root}) is forbidden: it holds paired-device records, the audit log and room configuration.`,
+      };
+    }
+    if (!outboundCheck.allowed || !outboundCheck.canonicalPath) {
       return { ok: false, error: outboundCheck.reason };
     }
-    const realFilePath = outboundCheck.canonicalPath || filePath;
+    const realFilePath = outboundCheck.canonicalPath;
 
     const hashInfo = await computeFileHashStreaming(realFilePath);
     const transferId = crypto.randomUUID();

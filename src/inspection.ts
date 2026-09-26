@@ -110,12 +110,21 @@ export function getAllRegisteredWorkspaces(): WorkspacePolicy[] {
  * does NOT catch files this project itself writes into its state root (`paired-devices.json`,
  * `audit.log`, `link.json`, archived stores). Never pass the omp-link state root. Callers
  * should pass nothing unless they have proved the root holds no credentials.
+ *
+ * `deniedRoots` are refused even inside an allowed root (`deniedRoot` names the one that
+ * matched). They are checked here, on the path this function resolves and returns, because a
+ * deny run by the caller on its own resolution of the request checks a different path: this
+ * function reads `\` as a separator on every platform, `path.resolve` on POSIX reads it as a
+ * filename character, so `.omp\paired-devices.json` passed a caller-side deny and was then
+ * resolved here to `.omp/paired-devices.json` and sent. The returned `canonicalPath` is the
+ * path that was checked; stream exactly that.
  */
 export function validateOutboundFile(
   workspaceRoot: string,
   requestedPath: string,
   additionalAllowedRoots: string[] = [],
-): { allowed: boolean; canonicalPath?: string; reason?: string } {
+  deniedRoots: string[] = [],
+): { allowed: boolean; canonicalPath?: string; reason?: string; deniedRoot?: string } {
   if (!requestedPath || typeof requestedPath !== "string") {
     return { allowed: false, reason: "Missing path parameter" };
   }
@@ -145,12 +154,29 @@ export function validateOutboundFile(
     ? path.resolve(normalizedPath)
     : path.resolve(canonicalBase, normalizedPath);
 
+  // Before the existence check, so a denied spelling is refused as denied whether or not the
+  // filesystem folds it onto a real file; and again below on the symlink-resolved path, which
+  // is the one returned.
+  const denied = (p: string): { allowed: false; reason: string; deniedRoot: string } | null => {
+    const root = deniedRoots.find((r) => isPathWithinDenyRoot(p, r));
+    return root === undefined
+      ? null
+      : { allowed: false, reason: `Outbound transfer from ${root} is forbidden`, deniedRoot: root };
+  };
+  const deniedRequest = denied(candidate);
+  if (deniedRequest) return deniedRequest;
+
   if (!fs.existsSync(candidate)) {
     return { allowed: false, reason: `File does not exist: ${requestedPath}` };
   }
 
   try {
     const realCandidate = fs.realpathSync(candidate);
+    // `realpathSync.native` also resolves the on-disk spelling of a case-insensitive volume.
+    let nativeCandidate = realCandidate;
+    try { nativeCandidate = fs.realpathSync.native(candidate); } catch {}
+    const deniedTarget = denied(realCandidate) || denied(nativeCandidate);
+    if (deniedTarget) return deniedTarget;
 
     const allowedRoots = [canonicalBase];
     for (const root of additionalAllowedRoots) {
@@ -201,6 +227,10 @@ export function validateOutboundFile(
  * compares case-insensitively on those platforms, for a path that could not be resolved. On a
  * case-sensitive volume of those platforms that can match a directory differing only in case,
  * which errs toward refusing. Never use it to widen an allow-list.
+ *
+ * On Windows `/` and `\` are the same separator, so both spellings are compared as `\`. On POSIX
+ * a `\` is a filename character and is compared as one: resolve the request the way the file
+ * will be opened (`validateOutboundFile`) and check that result, not the raw request.
  */
 export function isPathWithinDenyRoot(
   candidate: string,
@@ -209,8 +239,9 @@ export function isPathWithinDenyRoot(
 ): boolean {
   const foldCase = platform === "darwin" || platform === "win32";
   const sep = platform === "win32" ? "\\" : "/";
-  const c = foldCase ? candidate.toLowerCase() : candidate;
-  const r = foldCase ? root.toLowerCase() : root;
+  const unify = (p: string) => (platform === "win32" ? p.replace(/\//g, "\\") : p);
+  const c = foldCase ? unify(candidate).toLowerCase() : unify(candidate);
+  const r = foldCase ? unify(root).toLowerCase() : unify(root);
   return c === r || c.startsWith(r.endsWith(sep) ? r : r + sep);
 }
 
