@@ -296,8 +296,6 @@ export class LinkNode {
   private wss: WebSocketServer | null = null;
   private udpSocket: any = null;
   private hubConnections = new Map<any, ConnectionContext>(); // socket -> context
-  private terminalContexts = new Map<string, any>(); // terminalName -> context snapshot
-  private terminalStatuses = new Map<string, any>(); // terminalName -> status
   private nextPairingReqId = 1;
   private pendingPairRequests = new Map<number, {
     id: number;
@@ -1620,8 +1618,6 @@ export class LinkNode {
   ): void {
     // 1. Status update
     if (msg.type === "status_update") {
-      this.terminalStatuses.set(senderCtx.displayName, msg.status);
-      if (msg.context) this.terminalContexts.set(senderCtx.displayName, msg.context);
       if (this.onPeerStatusUpdate) {
         this.onPeerStatusUpdate(senderCtx.displayName, msg.status, msg.context);
       }
@@ -2141,9 +2137,6 @@ export class LinkNode {
       });
     }
 
-    this.terminalStatuses.delete(ctx.displayName);
-    this.terminalContexts.delete(ctx.displayName);
-
     // Clean any pending pairing request on this socket
     for (const [id, req] of this.pendingPairRequests) {
       if (req.socket === socket) {
@@ -2638,7 +2631,6 @@ export class LinkNode {
       }
       // A peer's own status is still peer status: it is reported, never treated as membership.
       if (update.from) {
-        this.terminalStatuses.set(update.from, update.status);
         this.onPeerStatusUpdate?.(update.from, update.status, update.context);
       }
       return;
@@ -3436,8 +3428,6 @@ export class LinkNode {
     }
     this.hubConnections.clear();
     this.hubRoster = [];
-    this.terminalStatuses.clear();
-    this.terminalContexts.clear();
     this.role = "disconnected";
   }
 }
