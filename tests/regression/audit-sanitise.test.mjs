@@ -192,6 +192,9 @@ describe("REGRESSION R55b: `/link shared` in-extension cannot be painted by the 
     if (previousOmpDir === undefined) delete process.env.OMP_DIR;
     else process.env.OMP_DIR = previousOmpDir;
     closeAuditLog();
+    // R55's after() already emptied the list, so this removes exactly the directory made above.
+    for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+    tmpDirs = [];
   });
 
   test("the in-agent receipt strips escapes from the actor field", async () => {

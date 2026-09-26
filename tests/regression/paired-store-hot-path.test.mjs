@@ -173,8 +173,8 @@ describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", 
   let hubDir, peerDir, hub, peer;
 
   before(async () => {
-    hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-hub-"));
-    peerDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-peer-"));
+    hubDir = mkTmp("lhf10-hub-");
+    peerDir = mkTmp("lhf10-peer-");
     setCustomAuditLogPath(path.join(hubDir, "audit.log"));
 
     hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "lhf10-hub" });
@@ -192,7 +192,7 @@ describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", 
     }, hubDir);
     // A few more paired devices so each parse carries real weight.
     for (let i = 0; i < 4; i++) {
-      const d = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-extra-"));
+      const d = mkTmp("lhf10-extra-");
       const id = getOrCreateDeviceIdentity(d);
       savePairedDevice({
         principalId: id.principalId,
@@ -210,6 +210,9 @@ describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", 
     try { await hub.stop(); } catch {}
     closeAuditLog();
     setCustomAuditLogPath(null);
+    // Every directory above holds a freshly generated private key: none may outlive the run.
+    for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+    tmpDirs = [];
   });
 
   test("the hello path loads the store once and threads it", () => {
@@ -257,7 +260,7 @@ describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", 
   test("the name-collision scan still sees the store it was handed", async () => {
     // Two paired devices stored under one name: the newcomer must still be suffixed, proving the
     // threaded map is the real store and not an empty stand-in.
-    const firstDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-first-"));
+    const firstDir = mkTmp("lhf10-first-");
     const firstId = getOrCreateDeviceIdentity(firstDir);
     savePairedDevice({
       principalId: firstId.principalId,
@@ -268,7 +271,7 @@ describe("REGRESSION R74: the hello path reads the paired store once (LHF 10)", 
       pairedAt: Date.now(),
     }, hubDir);
 
-    const clashDir = fs.mkdtempSync(path.join(os.tmpdir(), "lhf10-clash-"));
+    const clashDir = mkTmp("lhf10-clash-");
     const clash = new LinkNode({ port: 0, customOmpDir: clashDir, terminalName: "shared-routing-key" });
     const clashId = getOrCreateDeviceIdentity(clashDir);
     savePairedDevice({
