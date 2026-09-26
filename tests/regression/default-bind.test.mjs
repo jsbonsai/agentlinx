@@ -80,6 +80,23 @@ function canConnect(host, port, timeoutMs = 1_500) {
   });
 }
 
+/**
+ * A second loopback address. Linux routes the whole 127/8 block to `lo`, so a listener on
+ * 127.0.0.1 can be told apart from one on 0.0.0.0 by dialling this; macOS gives `lo0` only
+ * 127.0.0.1, so there a bind to it fails with EADDRNOTAVAIL and a connection to it proves
+ * nothing about the hub. Cases that need it probe first and skip where it is not local.
+ */
+const LOOPBACK_ALIAS = "127.0.0.2";
+
+/** True when a listener can actually be bound to host on this machine. */
+function canBind(host) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen(0, host, () => server.close(() => resolve(true)));
+  });
+}
+
 after(async () => {
   for (const node of startedNodes) {
     try { await node.stop(); } catch {}
@@ -138,16 +155,10 @@ describe("REGRESSION R78: nothing set means loopback, not 0.0.0.0 (F15 option b)
 
     assert.strictEqual(hub.bindHost, "127.0.0.1");
     // The socket itself, not just the field: a bindHost that disagreed with the listener would
-    // make every assertion above worthless.
+    // make every assertion above worthless. The off-loopback half of that proof (a connection
+    // addressed to 127.0.0.2 is refused) is the next case, because it needs a second local
+    // loopback address and not every host has one.
     assert.ok(await canConnect("127.0.0.1", hub.port), "loopback must still work");
-    // A listener on 127.0.0.1 does not accept a connection addressed to 127.0.0.2; a listener
-    // on 0.0.0.0 does. This proves the *socket* is loopback-bound on any host, with no LAN
-    // interface required — the strongest form of the claim available without a second machine.
-    assert.strictEqual(
-      await canConnect("127.0.0.2", hub.port),
-      false,
-      "a default hub must not accept a connection addressed off 127.0.0.1",
-    );
     const status = await getLoopbackStatus(hub.port);
     assert.strictEqual(status.status, 200, "the hub answers on loopback");
 
@@ -159,6 +170,29 @@ describe("REGRESSION R78: nothing set means loopback, not 0.0.0.0 (F15 option b)
     assert.ok(started.length >= 1, "hub_started must be audited");
     assert.strictEqual(started[started.length - 1].bindHost, "127.0.0.1");
     assert.strictEqual(started[started.length - 1].networkMode, "loopback");
+  });
+
+  test("the default socket refuses a connection addressed to another loopback address", async (t) => {
+    // A listener on 127.0.0.1 does not accept a connection addressed to 127.0.0.2; a listener
+    // on 0.0.0.0 does. This proves the *socket* is loopback-bound with no LAN interface
+    // required — the strongest form of the claim available without a second machine — but
+    // only where 127.0.0.2 is itself local: elsewhere the dial fails against any bind and the
+    // assertion would pass against a hub on 0.0.0.0. The LAN-address case in R78c carries the
+    // claim on such hosts.
+    if (!(await canBind(LOOPBACK_ALIAS))) {
+      t.skip(`${LOOPBACK_ALIAS} is not a local address on this host (macOS gives lo0 only 127.0.0.1)`);
+      return;
+    }
+    const dir = mkTmp("f15-alias-");
+    const hub = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-alias" });
+    await startNode(hub);
+
+    assert.ok(await canConnect("127.0.0.1", hub.port), "control: loopback connects");
+    assert.strictEqual(
+      await canConnect(LOOPBACK_ALIAS, hub.port),
+      false,
+      "a default hub must not accept a connection addressed off 127.0.0.1",
+    );
   });
 });
 
@@ -178,16 +212,21 @@ describe("REGRESSION R78b: lan, tailscale and an explicit address are honoured u
     assert.deepStrictEqual(notices, [], "a LAN hub must not be reported as loopback");
   });
 
-  test("an explicit bindHost is used verbatim, and naming an address is itself the opt-in", async () => {
+  test("an explicit bindHost is used verbatim, and naming an address is itself the opt-in", async (t) => {
     const dir = mkTmp("f15-bindhost-");
-    const node = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-bind", bindHost: "127.0.0.2" });
-    assert.strictEqual(node.bindHost, "127.0.0.2");
+    const node = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-bind", bindHost: LOOPBACK_ALIAS });
+    assert.strictEqual(node.bindHost, LOOPBACK_ALIAS);
     // No mode was named. An operator who typed an address plainly means "off loopback", so the
     // mode follows the address rather than silently forcing 127.0.0.1 over the top of it.
     assert.strictEqual(node.networkMode, "lan");
+    // The plan is decided above on any host; listening on the address needs it to be local.
+    if (!(await canBind(LOOPBACK_ALIAS))) {
+      t.skip(`${LOOPBACK_ALIAS} is not a local address on this host (macOS gives lo0 only 127.0.0.1)`);
+      return;
+    }
     await startNode(node);
-    assert.strictEqual(node.bindHost, "127.0.0.2");
-    assert.ok(await canConnect("127.0.0.2", node.port), "the named address must be the listening one");
+    assert.strictEqual(node.bindHost, LOOPBACK_ALIAS);
+    assert.ok(await canConnect(LOOPBACK_ALIAS, node.port), "the named address must be the listening one");
   });
 
   test("an explicit bindHost survives an explicit lan mode", () => {
