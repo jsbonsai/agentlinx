@@ -916,7 +916,7 @@ export default function (pi: ExtensionAPI) {
     const grants = getActiveGrants();
     if (grants.length) {
       lines.push("");
-      lines.push(`Live command grants: ${grants.map((g) => `${g.displayName} (${Math.ceil((g.expiresAt - Date.now()) / 60000)}m, ${g.remainingUses} use(s))`).join(", ")}`);
+      lines.push(`Live command grants: ${grants.map((g) => `${g.displayName} (${Math.ceil((g.expiresAt - Date.now()) / 60000)}m, ${g.remainingUses} use(s)${g.commandDigest ? "" : ", UNBOUND: any command"})`).join(", ")}`);
     }
 
     if (verbose) {
@@ -1837,7 +1837,10 @@ export default function (pi: ExtensionAPI) {
         const lines = recent.map((e) => {
           const when = new Date(Number(e.timestamp)).toISOString().slice(11, 19);
           const who = receiptField(e.peer || e.displayName || e.principalId || e.target || e.from || "unknown");
-          return `  ${when}Z ${String(e.type).padEnd(28)} ${who}`;
+          // A grant with no digest authorises any command. Older builds wrote no `unbound` field,
+          // and every grant they recorded without a digest was unbound too.
+          const unbound = e.type === "grant_created" && (e.unbound === true || !e.commandDigest);
+          return `  ${when}Z ${String(e.type).padEnd(28)} ${who}${unbound ? "  UNBOUND: any command" : ""}`;
         });
         ctx.ui.notify(
           `Security decisions on this machine (${recent.length} of ${matching.length} recorded):\n${lines.join("\n")}\n\n`

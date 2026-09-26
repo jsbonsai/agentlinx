@@ -248,6 +248,9 @@ export function createExecGrant(
     displayName,
     workspaceId: grant.workspaceId,
     commandDigest,
+    // Stated, not implied by a missing key: this grant authorises any command the peer chooses,
+    // and both receipt renderers print it that way.
+    unbound: commandDigest ? undefined : true,
     maxUses,
     expiresAt: grant.expiresAt,
   });

@@ -634,7 +634,11 @@ function runShared(flags) {
       record.principalId || record.peerPrincipalId || record.from || record.device || record.target || "(unknown peer)",
       128,
     );
+    // A grant with no digest authorises any command. Older builds wrote no `unbound` field, and
+    // every grant they recorded without a digest was unbound too.
+    const unbound = record.type === "grant_created" && (record.unbound === true || !record.commandDigest);
     const what = [
+      unbound && "UNBOUND: any command",
       record.workspaceId && `workspace=${plainLine(record.workspaceId, 64)}`,
       record.action && `action=${plainLine(record.action, 64)}`,
       // Every field below is peer-authored. A record written by an older build may already hold

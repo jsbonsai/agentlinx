@@ -208,6 +208,16 @@ describe("REGRESSION r2-cli: /link grant --command binds a quoted multi-word com
     assert.strictEqual(getActiveGrants().length, 0);
   });
 
+  test("the status card marks a live unbound grant UNBOUND, and a bound one not", async () => {
+    revokeAllGrants("case reset");
+    await h.run(`grant ${device} --command "npm test"`);
+    assert.doesNotMatch((await h.run("status")).text, /UNBOUND/);
+    await h.run(`grant ${device} --unbound`);
+    const card = (await h.run("status")).text;
+    assert.match(card, /Live command grants: .*UNBOUND: any command/, card);
+    revokeAllGrants("case reset");
+  });
+
   test("an apostrophe inside a word is still a literal character", async () => {
     const notice = await h.run("grant bob's-laptop --command ls");
     assert.match(notice.text, /No paired device matching "bob's-laptop"/);
