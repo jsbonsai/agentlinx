@@ -757,9 +757,26 @@ export class LinkNode {
       ctx.principalId = paired.principalId;
       ctx.displayName = paired.deviceName;
       ctx.permissions = paired.permissions;
-      paired.lastSeen = Date.now();
-      paired.lastAddress = remoteAddress;
-      savePairedDevice(paired, this.customOmpDir);
+      // Do NOT write `lastSeen`/`lastAddress` back here.
+      //
+      // `savePairedDevice()` takes the cross-process paired-store lock, and that lock is waited
+      // on with `Atomics.wait` (`sleepSync` in identity.ts), which parks the ENTIRE JS thread for
+      // up to `PAIRED_STORE_LOCK_WAIT_MS` (2s). This is the inbound-connection path, driven by a
+      // remote peer at up to 60 connections/min/IP. Under contention — sibling terminals on one
+      // machine pairing or revoking while a remote peer connects — the hub stops serving
+      // `/status`, stops answering pongs and stops processing frames for the duration. Peers then
+      // see a dead hub, `sweepClientLiveness` fires on them, and their succession logic starts:
+      // a reconnect loop plus local store churn turns a serialisation primitive into a room-wide
+      // denial-of-service lever.
+      //
+      // Nothing on this path needs the write. `lastSeen` is recorded where it is actually
+      // meaningful and human-paced: pairing approval, invite redemption and permission changes.
+      // While a device is connected, `/link devices show` reads the live value from the
+      // connection (`getLivePeerLastSeenMs`) instead of the stored one, so the field stays
+      // honest without a disk write per connection.
+      //
+      // Longer term the lock itself should not block the main thread: a queued async lock, or at
+      // minimum a far shorter deadline than the 2s it waits today.
     }
 
     socket.on("message", (data: any) => {
@@ -1460,6 +1477,24 @@ export class LinkNode {
 
     this.broadcastTerminalList();
     return removed;
+  }
+
+  /**
+   * Last time this machine saw traffic from `principalId` on a live, authenticated hub
+   * connection, or null when the device is not connected here.
+   *
+   * Exists so `/link devices show` can report honest liveness without the inbound-connection
+   * path writing `lastSeen` through the blocking paired-store lock (see
+   * `handleHubInboundConnection`). The stored field is the last *persisted* sighting; this is
+   * the current one.
+   */
+  public getLivePeerLastSeenMs(principalId: string): number | null {
+    let latest: number | null = null;
+    for (const [, ctx] of this.hubConnections) {
+      if (ctx.phase !== "authenticated" || ctx.principalId !== principalId) continue;
+      if (latest === null || ctx.lastInboundAt > latest) latest = ctx.lastInboundAt;
+    }
+    return latest;
   }
 
   public updatePeerPermissions(

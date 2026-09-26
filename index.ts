@@ -1433,6 +1433,16 @@ export default function (pi: ExtensionAPI) {
         }
 
         if (action === "show") {
+          // The stored `lastSeen` is the last *persisted* sighting. The inbound-connection path
+          // no longer writes it (a locked write per inbound connection parks the event loop under
+          // contention), so a device that is connected right now may hold a stale field. Read the
+          // live value from the connection and say which one the operator is looking at.
+          const liveSeen = linkNode ? linkNode.getLivePeerLastSeenMs(matched.principalId) : null;
+          const lastSeenText = liveSeen !== null
+            ? `${new Date(liveSeen).toISOString()} (connected now)`
+            : matched.lastSeen
+              ? new Date(matched.lastSeen).toISOString()
+              : "never";
           ctx.ui.notify(
             `${matched.deviceName}\n`
             + `  principal    ${matched.principalId}\n`
@@ -1440,7 +1450,7 @@ export default function (pi: ExtensionAPI) {
             + `  can          ${permissionSummary(matched.permissions)}\n`
             + `  workspaces   ${matched.workspaces?.join(", ") || "all registered"}\n`
             + `  paired       ${new Date(matched.pairedAt).toISOString()}\n`
-            + `  last seen    ${matched.lastSeen ? new Date(matched.lastSeen).toISOString() : "never"}`,
+            + `  last seen    ${lastSeenText}`,
             "info",
           );
           return;
