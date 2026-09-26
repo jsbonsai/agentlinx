@@ -961,7 +961,9 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "link_compact",
     label: "Link Compact",
-    description: "Ask one other Pi terminal on the link to compact its context. Blocks until compaction completes, fails, or times out (up to 180s).",
+    // Interpolated, not hardcoded: the wait is `compactTimeoutMs`, and a description that
+    // quotes a number the operator has since changed is a description that lies.
+    description: `Ask one other Pi terminal on the link to compact its context. Blocks until compaction completes, fails, or times out (up to ${Math.round(getTimings().compactTimeoutMs / 1000)}s).`,
     promptSnippet: "Ask another Pi terminal on the link to compact its context",
     parameters: Type.Object({
       to: Type.String({ description: "Target terminal name" }),
@@ -976,7 +978,7 @@ export default function (pi: ExtensionAPI) {
         return textResult("Cannot compact yourself - use /compact.", { to: params.to, error: "self_target" });
       }
       // Without this the request is handed to the hub, dropped for want of a resolvable
-      // principal, and the caller blocks for the full 180s before failing on a typo.
+      // principal, and the caller blocks for the full compact timeout before failing on a typo.
       const unknown = unknownPeerRefusal(params.to, "no compaction was requested");
       if (unknown) {
         return textResult(unknown, {
@@ -1080,7 +1082,7 @@ export default function (pi: ExtensionAPI) {
       const blocked = requireUsable();
       if (blocked) return textResult(blocked);
       // Checked before the file is read and hashed: otherwise up to 50 MB is streamed to a hub
-      // that drops every chunk, and the caller waits 60s for an ack naming only a transfer uuid.
+      // that drops every chunk, and the caller waits the full ack timeout for one naming only a transfer uuid.
       const unknown = unknownPeerRefusal(params.to, "nothing was sent");
       if (unknown) {
         return textResult(unknown, {

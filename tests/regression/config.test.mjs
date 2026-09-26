@@ -801,3 +801,87 @@ describe("REGRESSION R63: saveConfig never lowers a declared configVersion (F14)
       "the operator must still be told this build is behind the file it just wrote");
   });
 });
+
+// ── R73: the last three timeouts live here too (LHF 9) ──────────────────────────────────────
+//
+// Invariant 27: `src/config.ts` is the only place a tunable is defined. The compact wait, the
+// file-ack wait and the remote-exec ceiling were the leftovers — hardcoded millisecond literals
+// with the second count hardcoded into the user-facing message, and `link_compact`'s own tool
+// description quoting "up to 180s" at the operator.
+
+describe("REGRESSION R73: the last three timeouts live in config too (LHF 9)", () => {
+let dir;
+
+before(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-lhf9-"));
+  setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+});
+
+beforeEach(() => {
+  clearTimingsCache();
+  const file = path.join(dir, "link.json");
+  if (fs.existsSync(file)) fs.rmSync(file);
+});
+
+after(() => {
+  setCustomAuditLogPath(null);
+  if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("compact / file-ack / exec timeouts have defaults, floors and per-key overrides", () => {
+  assert.strictEqual(DEFAULT_TIMINGS.compactTimeoutMs, 180_000);
+  assert.strictEqual(DEFAULT_TIMINGS.fileAckTimeoutMs, 60_000);
+  assert.strictEqual(DEFAULT_TIMINGS.execTimeoutMs, 15_000);
+
+  // Each has a floor, and a typo degrades to slow rather than unusable.
+  writeConfig(dir, JSON.stringify({
+    timings: { compactTimeoutMs: 1, fileAckTimeoutMs: 1, execTimeoutMs: 1 },
+  }));
+  clearTimingsCache();
+  const t = getTimings(dir);
+  assert.ok(t.compactTimeoutMs >= 1_000, `compact floor ${t.compactTimeoutMs}`);
+  assert.ok(t.fileAckTimeoutMs >= 1_000, `file ack floor ${t.fileAckTimeoutMs}`);
+  assert.ok(t.execTimeoutMs >= 1_000, `exec floor ${t.execTimeoutMs}`);
+
+  // And an explicit value is honoured per key.
+  writeConfig(dir, JSON.stringify({
+    timings: { compactTimeoutMs: 4_500, fileAckTimeoutMs: 2_500, execTimeoutMs: 900 },
+  }));
+  clearTimingsCache();
+  const u = getTimings(dir);
+  assert.strictEqual(u.compactTimeoutMs, 4_500);
+  assert.strictEqual(u.fileAckTimeoutMs, 2_500);
+  assert.strictEqual(u.execTimeoutMs, 1_000, "floored, not rejected");
+});
+
+test("no bare timeout literals survive at the call sites", () => {
+  const src = fs.readFileSync(
+    path.join(new URL(".", import.meta.url).pathname, "../../src/link-node.ts"),
+    "utf8",
+  );
+  for (const pattern of [/\}, 180_000\)/, /\}, 60_000\)/, /timeout: 15_000/]) {
+    assert.ok(
+      !pattern.test(src),
+      `${pattern} is a tunable that bypasses src/config.ts; read it from this.timings instead`,
+    );
+  }
+  assert.match(src, /timeout: this\.timings\.execTimeoutMs/);
+  assert.match(src, /\}, this\.timings\.compactTimeoutMs\)/);
+  assert.match(src, /\}, this\.timings\.fileAckTimeoutMs\)/);
+
+  // The user-facing strings interpolate the seconds rather than quoting them.
+  assert.ok(
+    !/timed out after 180s/.test(src),
+    "the compact timeout message must name the configured value, not 180s",
+  );
+  const ext = fs.readFileSync(
+    path.join(new URL(".", import.meta.url).pathname, "../../index.ts"),
+    "utf8",
+  );
+  assert.ok(
+    !/times out \(up to 180s\)/.test(ext),
+    "the link_compact tool description must interpolate compactTimeoutMs",
+  );
+  assert.match(ext, /up to \$\{Math\.round\(getTimings\(\)\.compactTimeoutMs \/ 1000\)\}s/);
+});
+});

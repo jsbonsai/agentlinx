@@ -103,6 +103,12 @@ export interface LinkTimings {
   discoveryProbeMs: number;
   /** Lifetime of an execution grant when the approver does not specify one. */
   grantDefaultMs: number;
+  /** How long a `link_compact` request waits for the peer's `compact_response`. */
+  compactTimeoutMs: number;
+  /** How long a file offer waits for its final `file_ack`. */
+  fileAckTimeoutMs: number;
+  /** Ceiling on one remote `exec` child before it is killed. */
+  execTimeoutMs: number;
 }
 
 export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
@@ -116,6 +122,9 @@ export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
   transferAbsoluteMs: 120_000,
   discoveryProbeMs: 1_200,
   grantDefaultMs: 600_000,
+  compactTimeoutMs: 180_000,
+  fileAckTimeoutMs: 60_000,
+  execTimeoutMs: 15_000,
 });
 
 /** Lowest accepted value per key: a typo must degrade to "slow", never to "unusable". */
@@ -130,6 +139,9 @@ const TIMING_FLOORS: Readonly<Record<keyof LinkTimings, number>> = Object.freeze
   transferAbsoluteMs: 1_000,
   discoveryProbeMs: 100,
   grantDefaultMs: 1_000,
+  compactTimeoutMs: 1_000,
+  fileAckTimeoutMs: 1_000,
+  execTimeoutMs: 1_000,
 });
 
 export interface LinkConfig {

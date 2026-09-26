@@ -2046,7 +2046,7 @@ export class LinkNode {
         await new Promise<void>((resolve) => {
           const child = exec(
             req.params?.command || "",
-            { cwd: execCwd, timeout: 15_000 },
+            { cwd: execCwd, timeout: this.timings.execTimeoutMs },
             (err, stdout, stderr) => {
               if (err) {
                 sendRes(false, undefined, stderr || err.message);
@@ -2126,8 +2126,9 @@ export class LinkNode {
       this.transferReceiver.cleanupPeerTransfers(ctx.principalId);
       this.transferReceiver.cleanupPeerTransfers(ctx.displayName);
       // Anything this hub was waiting on from that peer can never arrive. Without this a
-      // file transfer to a peer that vanished mid-stream blocks its caller for the full 60s
-      // ack timeout (30s for an RPC, 180s for a compact) after the loss is already known.
+      // file transfer to a peer that vanished mid-stream blocks its caller for the full ack
+      // timeout (rpcTimeoutMs for an RPC, compactTimeoutMs for a compact) after the loss is
+      // already known.
       this.rejectPendingRequests(`Peer "${ctx.displayName}" disconnected`, ctx.principalId);
       appendAuditLog({
         type: "peer_disconnected",
@@ -3004,8 +3005,10 @@ export class LinkNode {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingCompactRequests.delete(id);
-        reject(new Error(`Compact request to "${to}" timed out after 180s`));
-      }, 180_000);
+        reject(new Error(
+          `Compact request to "${to}" timed out after ${Math.round(this.timings.compactTimeoutMs / 1000)}s`,
+        ));
+      }, this.timings.compactTimeoutMs);
 
       this.pendingCompactRequests.set(id, { expectedPrincipalId, resolve, reject, timeout });
 
@@ -3139,8 +3142,10 @@ export class LinkNode {
     const ackPromise = new Promise<FileAckMsg>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingFileAcks.delete(transferId);
-        reject(new Error(`Transfer ack timeout for "${transferId}"`));
-      }, 60_000);
+        reject(new Error(
+          `Transfer ack timeout for "${transferId}" (${Math.round(this.timings.fileAckTimeoutMs / 1000)}s)`,
+        ));
+      }, this.timings.fileAckTimeoutMs);
       this.pendingFileAcks.set(transferId, { expectedPrincipalId: targetPrincipalId, resolve, reject, timeout });
     });
     // This promise is awaited only after every chunk has been streamed, but it can be rejected
@@ -3332,7 +3337,7 @@ export class LinkNode {
 
   /**
    * Rejects every in-flight correlated request. A dropped link must fail its callers now: a
-   * pending RPC otherwise waits out its full 30 s timeout (180 s for a compact, 60 s for a file
+   * pending RPC otherwise waits out its full rpcTimeoutMs (compactTimeoutMs for a compact, fileAckTimeoutMs for a file
    * ack) after the peer is already known to be gone.
    */
   private rejectPendingRequests(reason: string, onlyPrincipalId?: string): void {
