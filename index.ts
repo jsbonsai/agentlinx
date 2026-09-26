@@ -1904,6 +1904,12 @@ export default function (pi: ExtensionAPI) {
           lines.push(`                     ${auditStatus.error}`);
           lines.push(`                     Fix write access to ${path.dirname(auditStatus.path)} or set OMP_DIR to a writable directory.`);
         }
+        // Writable is not private: the log holds exec command text and every pairing and grant
+        // decision, and a mode that could not be tightened stays open to other users.
+        if (auditStatus.modeWarning) {
+          lines.push(`  AUDIT LOG MODE     ${auditStatus.modeWarning}`);
+          lines.push(`                     Restrict it to its owner (chmod 600), or set OMP_DIR to a filesystem that keeps file modes.`);
+        }
         ctx.ui.notify(lines.join("\n"), "info");
         return;
       }
