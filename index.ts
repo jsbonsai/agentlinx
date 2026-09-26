@@ -146,6 +146,7 @@ const RECEIPT_EVENT_TYPES: Record<string, true> = {
   authorization_denied: true,
   local_sibling_admitted: true,
   hub_pin_mismatch: true,
+  hub_claimed_known_identity_unverified: true,
 } satisfies Partial<Record<AuditEventType, true>>;
 
 /**

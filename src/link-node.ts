@@ -274,6 +274,15 @@ export class LinkNode {
   private clientWs: WebSocket | null = null;
   private clientContext: ConnectionContext | null = null;
   private capturedServerCert: PeerCertificateInfo | null = null;
+  /**
+   * The SPKI this client pinned for the live session (canonicalised colon-hex), or null when the
+   * session was established unpinned. Recorded before the socket opens so the handshake handlers
+   * can tell "we demanded this identity" from "we accepted whatever answered" without re-deriving
+   * it from a certificate they may not be able to read.
+   *
+   * Set in `connectToHub()`, cleared in `finalizeClientDisconnect()`.
+   */
+  private pinnedHubFingerprint: string | null = null;
   public lastClientNonce: string | null = null;
   public currentLocalSas: string | null = null;
 
@@ -1960,6 +1969,12 @@ export class LinkNode {
       }
     }
 
+    // Recorded before the socket opens so the handshake handlers can tell a pinned session from
+    // an unpinned one without re-deriving it from a certificate they may not be able to read.
+    this.pinnedHubFingerprint = effectiveFingerprint
+      ? normalizeFingerprint(effectiveFingerprint)
+      : null;
+
     let capturedServerCert: PeerCertificateInfo | null = null;
     const tlsOptions = getClientTlsOptions(this.identity, {
       pinnedFingerprint: effectiveFingerprint,
@@ -2128,6 +2143,7 @@ export class LinkNode {
     this.role = "disconnected";
     this.clientContext = null;
     this.clientWs = null;
+    this.pinnedHubFingerprint = null;
     this.hubRoster = [];
     this.rejectPendingRequests(reason);
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
@@ -2223,8 +2239,59 @@ export class LinkNode {
         );
         this.clientConnectSettle?.({ state: "pairing-required", sasCode: sasWords });
       } else {
-        // The hub says this device is already known. Trust that only as far as our own pinned
-        // record: the authoritative principal is the one in the certificate we verified.
+        // "This device is already paired" is the hub's claim about its own memory. It is not
+        // evidence to us: a rogue host can simply set `requiresPairing: false` and skip SAS
+        // entirely, and `persistPairedHubIdentity()` would then mint a paired record with
+        // DEFAULT_PERMISSIONS plus `lastAddress`, so the next `/link on` would pin to it.
+        //
+        // Honour the claim only when the SPKI actually presented on THIS TLS session is one we
+        // can account for locally. The peer proved possession of that key during the handshake,
+        // so an active attacker cannot borrow a fingerprint it does not hold:
+        //   - a paired record for that exact SPKI already existed on this machine, or
+        //   - the operator pinned that SPKI for this connect (a human confirmed it), or
+        //   - it is this device's own certificate (a sibling terminal is hosting).
+        // Anything else is refused before any permission is applied and before any record is
+        // written: never create a paired-device record out of an unverified session.
+        const sessionCert = this.capturedServerCert
+          || extractPeerCertificate(extractTlsSocket(this.clientWs));
+        if (sessionCert) this.capturedServerCert = sessionCert;
+        const sessionFp = sessionCert ? normalizeFingerprint(sessionCert.fingerprint) : null;
+        const pinnedFp = this.pinnedHubFingerprint;
+        const isOwnDevice = !!sessionCert && sessionCert.principalId === this.identity.principalId;
+        const pinnedThisSession = !!pinnedFp && !!sessionFp && pinnedFp === sessionFp;
+        const preExisting = sessionFp
+          ? loadPairedDevices(this.customOmpDir).get(sessionFp)
+          : undefined;
+
+        if (!sessionFp || (!isOwnDevice && !preExisting && !pinnedThisSession)) {
+          const reason = sessionFp
+            ? `Host claimed this device was already paired, but ${sessionFp} is not a device this machine has paired and it is not the pinned identity.`
+            : "Host claimed this device was already paired, but this session presented no verifiable certificate identity.";
+          appendAuditLog({
+            type: "hub_claimed_known_identity_unverified",
+            timestamp: Date.now(),
+            roomId: sHello.roomId,
+            hubPrincipalId: sHello.hubPrincipalId,
+            pinnedFingerprint: pinnedFp,
+            sessionFingerprint: sessionFp,
+            hadLocalRecord: !!preExisting,
+            endpoint: this.clientWs?.url ?? null,
+          });
+          this.onNotification?.(
+            `${reason} Refusing to trust it: nothing was sent and nothing was recorded. `+
+            `Re-join with an explicit fingerprint, or pair so the code is compared by a human.`,
+            "error",
+          );
+          // Never let a refused, unverified host drive local hub succession: we were not admitted,
+          // so there is no lost room for this terminal to take over.
+          this.role = "disconnected";
+          closeSocket(this.clientWs, 4403, "Unverified host asserted an existing pairing");
+          this.clientConnectSettle?.(undefined, new Error(reason));
+          return;
+        }
+
+        // The hub says this device is already known, and our own pinned/paired record agrees. The
+        // authoritative principal is the one in the certificate we verified.
         this.persistPairedHubIdentity();
         setConnectionPhase(ctx, "authenticated");
         this.applyStoredHubPermissions();

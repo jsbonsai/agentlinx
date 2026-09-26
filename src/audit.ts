@@ -60,6 +60,7 @@ export type AuditEventType =
   | "permissions_updated"
   | "paired_store_reset"
   | "hub_pin_mismatch"
+  | "hub_claimed_known_identity_unverified"
   // Execution grants
   | "grant_created"
   | "grant_used"
