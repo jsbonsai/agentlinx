@@ -168,6 +168,37 @@ export function chainTrustFailureCode(err: unknown): string | null {
 }
 
 /**
+ * Is a failed handshake with a remembered, TLS-anchored host a pin mismatch? Returns the code to
+ * record (the TLS code, or `SPKI_MISMATCH` when there is none), or null when it is not.
+ *
+ * When the certificate the host presented could be read, its key decides, whatever the TLS code:
+ * node lets OpenSSL continue past the first verification error, so the code is the LAST one
+ * found, and an impostor presenting a different key in an expired (or not-yet-valid) certificate
+ * ends on `CERT_HAS_EXPIRED`, which the chain-code rule deliberately leaves out. That impostor was
+ * refused but read as an ordinary connection failure: no `hub_pin_mismatch`, no Blocked state.
+ * The pinned key past its date is still not a different host. Only when nothing could be read
+ * does the chain-code rule decide.
+ */
+export function anchoredPinFailureCode(
+  err: unknown,
+  presentedFingerprint: string | null | undefined,
+  expectedFingerprint: string | null | undefined,
+): string | null {
+  if (presentedFingerprint && expectedFingerprint) {
+    let differs: boolean;
+    try {
+      differs = normalizeFingerprint(presentedFingerprint) !== normalizeFingerprint(expectedFingerprint);
+    } catch {
+      differs = true;
+    }
+    if (!differs) return null;
+    const code = (err as { code?: unknown } | null | undefined)?.code;
+    return typeof code === "string" && code ? code : "SPKI_MISMATCH";
+  }
+  return chainTrustFailureCode(err);
+}
+
+/**
  * The post-handshake pin check, for sessions where `willVerifyServerIdentity()` is false and the
  * TLS layer therefore enforced nothing.
  *

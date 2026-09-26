@@ -56,7 +56,7 @@ import {
   extractPeerCertificate,
   verifyPinnedSpkiAfterHandshake,
   willVerifyServerIdentity,
-  chainTrustFailureCode,
+  anchoredPinFailureCode,
   type PeerCertificateInfo,
 } from "./tls.js";
 
@@ -2499,8 +2499,12 @@ export class LinkNode {
         // A remembered, paired host is pinned by installing its stored certificate as the only
         // CA, so a changed key fails inside TLS with a bare chain error before any pin check
         // runs. That is a pin mismatch and must read as one: audited, and worded so the hosts
-        // show it as blocked rather than as an unreachable room to retry.
-        const chainFailure = pinAnchoredInTls && this.clientWs === ws ? chainTrustFailureCode(err) : null;
+        // show it as blocked rather than as an unreachable room to retry. The key the host
+        // presented decides when it could be read; the TLS code only when it could not (see
+        // `anchoredPinFailureCode`: an impostor's expired certificate ends on CERT_HAS_EXPIRED).
+        const chainFailure = pinAnchoredInTls && this.clientWs === ws
+          ? anchoredPinFailureCode(err, presentedCert?.fingerprint, effectiveFingerprint)
+          : null;
         if (chainFailure) {
           appendAuditLog({
             type: "hub_pin_mismatch",
