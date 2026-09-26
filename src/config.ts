@@ -157,6 +157,14 @@ export interface LoadedConfig {
   usedDefaults: boolean;
   /** A pre-`configVersion` (<= 3.4.0) file was read and forward-migrated in memory. */
   migrated: boolean;
+  /**
+   * The `configVersion` the file itself declared, before `loadConfig` normalised
+   * `config.configVersion` to this build's value. 0 when the file had none.
+   *
+   * Kept separate from `config.configVersion` because that field is rewritten on every load,
+   * which erases the information `saveConfig` needs in order not to lower it.
+   */
+  declaredVersion: number;
   /** Human-readable, already naming the next action. Null when the file was clean. */
   warning: string | null;
 }
@@ -244,6 +252,7 @@ function defaultsResult(file: string, warning: string | null, exists: boolean): 
     exists,
     usedDefaults: true,
     migrated: false,
+    declaredVersion: 0,
     warning,
   };
 }
@@ -350,7 +359,7 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
     !hadTerminalName && !hadNetwork && !hadCurrentRoom && rooms.length === 0 && rejected.length === 0
     && adjusted.length === 0 && config.timings === undefined;
 
-  return { config, timings, path: file, exists: true, usedDefaults, migrated, warning };
+  return { config, timings, path: file, exists: true, usedDefaults, migrated, declaredVersion: declaredVersion ?? 0, warning };
 }
 
 /**
@@ -359,10 +368,22 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
  */
 export function saveConfig(partial: Partial<LinkConfig>, customOmpDir?: string): void {
   const file = configPathFor(customOmpDir);
+  const onDisk = loadConfig(customOmpDir);
+  // Never LOWER the declared version. Documented rule 4 says a newer file is preserved rather
+  // than eaten; stamping this build's `CONFIG_SCHEMA_VERSION` over a higher one while keeping
+  // every newer key made the file *claim* to be a schema it is not, and destroyed the very
+  // signal rule 4 exists to keep: the next upgrade reads the rolled-back number and "migrates"
+  // a file an older build had quietly downgraded.
+  //
+  // Read the version the FILE declared, not `onDisk.config.configVersion` — `loadConfig`
+  // normalises that field to this build's value on every read, so reading it back here would
+  // always yield the lower value and the guard would be inert.
+  const asVersion = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
   const merged: LinkConfig = {
-    ...loadConfig(customOmpDir).config,
+    ...onDisk.config,
     ...partial,
-    configVersion: CONFIG_SCHEMA_VERSION,
+    configVersion: Math.max(CONFIG_SCHEMA_VERSION, asVersion(onDisk.declaredVersion), asVersion(partial.configVersion)),
   };
   atomicWriteSecureFile(file, JSON.stringify(merged, null, 2) + "\n");
   timingsCache.delete(file);

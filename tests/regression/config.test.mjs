@@ -717,3 +717,87 @@ describe("REGRESSION R57: clientHubSilenceTimeoutMs must stay above the hub's dr
     );
   });
 });
+
+// ── R63: the version field never lies backwards (F14) ──────────────────────────────────────
+//
+// Rule 4 says a file from a newer build is preserved, not eaten. Preserving the keys while
+// stamping this build's lower `configVersion` over them made the file *claim* to be a schema it
+// is not, and destroyed the very signal the rule exists to keep: the next upgrade reads the
+// rolled-back number and "migrates" a file an older build had quietly downgraded.
+
+describe("REGRESSION R63: saveConfig never lowers a declared configVersion (F14)", () => {
+  let dir;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-version-"));
+    setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+  });
+
+  beforeEach(() => {
+    clearTimingsCache();
+    const file = path.join(dir, "link.json");
+    if (fs.existsSync(file)) fs.rmSync(file);
+  });
+
+  after(() => {
+    setCustomAuditLogPath(null);
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const readVersion = () => JSON.parse(fs.readFileSync(path.join(dir, "link.json"), "utf8")).configVersion;
+
+  test("loadConfig reports the version the file itself declared", () => {
+    writeConfig(dir, JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION + 7, terminalName: "future" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, CONFIG_SCHEMA_VERSION + 7);
+
+    writeConfig(dir, JSON.stringify({ terminalName: "legacy" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, 0, "a file with no version declares 0");
+
+    writeConfig(dir, JSON.stringify({ configVersion: "not-a-number" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, 0, "a garbage version is not a version");
+  });
+
+  test("saving from an older build keeps the higher declared version and the newer keys", () => {
+    const NEWER = CONFIG_SCHEMA_VERSION + 7;
+    writeConfig(dir, JSON.stringify({
+      configVersion: NEWER,
+      terminalName: "from-the-future",
+      rooms: [VALID_ROOM],
+      futureOnlyKey: { keep: "me" },
+    }));
+
+    saveConfig({ terminalName: "rewritten-by-old-build" }, dir);
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, "link.json"), "utf8"));
+    assert.strictEqual(onDisk.configVersion, NEWER,
+      "an older build must not roll the version back: the file would then claim a schema it is not");
+    assert.strictEqual(onDisk.terminalName, "rewritten-by-old-build", "the write itself still lands");
+    assert.deepStrictEqual(onDisk.rooms, [VALID_ROOM], "rule 4: the rooms survive");
+    assert.deepStrictEqual(onDisk.futureOnlyKey, { keep: "me" }, "unknown keys survive");
+  });
+
+  test("a file with no version or an older version is stamped with this build's", () => {
+    writeConfig(dir, JSON.stringify({ terminalName: "legacy" }));
+    saveConfig({ terminalName: "upgraded" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION);
+
+    writeConfig(dir, JSON.stringify({ configVersion: 0, terminalName: "ancient" }));
+    saveConfig({ terminalName: "upgraded" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION);
+  });
+
+  test("an explicit higher version in the partial is honoured, not overwritten", () => {
+    saveConfig({ configVersion: CONFIG_SCHEMA_VERSION + 3, terminalName: "ahead" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION + 3);
+    // And it stays ahead across a later ordinary save from this build.
+    saveConfig({ terminalName: "still-ahead" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION + 3);
+  });
+
+  test("the newer-build warning still fires after the version is preserved", () => {
+    writeConfig(dir, JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION + 2, terminalName: "future" }));
+    saveConfig({ terminalName: "touched" }, dir);
+    assert.match(loadConfig(dir).warning, /newer omp-link/,
+      "the operator must still be told this build is behind the file it just wrote");
+  });
+});
