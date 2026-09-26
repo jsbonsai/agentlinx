@@ -300,7 +300,12 @@ export default function (pi: ExtensionAPI) {
 
   /** Set while a lifecycle operation is in flight, so the card can say "starting" honestly. */
   let transition: "starting" | "reconnecting" | null = null;
-  /** Set when a pin mismatch happened: a blocking security state, never auto-retried. */
+  /**
+   * Set when a pin mismatch happened: a blocking security state, never auto-retried. It belongs
+   * to the room that mismatched, so it ends when the user stands down (`/link off`) or picks
+   * another room (`/link create`, `/link join` naming or picking an address), and with a
+   * successful join. A retry of the same room keeps it until that room verifies.
+   */
   let blockedReason: string | null = null;
   /** Pending pairing this agent is waiting on, as the joining side. */
   let awaitingPairing: { endpoint: string; sasCode: string } | null = null;
@@ -741,6 +746,8 @@ export default function (pi: ExtensionAPI) {
   /** `/link create` — explicitly host a new room. */
   async function hostRoom(label: string, roomId: string | undefined, ctx?: ExtensionContext): Promise<void> {
     if (ctx) lastContext = ctx;
+    // Hosting is a room of this device's own: no pinned host is involved.
+    blockedReason = null;
     const node = initNode(roomId);
     transition = "starting";
     updateStatusLine();
@@ -806,6 +813,9 @@ export default function (pi: ExtensionAPI) {
     }
     revokeAllGrants("Link deactivated");
     awaitingPairing = null;
+    // The Blocked card offers "/link off  stand down". Standing down ends the refusal too: no
+    // room is joined, so nothing is left that the mismatched host could be trusted for.
+    blockedReason = null;
     transition = null;
     updateStatusLine();
     if (wasOff) {
@@ -1374,6 +1384,9 @@ export default function (pi: ExtensionAPI) {
             );
             return;
           }
+          // A named address is a choice of room; the old room's mismatch no longer applies. A
+          // mismatch on this one blocks again inside joinEndpoint.
+          blockedReason = null;
           const err = await joinEndpoint(endpoint, {
             inviteSecret: inv.positionals[1],
             pinnedFingerprint: pin,
@@ -1396,6 +1409,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(`Reachable hubs (unverified):\n${list}`, "info");
           return;
         }
+        blockedReason = null;
         const err = await joinEndpoint(`${picked.host}:${picked.port}`, {}, ctx);
         if (err) ctx.ui.notify(`Could not join ${picked.host}:${picked.port}: ${err}`, "error");
         return;
