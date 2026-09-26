@@ -630,3 +630,77 @@ describe("REGRESSION R30: a room created after the MCP server started is picked 
     assertStdoutIsPureJsonRpc(mcp);
   });
 });
+
+// ── R61: the SAS code is not a model-consumable field (F12) ────────────────────────────────
+
+describe("REGRESSION R61: MCP never publishes the SAS code as structured content (F12)", () => {
+  const MCP_NAME = "mcp-unpaired";
+  let root, hubDir, mcpDir, hub, mcp;
+  const pairingRequests = [];
+
+  before(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-mcp-sas-"));
+    hubDir = path.join(root, "hub");
+    mcpDir = path.join(root, "mcp");
+    for (const dir of [hubDir, mcpDir]) fs.mkdirSync(dir, { recursive: true });
+    setCustomAuditLogPath(path.join(root, "audit.log"));
+
+    hub = new LinkNode({
+      port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir,
+      terminalName: "sas-hub", workspaceRoot: hubDir,
+    });
+    hub.onPairingRequested = (req) => pairingRequests.push(req);
+    await hub.startHub();
+
+    // Deliberately NOT pre-paired on the hub: the MCP node must land in the pairing phase, the
+    // one state that carries a live SAS.
+    const mcpIdentity = getOrCreateDeviceIdentity(mcpDir);
+    const room = {
+      roomId: hub.roomId,
+      label: "sas-room",
+      hubPrincipalId: hub.identity.principalId,
+      hubFingerprint: hub.identity.fingerprint,
+      endpoint: `127.0.0.1:${hub.port}`,
+      lastJoinedAt: Date.now(),
+    };
+    fs.writeFileSync(
+      path.join(mcpDir, "link.json"),
+      `${JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION, currentRoomId: room.roomId, rooms: [room] }, null, 2)}\n`,
+    );
+
+    mcp = new McpChild(mcpDir, ["--name", MCP_NAME]);
+    await mcp.handshake();
+    assert.ok(
+      await pollUntil(() => pairingRequests.length >= 1),
+      `test setup: the hub never saw a pairing request\nstderr:\n${mcp.stderrRaw}`,
+    );
+  });
+
+  after(async () => {
+    await mcp?.close();
+    if (hub) await hub.stop();
+    setCustomAuditLogPath(null);
+    if (root && fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("link_status exposes availability, not the code, while pairing", async () => {
+    const res = await mcp.callTool("link_status", {});
+    assert.ok(res.result, JSON.stringify(res.error));
+    const attach = res.result.structuredContent.attach;
+    assert.strictEqual(attach.phase, "pairing", `expected the pairing phase: ${JSON.stringify(attach)}`);
+    assert.ok(
+      !Object.hasOwn(attach, "sasCode"),
+      "`sasCode` must not be a structured field: structuredContent is delivered to the model, and "
+      + "a machine-readable verification token is exactly what must not be there",
+    );
+    assert.strictEqual(attach.sasAvailable, true, "the operator must still be told a code awaits");
+  });
+
+  test("the code is still readable by a human, so pairing remains completable", async () => {
+    const res = await mcp.callTool("link_status", {});
+    const sas = pairingRequests[0].sasCode;
+    const detail = res.result.structuredContent.attach.detail;
+    assert.ok(detail.includes(sas), "the human-readable detail must still carry the code to compare");
+    assert.ok(res.result.content[0].text.includes(sas), "the text content must still show it too");
+  });
+});

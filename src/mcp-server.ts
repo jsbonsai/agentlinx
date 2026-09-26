@@ -506,7 +506,18 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             workspace: t.workspaceLabel,
           })),
           activeGrants: getActiveGrants().length,
-          attach: { phase: attach.phase, detail: attach.detail, sasCode: attach.sasCode ?? null },
+          // The SAS code is deliberately NOT a structured field. `structuredContent` is
+          // delivered to the model, and the code's whole security value comes from being
+          // compared out-of-band between two screens a human controls: a structured field is
+          // the one a host or a model is most likely to consume programmatically, echo, or
+          // persist in a transcript. The human-readable `detail` line below still carries the
+          // code so the operator can complete pairing; nothing here is machine-readable as a
+          // verification token.
+          attach: {
+            phase: attach.phase,
+            detail: attach.detail,
+            sasAvailable: attach.sasCode != null,
+          },
           configWarning: warning,
           messages: delivered,
         };
