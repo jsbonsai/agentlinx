@@ -163,6 +163,30 @@ function openAuditFd(file: string): number {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   const fd = fs.openSync(file, "a", 0o600);
+  // `open(..., 0o600)` sets the mode only when the file is CREATED. A log that already exists —
+  // restored from a backup, made under a loose umask, left behind by an older build — keeps
+  // whatever mode it had, and this file holds exec command text and every pairing and grant
+  // decision. The identity directory gets a full ownership and mode check
+  // (`ensureIdentityDirIsPrivate`); this one was getting nothing.
+  //
+  // Tightened through the descriptor already held, so a symlink swap cannot redirect the chmod
+  // to some other file. Failure is not fatal — the log may live on a filesystem without chmod —
+  // but it is remembered and surfaced by `getAuditLogStatus()` like any other log problem.
+  try {
+    const st = fs.fstatSync(fd);
+    if ((st.mode & 0o077) !== 0) {
+      fs.fchmodSync(fd, 0o600);
+      const after = fs.fstatSync(fd);
+      if ((after.mode & 0o077) !== 0) {
+        lastWriteError = `${file}: mode 0${(after.mode & 0o777).toString(8)} leaves the audit log `
+          + "readable by other users and it could not be tightened to 0600";
+      } else if (lastWriteError !== null) {
+        lastWriteError = null;
+      }
+    }
+  } catch {
+    // No fstat/fchmod on this platform or descriptor; the append still works, so continue.
+  }
   auditFd = fd;
   auditFdPath = file;
   return fd;
@@ -230,19 +254,80 @@ export function getAuditLogStatus(): AuditLogStatus {
   return { writable: lastWriteError === null, error: lastWriteError, path: file, written: writtenCount };
 }
 
+/**
+ * Read the last `limit` records without buffering the whole file.
+ *
+ * `appendAuditLog` never rotates, so `audit.log` grows for the life of the installation. The
+ * previous implementation did `readFileSync(file)` — the entire log into one string, then
+ * `split("\n")`, then `slice(-limit)` — on the UI paths behind `/link shared` and
+ * `/link doctor`: a multi-megabyte synchronous read and split to display fifteen lines.
+ *
+ * This reads backwards in fixed 64 KiB windows and stops as soon as enough whole records are in
+ * hand, so the cost is bounded by the tail it returns, not by the log's total size. The scan is
+ * done on bytes: decoding each window to a string separately would corrupt any multi-byte
+ * character that straddles a window boundary.
+ */
 export function readAuditLogs(limit = 100): AuditRecord[] {
   try {
     const file = auditFilePath();
     if (!fs.existsSync(file)) return [];
-    const content = fs.readFileSync(file, "utf8");
-    const lines = content.split("\n").filter(Boolean);
-    const records: AuditRecord[] = [];
-    for (const line of lines.slice(-limit)) {
-      try {
-        records.push(JSON.parse(line));
-      } catch {}
+    const size = fs.statSync(file).size;
+    if (size === 0 || limit <= 0) return [];
+
+    const WINDOW = 64 * 1024;
+    const MAX_SCAN_BYTES = 8 * 1024 * 1024;
+    const fd = fs.openSync(file, "r");
+    try {
+      const records: AuditRecord[] = [];
+      // Bytes after the newest newline found so far: an incomplete line that belongs to the
+      // window to the left, which is read next.
+      let leftover: Buffer = Buffer.alloc(0);
+      let offset = size;
+      let scanned = 0;
+
+      while (records.length < limit && offset > 0 && scanned < MAX_SCAN_BYTES) {
+        const readLen = Math.min(WINDOW, offset, MAX_SCAN_BYTES - scanned);
+        offset -= readLen;
+        scanned += readLen;
+        const buf = Buffer.alloc(readLen);
+        fs.readSync(fd, buf, 0, readLen, offset);
+        const chunk = leftover.length > 0 ? Buffer.concat([buf, leftover]) : buf;
+
+        // Walk the chunk backwards, cutting whole lines at 0x0A.
+        const lines: Buffer[] = [];
+        let lineEnd = chunk.length;
+        for (let i = chunk.length - 1; i >= 0; i--) {
+          if (chunk[i] === 0x0a) {
+            lines.push(chunk.subarray(i + 1, lineEnd));
+            lineEnd = i;
+          }
+        }
+        leftover = chunk.subarray(0, lineEnd);
+
+        for (const raw of lines) {
+          if (records.length >= limit) break;
+          const text = raw.toString("utf8").trim();
+          if (!text) continue;
+          try {
+            records.unshift(JSON.parse(text) as AuditRecord);
+          } catch {}
+        }
+
+        if (offset === 0 && leftover.length > 0) {
+          // The head of the file has no newline before it: it is a whole line.
+          const text = leftover.toString("utf8").trim();
+          if (text && records.length < limit) {
+            try {
+              records.unshift(JSON.parse(text) as AuditRecord);
+            } catch {}
+          }
+          break;
+        }
+      }
+      return records.slice(-limit);
+    } finally {
+      try { fs.closeSync(fd); } catch {}
     }
-    return records;
   } catch {
     return [];
   }
