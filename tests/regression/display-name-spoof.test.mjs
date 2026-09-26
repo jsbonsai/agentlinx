@@ -197,7 +197,14 @@ describe("REGRESSION R56b: a hostile peer cannot put format characters in the ro
 
     hub.approvePairing(req.id, DEFAULT_PERMISSIONS, req.sasCode);
     assert.ok(await pollUntil(() => hub.getConnectedTerminalsList().some((p) => p.name === "alicework")));
-    for (const rec of loadPairedDevices(hubDir)) assertNoFormatChars(rec.deviceName, "paired deviceName");
+    // `loadPairedDevices` returns a Map: iterate its values, not its [key, value] tuples, or
+    // `rec.deviceName` is undefined and the check passes against nothing.
+    const stored = [...loadPairedDevices(hubDir).values()];
+    assert.ok(
+      stored.some((rec) => rec.deviceName === "alicework"),
+      `the approved device must be persisted under its rendered name: ${JSON.stringify(stored.map((r) => r.deviceName))}`,
+    );
+    for (const rec of stored) assertNoFormatChars(rec.deviceName, "paired deviceName");
     for (const peer of hub.getConnectedTerminalsList()) assertNoFormatChars(peer.name, "roster entry");
   });
 
