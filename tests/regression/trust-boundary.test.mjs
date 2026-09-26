@@ -332,4 +332,68 @@ describe("REGRESSION R52: a supplied SPKI pin is enforced even when node will no
       for (const n of [client, client2, hub]) { try { await n.stop(); } catch {} }
     }
   });
+
+  test("a pinned join with no readable peer certificate is refused, never admitted (fail-closed)", async () => {
+    // The call-site half of F3. `verifyPinnedSpkiAfterHandshake` is unit-tested above; this
+    // pins that `connectToHub` still reaches it when neither certificate accessor answers. The
+    // old guard was `if (effectiveFingerprint && (peerCert || tlsSocket))`, so a `ws`
+    // internal-field change or a proxy layer made a pinned join skip the check and carry on as
+    // authenticated. `capturedServerCert` is already null here — with no stored certificate
+    // for the pin, node never runs checkServerIdentity — and the socket accessor reads the `ws`
+    // internal `_socket`, so that is hidden for exactly the duration of the "open" event.
+    const hub = new LinkNode({
+      port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "f3-hub-blind",
+    });
+    const client = new LinkNode({ port: 0, customOmpDir: clientDir, terminalName: "f3-blind" });
+    try {
+      // The hub already knows this client, so a skipped check lands a full authenticated
+      // session — F3's original finding — rather than merely a pairing prompt.
+      savePairedDevice({
+        principalId: client.identity.principalId,
+        fingerprint: normalizeFingerprint(client.identity.fingerprint),
+        certPem: client.identity.certPem,
+        deviceName: "f3-blind",
+        permissions: DEFAULT_PERMISSIONS,
+        pairedAt: Date.now(),
+        lastSeen: Date.now(),
+      }, hubDir);
+      await hub.startHub();
+      const url = `wss://127.0.0.1:${hub.port}`;
+
+      const bogus = normalizeFingerprint("11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:02");
+      const connecting = client.connectToHub(url, bogus);
+      // `connectToHub` builds its socket before its first await, and "open" needs a TLS
+      // handshake's worth of I/O, so the hooks below are in place before it can fire.
+      const ws = client.clientWs;
+      assert.ok(ws, "connectToHub must have created its socket");
+      let hidden = false;
+      let socket = ws._socket;
+      Object.defineProperty(ws, "_socket", {
+        configurable: true,
+        get: () => (hidden ? null : socket),
+        set: (value) => { socket = value; },
+      });
+      ws.prependListener("open", () => { hidden = true; });
+      ws.on("open", () => { hidden = false; });
+
+      await assert.rejects(
+        withDeadline(connecting, 12_000, "pinned join with no readable certificate"),
+        /fingerprint mismatch/i,
+        "a pin that cannot be checked is a mismatch, never a skip",
+      );
+      assert.strictEqual(client.role, "disconnected");
+      assert.strictEqual(client.isAuthenticated, false);
+      const refusals = readAuditLogs(200).filter(
+        (r) => r.type === "hub_pin_mismatch" && r.expectedFingerprint === bogus,
+      );
+      assert.ok(refusals.length >= 1, "the fail-closed refusal must be audited as a pin mismatch");
+      assert.match(
+        String(refusals[refusals.length - 1].error),
+        /No peer certificate available/,
+        "the receipt must say the pin had nothing to be checked against",
+      );
+    } finally {
+      for (const n of [client, hub]) { try { await n.stop(); } catch {} }
+    }
+  });
 });
