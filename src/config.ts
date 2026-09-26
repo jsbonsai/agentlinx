@@ -144,6 +144,21 @@ export interface BindPlan {
   rejected: string[];
 }
 
+/**
+ * Channel strength for the two ladders, strongest first, so a host and a mode that came from
+ * different channels can be compared. `mode`/`default` never name anything explicitly.
+ */
+const BIND_RANK: Readonly<Record<BindSource, number>> = Object.freeze({
+  option: 0,
+  flag: 1,
+  env: 2,
+  config: 4,
+  mode: 5,
+  default: 5,
+});
+/** `OMP_LINK_NETWORK` sits below `OMP_LINK_BIND` in the documented order. */
+const MODE_ENV_RANK = 3;
+
 function usableHost(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -212,6 +227,22 @@ export function resolveBindPlan(input: BindPlanInput = {}): BindPlan {
   if (networkMode === null) {
     networkMode = explicitBindHost ? "lan" : DEFAULT_NETWORK_MODE;
     modeSource = "default";
+  }
+
+  // The documented precedence puts `--bind` / `OMP_LINK_BIND` above `OMP_LINK_NETWORK` and
+  // `link.json`. The two ladders above are resolved independently, so without this a stored
+  // `"network": "loopback"` silently beat an address the operator typed at launch. A named
+  // non-loopback address from a stronger channel than the loopback mode is the opt-in, exactly
+  // as it is when no mode is set at all. `tailscale` keeps its documented rule (the mode picks
+  // the address in `startHub()`), and an option-level mode still wins over an option-level host.
+  if (
+    networkMode === "loopback"
+    && explicitBindHost !== null
+    && !isLoopbackBind(explicitBindHost)
+    && BIND_RANK[bindSource] < (modeSource === "env" ? MODE_ENV_RANK : BIND_RANK[modeSource])
+  ) {
+    networkMode = "lan";
+    modeSource = bindSource;
   }
 
   let bindHost: string;

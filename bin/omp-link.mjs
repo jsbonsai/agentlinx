@@ -105,21 +105,37 @@ function readLinkConfig() {
   }
 }
 
-/** Same precedence as `resolveBindPlan`: environment, then `link.json`, then the default. */
-function effectiveNetworkMode(config) {
-  return normalizeNetworkMode(process.env.OMP_LINK_NETWORK)
-    || normalizeNetworkMode(config?.network)
-    || DEFAULT_NETWORK_MODE;
+function isLoopbackHost(host) {
+  const value = String(host || "").trim().toLowerCase();
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
 }
 
-function describeNetworkMode(value) {
-  const mode = normalizeNetworkMode(value);
-  if (mode) {
-    return mode === "loopback"
-      ? "loopback (this machine only)"
-      : `${mode} (reachable from other machines)`;
+/**
+ * Same ladder as `resolveBindPlan`, for the channels this process can see: `OMP_LINK_BIND`,
+ * then `OMP_LINK_NETWORK`, then `link.json`, then the default. (`--bind` is a flag of the agent
+ * process, not of this CLI, so it cannot be seen here.) An address in `OMP_LINK_BIND` with no
+ * stronger mode is the opt-in to `lan`, and it outranks a `loopback` from the weaker channels.
+ */
+function effectiveNetwork(config) {
+  const bindEnv = typeof process.env.OMP_LINK_BIND === "string" ? process.env.OMP_LINK_BIND.trim() : "";
+  const envMode = normalizeNetworkMode(process.env.OMP_LINK_NETWORK);
+  const configMode = normalizeNetworkMode(config?.network);
+  let mode = envMode || configMode;
+  let source = envMode ? "OMP_LINK_NETWORK" : (configMode ? "link.json" : "default");
+  if (bindEnv && (!mode || (mode === "loopback" && !isLoopbackHost(bindEnv)))) {
+    mode = isLoopbackHost(bindEnv) ? "loopback" : "lan";
+    source = "OMP_LINK_BIND";
   }
-  return `${DEFAULT_NETWORK_MODE} (default: other machines cannot join — "network" is unset or not one of ${NETWORK_MODES.join(", ")})`;
+  return { mode: mode || DEFAULT_NETWORK_MODE, source, bindHost: bindEnv || null };
+}
+
+function describeNetwork(effective) {
+  const where = effective.source === "default"
+    ? `default: "network" is unset or not one of ${NETWORK_MODES.join(", ")}`
+    : `from ${effective.source}${effective.bindHost && effective.source === "OMP_LINK_BIND" ? ` ${effective.bindHost}` : ""}`;
+  return effective.mode === "loopback"
+    ? `loopback (this machine only: other machines cannot join; ${where})`
+    : `${effective.mode} (reachable from other machines; ${where})`;
 }
 
 function resolveTailscaleBin() {
@@ -481,7 +497,7 @@ async function runStatus(flags) {
     emit("  [verbose]");
     emit(`    config file     ${configPath}${existsSync(configPath) ? "" : " (absent)"}`);
     emit(`    terminal name   ${config?.terminalName || "(hostname)"}`);
-    emit(`    network mode    ${describeNetworkMode(config?.network)}`);
+    emit(`    network mode    ${describeNetwork(effectiveNetwork(config))}`);
     for (const room of rooms) {
       if (!room || typeof room !== "object") continue;
       emit(`    room ${String(room.roomId).slice(0, 8)}…  "${room.label}" at ${room.endpoint}`);
@@ -675,7 +691,8 @@ async function runDoctor(flags) {
   });
 
   const linkConfig = readLinkConfig();
-  const networkMode = effectiveNetworkMode(linkConfig);
+  const network = effectiveNetwork(linkConfig);
+  const networkMode = network.mode;
 
   const report = {
     version: VERSION,
@@ -691,7 +708,7 @@ async function runDoctor(flags) {
     // `doctor` cannot describe a bind that is not in force.
     networkMode,
     defaultNetworkMode: DEFAULT_NETWORK_MODE,
-    networkModeSource: normalizeNetworkMode(process.env.OMP_LINK_NETWORK) ? "env" : (normalizeNetworkMode(linkConfig?.network) ? "config" : "default"),
+    networkModeSource: network.source === "default" ? "default" : (network.source === "link.json" ? "config" : "env"),
     identityFiles,
     symlinks,
     localHub: local.reachable
@@ -720,7 +737,7 @@ async function runDoctor(flags) {
   emit(`  state dir         ${report.ompDir}${report.ompDirExists ? "" : "  (missing)"}`);
   emit(`  agent binary      ${report.agentBin || "(not found: install omp or set OMP_BIN)"}`);
   emit(`  tailscale         ${report.tailscaleBin || "(not found)"}`);
-  emit(`  network mode      ${describeNetworkMode(linkConfig?.network)}${normalizeNetworkMode(process.env.OMP_LINK_NETWORK) ? " (OMP_LINK_NETWORK)" : ""}`);
+  emit(`  network mode      ${describeNetwork(network)}`);
   if (networkMode === "loopback") {
     emit("                      To allow LAN peers set networkMode lan (\"network\": \"lan\" in link.json)");
     emit("                      or pass --bind <addr> when launching the terminal.");
