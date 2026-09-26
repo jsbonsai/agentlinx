@@ -611,30 +611,56 @@ export function getOrCreateDeviceIdentity(customOmpDir?: string): DeviceIdentity
 
   const { certPem, keyPem, info } = loaded;
   let deviceName = os.hostname() || "omp-node";
+  type StoredIdentityMeta = {
+    deviceName?: unknown;
+    createdAt?: unknown;
+    principalId?: unknown;
+    fingerprint?: unknown;
+  };
+  let existingMeta: StoredIdentityMeta | null = null;
 
   if (fs.existsSync(metaPath)) {
     try {
       const meta: unknown = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-      if (typeof meta === "object" && meta !== null && "deviceName" in meta) {
-        const stored = meta.deviceName;
+      if (typeof meta === "object" && meta !== null) {
+        existingMeta = meta as StoredIdentityMeta;
+        const stored = existingMeta.deviceName;
         if (typeof stored === "string" && stored) deviceName = stored;
       }
     } catch {}
   }
 
-  atomicWriteSecureFile(
-    metaPath,
-    JSON.stringify(
-      {
-        deviceName,
-        createdAt: Date.now(),
-        principalId: info.principalId,
-        fingerprint: info.fingerprint,
-      },
-      null,
-      2,
-    ),
-  );
+  // Write only when there is something to record. This function runs on every node start and on
+  // every `/link doctor` and `/link status --verbose`, and rewriting the file each time meant
+  // `createdAt` never meant "when this device identity was created" — it meant "when something
+  // last asked" — while churning a tmp + chmod + rename through the directory that holds the
+  // private key.
+  const storedCreatedAt = existingMeta && typeof existingMeta.createdAt === "number"
+    ? existingMeta.createdAt
+    : null;
+  const metaMatches = existingMeta !== null
+    && existingMeta.deviceName === deviceName
+    && existingMeta.principalId === info.principalId
+    && existingMeta.fingerprint === info.fingerprint
+    && storedCreatedAt !== null;
+
+  if (!metaMatches) {
+    atomicWriteSecureFile(
+      metaPath,
+      JSON.stringify(
+        {
+          deviceName,
+          // Preserve the original timestamp across a rewrite (a renamed device, a repaired file);
+          // only a first write gets a new one.
+          createdAt: storedCreatedAt ?? Date.now(),
+          principalId: info.principalId,
+          fingerprint: info.fingerprint,
+        },
+        null,
+        2,
+      ),
+    );
+  }
 
   return {
     certPem,
