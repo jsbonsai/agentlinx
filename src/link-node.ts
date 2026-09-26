@@ -351,6 +351,12 @@ export class LinkNode {
    * Set in `connectToHub()`, cleared in `finalizeClientDisconnect()`.
    */
   private pinnedHubFingerprint: string | null = null;
+  /**
+   * Whether the `client_hello` of the live attempt carried an invite secret. The hello goes out
+   * before the host has proved anything, so a refusal must be able to say what it disclosed.
+   * Set in `connectToHub()`, cleared in `finalizeClientDisconnect()`.
+   */
+  private helloCarriedInviteSecret = false;
   public lastClientNonce: string | null = null;
   public currentLocalSas: string | null = null;
 
@@ -2386,6 +2392,7 @@ export class LinkNode {
           cwd: process.cwd(),
         };
 
+        this.helloCarriedInviteSecret = !!inviteSecret;
         this.sendHandshakeFrame(ws, this.clientContext, hello);
       });
 
@@ -2455,6 +2462,7 @@ export class LinkNode {
     this.clientContext = null;
     this.clientWs = null;
     this.pinnedHubFingerprint = null;
+    this.helloCarriedInviteSecret = false;
     this.hubRoster = [];
     this.rejectPendingRequests(reason);
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
@@ -2587,10 +2595,21 @@ export class LinkNode {
             sessionFingerprint: sessionFp,
             hadLocalRecord: !!preExisting,
             endpoint: this.clientWs?.url ?? null,
+            inviteSecretSent: this.helloCarriedInviteSecret,
           });
+          // Say what the host already has. The hello went out as soon as the socket opened, before
+          // this verdict: "nothing was sent" was false, and for `/link join <addr> <secret>` with no
+          // fingerprint it hid that the invite secret — the credential — reached an unverified host.
+          const disclosed = this.helloCarriedInviteSecret
+            ? "this machine's hostname, working directory, terminal name and the invite secret"
+            : "this machine's hostname, working directory and terminal name";
           this.onNotification?.(
-            `${reason} Refusing to trust it: nothing was sent and nothing was recorded. `+
-            `Re-join with an explicit fingerprint, or pair so the code is compared by a human.`,
+            `${reason} Refusing to trust it. Nothing was recorded, but the join had already sent `
+            + `that host ${disclosed}.`
+            + (this.helloCarriedInviteSecret
+              ? " Treat the invite as exposed: tell the host, and join with a new invite and its fingerprint."
+              : "")
+            + " Re-join with an explicit fingerprint, or pair so the code is compared by a human.",
             "error",
           );
           // Never let a refused, unverified host drive local hub succession: we were not admitted,
