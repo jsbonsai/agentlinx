@@ -136,6 +136,7 @@ const RECEIPT_EVENT_TYPES: Record<string, true> = {
   pairing_denied: true,
   pairing_rejected_invalid_sas: true,
   pairing_rejected_missing_sas: true,
+  pairing_rate_limited: true,
   grant_created: true,
   grant_used: true,
   grant_revoked: true,
@@ -1313,11 +1314,17 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("Only the hosting terminal can issue invites. Use /link create <name> first.", "warning");
           return;
         }
-        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 300_000 });
+        // The invite secret IS a pairing credential: possession of it stands in for the SAS
+        // comparison, with no confirmation on the hub side. Keep the window short and say plainly
+        // what leaking it costs, because it is printed into scrollback that outlives the invite.
+        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 120_000 });
         const net = getNetworkInfo();
         const hostIp = networkMode === "tailscale" ? (net.tailscaleIp || "tailscale") : (net.lanIps[0] || "127.0.0.1");
         ctx.ui.notify(
-          `One-time invite, expires in 5 minutes. Single use.\n`
+          `One-time invite, expires in 2 minutes. Single use.\n`
+          + `  WARNING: the secret below IS the credential. Anyone who reads it before it is used `
+          + `can join this room with default permissions, with no confirmation on your side. Do not `
+          + `paste it into a shared channel, a ticket, or anything that logs it.\n`
           + `  On the other machine run:\n`
           + `  /link join ${hostIp}:${linkNode.port} ${invite.secret} ${invite.hubFingerprint}`,
           "info",

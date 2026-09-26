@@ -54,6 +54,7 @@ export type AuditEventType =
   | "pairing_rejected_invalid_sas"
   | "pairing_rejected_missing_sas"
   | "pairing_aborted_no_channel_binding"
+  | "pairing_rate_limited"
   | "local_sibling_admitted"
   | "display_name_collision"
   | "device_revoked"

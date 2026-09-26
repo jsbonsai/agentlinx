@@ -268,6 +268,13 @@ export class LinkNode {
   // Rate limiting maps: IP -> timestamp[]
   private connectionRateMap = new Map<string, number[]>();
   private pairingRateMap = new Map<string, number[]>();
+  /**
+   * Separate, tighter bucket for invite-secret submissions. The invite path completes pairing
+   * with no human interaction on the hub side, so it must not be the branch that escapes the
+   * admission guard — and it needs its own bucket so burning pairing attempts on ordinary
+   * pairings cannot mask (or be masked by) a flood against the secret.
+   */
+  private inviteRateMap = new Map<string, number[]>();
 
   /**
    * Liveness sweepers. Deliberately not `unref()`d: a leaked interval must keep the process
@@ -1046,8 +1053,15 @@ export class LinkNode {
       msg.agentInstanceId,
     );
 
-    // Check one-time invite secret if provided
+    // Check one-time invite secret if provided.
+    //
+    // This branch runs BEFORE `initiatePairingForSocket()`, which is where the per-IP pairing
+    // rate limit lives — so until now the invite path was the one pairing entry point with no
+    // rate limit at all. The secret is 256-bit, so brute force is not the practical concern;
+    // the concern is that the single guard on pairing admission was attached to only one of its
+    // two branches, which is exactly the asymmetry that breaks when a branch changes.
     if (msg.inviteSecret) {
+      if (!this.enforceInviteRateLimit(socket, ctx)) return;
       const inviteRes = verifyAndConsumeInvite(msg.inviteSecret);
       if (inviteRes.valid) {
         // Automatically pair and approve
@@ -1147,6 +1161,23 @@ export class LinkNode {
     this.initiatePairingForSocket(socket, ctx, msg.clientNonce, ctx.displayName, undefined, req);
   }
 
+  /**
+   * Rate limit for invite-secret submissions, on their own bucket, applied on every branch that
+   * accepts one. Returns false (and has closed the socket) when the caller is over budget.
+   */
+  private enforceInviteRateLimit(socket: any, ctx: ConnectionContext): boolean {
+    if (this.checkRateLimit(this.inviteRateMap, ctx.remoteAddress, 5)) return true;
+    appendAuditLog({
+      type: "pairing_rate_limited",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      remoteAddress: ctx.remoteAddress,
+      path: "invite",
+    });
+    closeSocket(socket, 4429, "Invite rate limit exceeded");
+    return false;
+  }
+
   private handleHubPairRequest(socket: any, ctx: ConnectionContext, msg: PairRequestMsg, req?: any): void {
     if (ctx.pairingRequested) {
       closeSocket(socket, 4400, "Pairing request already active on this connection");
@@ -1173,6 +1204,7 @@ export class LinkNode {
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
 
     if (inviteSecret) {
+      if (!this.enforceInviteRateLimit(socket, ctx)) return;
       const inviteRes = verifyAndConsumeInvite(inviteSecret);
       if (inviteRes.valid) {
         const paired: PairedDevice = {
