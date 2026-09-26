@@ -205,25 +205,34 @@ bug to work around.
 
 Rejoining a remembered, paired host whose key changed fails inside the TLS handshake. This
 machine installs the host's stored certificate as the only CA for that connection, so node
-refuses the new key while verifying the chain, before omp-link's own checks run:
+refuses the new key while verifying the chain, before omp-link's own post-handshake checks run.
+`connectToHub` recognises that chain-trust failure — on a connect that installed a stored
+certificate as the anchor — as the pin mismatch it is, and reports it as one:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: self-signed certificate
+Could not rejoin "backend" at 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF, but the host presented CC:DD:...:EE that is not the one stored for it (TLS DEPTH_ZERO_SELF_SIGNED_CERT)
 ```
 
-(Recent Node versions append a hint about `--use-system-ca`. Ignore it: installing a CA is not
-the fix.)
+audited `hub_pin_mismatch` with `expectedFingerprint`, `actualFingerprint` (the certificate the
+host presented, read off the socket as the handshake completes — `null` if that could not be
+done), the node error and a `tlsErrorCode` naming the chain-trust code (`chainTrustFailureCode()`
+in `src/tls.ts`; only chain-trust codes count — an expired certificate or a transport error still
+surfaces as itself, not a mismatch).
+
+(Recent Node versions append a hint about `--use-system-ca` to the underlying error. Ignore it:
+installing a CA is not the fix.)
 
 A first join with a typed fingerprint (the `/link invite` line) is refused by the post-handshake
-check in `connectToHub`, and audited `hub_pin_mismatch`:
+check in `connectToHub` instead, and audited `hub_pin_mismatch` the same way, with no stored
+certificate to read `actualFingerprint` from and no `tlsErrorCode`:
 
 ```
 Could not join 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF
 ```
 
 `Server certificate pinning mismatch! Expected …, received …` is `checkServerIdentity`'s
-wording (`src/tls.ts`). Node calls it only after the chain check above has passed, so you should
-not normally see it.
+wording (`src/tls.ts`). Node calls it only when there is no stored certificate installed as the
+CA, so you will see it only on an unpinned or first-join connection, never on a remembered host.
 
 ### Cause
 
@@ -280,18 +289,22 @@ frame exists.
    grep -E '"(hub_pin_mismatch|paired_store_reset)"' ~/.omp/audit.log
    ```
 
-   A key change on a *remembered* host leaves no `hub_pin_mismatch` line — the TLS layer
-   refused it before omp-link's check ran — so an empty result there proves nothing.
+   A key change on a *remembered* host now writes `hub_pin_mismatch` too, with a
+   `tlsErrorCode` field naming the chain-trust error node raised. An empty result on the
+   joiner's side means the join never happened at all (a transport error, not a mismatch).
 
 ### Note: which wordings reach the blocked card
 
 `joinEndpoint` sets `blockedReason` — which is what renders the
 `Link · Blocked — identity changed` card and makes `requireUsable()` say
 `Link is blocked: …` — whenever the error matches
-`/fingerprint mismatch|pinning mismatch/i`. The post-handshake refusal
-(`SPKI fingerprint mismatch: …`) and `checkServerIdentity`'s wording match. The
-`self-signed certificate` refusal of a remembered host does **not**: the card falls back to
-`Link · Off` and nothing retries. Treat that error exactly like a mismatch.
+`/fingerprint mismatch|pinning mismatch/i`. Both `hub_pin_mismatch` wordings match: the
+post-handshake refusal (`SPKI fingerprint mismatch: expected X`) and the chain-trust refusal on
+a remembered host (`SPKI fingerprint mismatch: expected X, but the host presented Y … (TLS
+CODE)`). A validity-period failure (`CERT_HAS_EXPIRED`, `CERT_NOT_YET_VALID`) and a plain
+transport error are deliberately excluded from the second wording — the same certificate past
+its date, or an unreachable host, is not a different host — and reach the card as an ordinary
+connection failure instead.
 
 Whichever wording you got, it means: **do not proceed until you have compared fingerprints.**
 
@@ -895,7 +908,7 @@ omp-link doctor
                      LAN peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
   port 9900          omp-link hub, room 6f1c0a5e-...
   network            loopback · lan 192.168.1.42 · tailscale 100.94.12.7
-  bind decided by    option (unset networkMode means loopback: other machines cannot join)
+  bind decided by    default (unset networkMode means loopback: other machines cannot join)
   config             /Users/you/.omp/link.json (file values in force)
   audit events       50 recent
 ```
@@ -913,11 +926,12 @@ omp-link doctor
 | `tls to host` | Client only: `socket.getProtocol()` on the live socket | Must be `TLSv1.3`. `not connected` while the card claims connected is a contradiction worth reporting |
 | `host identity` | Client only | `<principal>… pinned` is good; `unverified` means no certificate was captured |
 | `network` | `networkMode` + `getNetworkInfo()` | `tailscale not detected` while mode is `tailscale` → hosting will fail. `loopback` while you expected peers → they cannot reach you |
-| `bind decided by` | `bindPlan.modeSource` — the live node's once one exists, else the terminal's own | Which channel chose the mode: `flag`, `env`, `config` or `default` before a node exists. Once this terminal has started its node it reads `option`, because the extension hands the node its already-resolved mode, so it no longer names the original channel; read `network` and `listening` for what is in force |
+| `bind decided by` | The extension's own `bindPlan.modeSource`, always — never the node's, which would read `option` once one exists, because index.ts hands it the mode already resolved | Which channel chose the mode: `flag`, `env`, `config`, or `default` when neither a mode nor an address was named. An address given with no mode (`--bind 0.0.0.0`) reports *that address's* channel, not `default` |
 | `config` | `loadConfig()`, re-read at each run | `(defaults in force)` while you expected your edits → the file is missing, unreadable, or contributed no recognised setting. A `config problem` line follows with the reason and the fix ([concepts.md#configuration-linkjson](concepts.md#configuration-linkjson)) |
 | `config problem` | `LoadedConfig.warning` | Printed only when the file has a defect: bad JSON, a `rooms` value that is not a list, unusable room records, or rejected timing values |
 | `audit events` | `readAuditLogs(50).length` | `0` → nothing has been logged, or the log is unwritable |
 | `AUDIT LOG` | `getAuditLogStatus()` | `NOT WRITABLE — security decisions are not being recorded`, with the reason and the directory to fix. Until this is clear, every "no denials recorded" reading is unreliable |
+| `AUDIT LOG MODE` | `getAuditLogStatus().modeWarning` | Printed whenever the log's mode could not be tightened to `0600` on open, independent of `AUDIT LOG` — a log other users can read still shows nothing wrong there as long as writes succeed. `chmod 600` it, or set `OMP_DIR` to a filesystem that keeps file modes |
 
 ## Close codes
 

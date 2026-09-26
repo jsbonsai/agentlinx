@@ -297,6 +297,12 @@ Three properties matter when you read it:
   and `/link shared` refuses to print the reassuring "no decision is recorded yet" when the
   truth is "nothing could be recorded". It is still not a hard control: it records
   decisions, it does not enforce them.
+- **A loose mode is reported too, independent of writability.** The log is tightened to
+  `0600` on open; when the filesystem will not allow that, the reason is kept in
+  `getAuditLogStatus().modeWarning` and `/link doctor` prints an `AUDIT LOG MODE` line for it
+  even when writes are succeeding — a log other users can read holds exec command text and
+  every pairing and grant decision, and that should surface on the diagnostic surface built
+  to report it, not only when the write itself fails.
 
 ```bash
 tail -5 ~/.omp/audit.log
@@ -333,7 +339,7 @@ Every event type, and what it tells you:
 | `device_revoked` | `revokeDevice` | Unpaired. `target` names it |
 | `permissions_updated` | `updatePeerPermissions` | Capability change. `target` + `updates` |
 | `authorization_denied` | `gateInboundApplicationMessage`, and the client's relayed-origin check | A peer asked for something it does not have. On a client it also records a relayed request whose origin this machine has no record of, or cannot place in the roster. The denial oracle |
-| `hub_pin_mismatch` | `connectToHub` | **Investigate.** A host's SPKI did not match the pin |
+| `hub_pin_mismatch` | `connectToHub` | **Investigate.** A host's SPKI did not match the pin. `actualFingerprint` is the certificate presented, or `null` when it could not be read; a remembered host's changed key writes this from inside the TLS chain-verification failure instead of the post-handshake check, and carries a `tlsErrorCode` naming which chain error node raised |
 | `client_frame_rejected` | client dispatcher | Schema drift or a malformed frame from the hub |
 | `client_phase_violation` | client dispatcher | The hub sent something out of phase |
 | `rpc_response_origin_mismatch` | dispatcher | **Investigate.** Someone answered a request that was not theirs |
@@ -351,7 +357,7 @@ Every event type, and what it tells you:
 | `roster_update_rejected` | Client dispatcher | **Investigate.** A `status_update` carrying membership came from something other than this client's hub; membership is the hub's attestation alone |
 | `message_dispatch_failed` / `client_message_dispatch_failed` | Hub / client dispatcher | A frame threw while being handled; the connection survived, the message did not |
 | `pairing_rate_limited` | `initiatePairingForSocket` (`path: "sas"`, 10/min) / `enforceInviteRateLimit` (`path: "invite"`, 5/min) | Too many pairing attempts, or invite submissions, from one address in a minute; the socket was closed `4429`. A burst means someone is working through a list of addresses, or guessing invite secrets |
-| `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host answered `server_hello{requiresPairing:false}` — "I already know this device" — but the SPKI it presented in this session is not one this machine has paired, not the pin you passed, and not this device's own. Nothing was joined, no record was written and no local hub succession was armed. `client_hello` had already gone out (display name, hostname, working directory; see `SECURITY.md` §8) |
+| `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host answered `server_hello{requiresPairing:false}` — "I already know this device" — but the SPKI it presented in this session is not one this machine has paired, not the pin you passed, and not this device's own. Nothing was joined, no record was written and no local hub succession was armed. `client_hello` had already gone out (display name, hostname, working directory; see `SECURITY.md` §8), and `inviteSecretSent` says whether it carried the invite secret too — if it did, treat that secret as exposed |
 | `hub_pin_not_tls_enforced` | `connectToHub` | Expected on a first join with a typed fingerprint. There is no stored certificate for that fingerprint yet, so `rejectUnauthorized` stays off and node never calls `checkServerIdentity`; the pin is enforced by the post-handshake check alone, which still refuses a substituted key (`hub_pin_mismatch`). Not written for a pin on this device's own certificate (sibling joins and succession). Seen on a *remembered* host, it means the stored certificate for that pin is missing |
 | `outbound_state_dir_refused` | `sendFile` | A send was refused because the source lives under the state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key). Nothing left this machine |
 | `message_too_long` | `sendMessage` | An outbound payload exceeded `MAX_PEER_MESSAGE_LENGTH`. Nothing was written to the socket, so the sender was not lied to |

@@ -426,15 +426,17 @@ request id and a new code.
 
 Rejoining a remembered room checks the host against the certificate stored when you paired.
 If the host's key changed (reinstall, new machine, or an impostor at the same address), the TLS
-handshake itself fails, because that stored certificate is the only CA the connection trusts:
+handshake itself fails inside chain verification, because that stored certificate is the only
+CA the connection trusts. omp-link recognises that failure as the pin mismatch it is and reports
+it the same way it reports any other:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: self-signed certificate
+Could not rejoin "backend" at 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF, but the host presented CC:DD:...:EE that is not the one stored for it (TLS DEPTH_ZERO_SELF_SIGNED_CERT)
 ```
 
-Nothing was sent. No invite, diff or file leaves the machine on this path. The card goes back
-to `Off` rather than `Blocked` for this wording, so do not mistake it for a network blip. Compare
-the fingerprints before doing anything else:
+Nothing was sent. No invite, diff or file leaves the machine on this path. The card goes to
+`Blocked`, and `hub_pin_mismatch` is audited with both fingerprints. Compare the fingerprints
+before doing anything else:
 
 ```
 /link devices show mac-mini
@@ -458,7 +460,8 @@ prints on the host, so the new key is pinned rather than taken from whoever answ
 /link join 192.168.1.42:9900 <secret> <fingerprint>
 ```
 
-Details and the second, differently-worded mismatch path:
+Details, and the other wording this same audit type can carry (a first join with a typed
+fingerprint, refused post-handshake instead of inside TLS):
 [troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch).
 
 ### The Pi version guard

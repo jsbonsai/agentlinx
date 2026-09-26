@@ -179,13 +179,12 @@ This is the normal first state, and it is not an error:
   `link.json`:
 
   ```
-  No room is configured in /Users/you/.omp/link.json. Rooms are created and joined by a human: run `omp-link create <name>` to host one, or `omp-link join <ip:port>` to enter one, then call any link tool again.
+  No room is configured in /Users/you/.omp/link.json. Rooms are created and joined by a human in an omp or pi terminal: run `/link create <name>` there to host one, or `/link join <ip:port>` to enter one. This server attaches to that room on the next link tool call.
   ```
 
-  The server's wording says `omp-link create`/`omp-link join`/`omp-link on`, but those verbs
-  run inside the agent: the `omp-link` CLI refuses them (`"create" runs inside the agent — type
-  "/link create" in OMP or Pi.`). Run `/link create <name>`, `/link join …` or `/link on` in an
-  OMP/Pi terminal.
+  Every command the server names is one an omp or pi terminal actually runs — never the
+  `omp-link` CLI, which refuses `create`, `join` and `on` (`"create" runs inside the agent —
+  type "/link create" in OMP or Pi.`).
 
 - **A room that appears later is picked up without restarting the editor.** Every tool call
   re-attempts the attach (rate-limited to one attempt per 3 s, and never while a pairing is
@@ -195,10 +194,10 @@ Other states, and what each one says:
 
 | State | The server says, in substance |
 |---|---|
-| Room is hosted by this machine but nothing is hosting it now | Start it with `omp-link on` (or `/link on` inside Pi); this MCP server never opens a listening port by itself |
-| Host is unreachable | Could not reach room "<label>" at `<endpoint>`; check the host is running `omp-link on`, then call any link tool again |
+| Room is hosted by this machine but nothing is hosting it now | Start it by running `/link on` in an omp or pi terminal on this machine; this MCP server never opens a listening port by itself |
+| Host is unreachable | Could not reach room "<label>" at `<endpoint>`: `<message>`. Check the room is hosted (`/link on` in an omp or pi terminal on the host), then call any link tool again |
 | Host has not approved this device | Compare the 4-word code on BOTH screens, then approve it there with `/link accept <id> <code>`. Nothing is shared until the host approves |
-| Pinned identity changed | `<endpoint>` no longer matches the identity pinned for room "<label>". Nothing was sent to it. Verify with the host operator, then re-pair from a terminal |
+| Pinned identity changed | `<endpoint>` no longer matches the identity pinned for room "<label>". Nothing was sent to it. Verify the new identity with the host operator, then re-pair by running `/link join <endpoint>` in an omp or pi terminal on this machine |
 
 No stack trace ever reaches these strings; a regression test asserts it.
 
@@ -253,7 +252,8 @@ install.
 | Every tool answers "No room is configured …" | `link.json` has no `currentRoomId`, or it names a room that is gone | `/link create <name>` or `/link join …` in an OMP/Pi terminal, then call any tool again — no restart needed |
 | Every tool answers "… hosted by this machine, but no terminal is hosting it right now" | The room's host is this machine and no terminal is up | `/link on` inside OMP/Pi (`omp-link on` is refused by the CLI) |
 | Tools stay blocked with a 4-word code in the message | The host operator has not approved this device | Compare the code on both screens, then `/link accept <id> <code>` on the host |
-| `… no longer matches the identity pinned for room`, or `Could not reach room … : self-signed certificate` | Pinned SPKI changed — re-install, deleted identity, or an impostor. A remembered host's new key is refused by TLS chain verification, so it usually arrives as the second wording, which reads like an outage but is not one | Stop. Verify the host's principal out of band ([troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch)) |
+| `… no longer matches the identity pinned for room …` | Pinned SPKI changed — re-install, deleted identity, an impostor, or a remembered host's key changed. That case is refused inside TLS chain verification first, but the server still classifies the resulting error as a pin mismatch and reports it this way, not as an outage | Stop. Verify the host's principal out of band ([troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch)) |
+| `Could not reach room "<label>" at <endpoint>: …` | An ordinary reachability failure — the host is down, unreachable, or not currently hosting | Check the room is hosted, then call any link tool again to retry |
 | `link_send` returns "No agent named …" | The name is not on the roster | `link_list` first; names are per-terminal and the MCP terminal is `<name>-mcp` |
 | Peers see two similar names, one suffixed `@<6 hex>` | Your Pi terminal and the MCP server chose the same display name | Pass `--name` to the server, or `--link-name` to the terminal |
 | Host reports a parse error or the session hangs at startup | Something wrote to stdout | Report it: stdout is claimed at startup and reserved for frames. Check stderr for the offending line |
