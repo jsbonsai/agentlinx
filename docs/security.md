@@ -223,6 +223,10 @@ Shell execution needs **three** independent gates:
 2. The `execRequest` capability on the caller's paired-device record.
 3. A live single-use `ExecGrant` keyed `(principalId, agentInstanceId)`.
 
+"The caller" is the device and agent instance that originated the request. For a request
+relayed through the hub that is the real peer, not the hub, so both the record in gate 2 and
+the grant in gate 3 must be for that peer.
+
 A grant carries a `workspaceId`, an expiry (`grantDefaultMs`, 10 min by default, overridden
 per grant by the approver) and a use count (default 1). The command digest is recorded at
 **creation**, not on first use: `/link grant <device> --command "npm test"` hashes the exact

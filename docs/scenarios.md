@@ -314,7 +314,7 @@ in `/link scan` even if it is actually reachable. Join it by address instead.
 | Unchanged | Why |
 |---|---|
 | Pairing and the 4-word SAS | `initiatePairingForSocket` is transport-agnostic; the SAS is bound to the TLS session, not to the network |
-| SPKI pinning | `getClientTlsOptions.checkServerIdentity` compares fingerprints regardless of mode |
+| SPKI pinning | Checked the same way in every mode: TLS chain verification against the stored certificate for a remembered host, `verifyPinnedSpkiAfterHandshake` for every pinned connect that opens |
 | Capabilities | `isActionPermitted` never consults `networkMode` |
 | Quarantine, path confinement, exec gates | Same code paths |
 | Port 9900 | Hardcoded `DEFAULT_PORT`; Tailscale changes the address, not the port |
