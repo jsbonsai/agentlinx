@@ -6,36 +6,124 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
-### BREAKING CHANGE — a hub listens on loopback by default; LAN reach is an explicit opt-in
+### Security hardening
 
-**Migration (one line): LAN users — set `"network": "lan"` in `~/.omp/link.json`, or pass `--bind <addr>` when launching the terminal.** Restart the terminal afterwards; the mode is read once at startup. Without one of those, `/link create` still works, but only terminals on the same machine can join.
+A pass over an external security review (F1–F15), ten low-hanging fixes and a claims check of
+every shipped document. The wire protocol is still v5 and no device has to re-pair, but several
+defaults and commands changed: **read the breaking changes before upgrading.**
 
-**Why.** `LinkNode` bound `0.0.0.0` unless the operator named an address, so every omp-link hub on a network answered TCP `9900` — and `/status` on that listener is unauthenticated by design and publishes the room id, the SPKI fingerprint and the device principal. On a large LAN or a mis-scoped Tailnet that is a free reconnaissance map of every deployment, its long-lived identity, and whether its pairing queue has room (`SECURITY.md` §9, §12). Making the hub private by default turns "other machines can reach my hub" into a decision somebody made. (Finding F15, maintainer decision: option b.)
+#### BREAKING CHANGES — read before upgrading
 
-#### Changed
+- **A hub listens on loopback by default; LAN or Tailnet reach is an explicit opt-in (F15).**
+  A hub with no setting binds `127.0.0.1`, where it used to bind `0.0.0.0`: after upgrading,
+  other machines cannot join until you opt in. **Migration: on the hosting machine set
+  `"network": "lan"` (or `"tailscale"`) in `~/.omp/link.json`, or launch with `--bind <addr>`,
+  then restart the terminal.** `OMP_LINK_NETWORK` and `OMP_LINK_BIND` do the same from the
+  environment. `--bind`, `OMP_LINK_BIND` and `OMP_LINK_NETWORK` are new; one resolver,
+  `resolveBindPlan` (`src/config.ts`), decides the bind for every entry point, and an unusable
+  mode is skipped, so with nothing else set the result is loopback, never `lan`. In-agent
+  discovery (`/link scan`, `/link join` with no address, `link_discover`) sweeps within the
+  mode, so with the new default a terminal with no setting — including the machine that wants
+  to join — scans loopback only: type the address, or run `omp-link scan`, which still probes
+  everything. Each terminal
+  resolves its own reach, so a successor hub binds by its own settings: keep the reach in
+  `link.json` if the room must survive local succession. Why: the hub reads everything it
+  routes, and `GET /status` on the same listener is unauthenticated, so a public default made
+  every deployment enumerable. Full rules:
+  [README, "Who can reach your hub"](README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise).
+- **`/link grant` requires `--command "<cmd>"` or `--unbound` (F4).** A grant used to record no
+  command digest, so every grant authorised whatever the peer chose to run. It is now bound at
+  creation to the sha256 of one exact command and checked on every execution; `--unbound` is the
+  explicit way to authorise any command, and its `grant_created` record carries `unbound: true`
+  (both sharing receipts show `UNBOUND`). Bare `/link grant <device>` is refused and grants
+  nothing. **Migration: `/link grant <device> --command "npm test"`, or `--unbound` if you
+  really mean any command.** Embedders calling `createExecGrant` must pass `command` or
+  `allowUnboundCommand: true`; it throws otherwise. The 3.2.0 entry's
+  `/link grant <peer> [minutes]` form is superseded — the lifetime is `--for 10m`.
+- **`/link` arguments are quote-aware.** `"..."` and `'...'` group words into one argument and
+  the quotes are dropped, so `--command "npm test"` binds `npm test`. Before, arguments were split
+  on whitespace only and a quote character was part of the argument.
+- **Relayed requests are authorized by the receiver's record of the real origin (F2).** A client
+  used to authorize every relayed request as if the hub had sent it, so granting the hub a
+  capability granted it to every peer behind the hub. Now `rpc_request`, `compact_request` and
+  file transfers relayed through the hub are checked against the receiving machine's own paired
+  record of the originating device; with no record they are refused and audited
+  `authorization_denied`. Terminals on one device keep full access to each other, and chat and
+  direct messages stay room-wide by design. **Who is affected:** rooms of three or more devices
+  where a non-hub peer inspected, compacted or sent files to another client. **Migration: pair
+  those two devices directly (one hosts, the other joins and is approved), then grant the
+  capability on the receiving side with `/link devices allow`.** Exec grants are consumed against
+  the origin's `(principal, agent instance)`, and a grant issued to a hub's agent instance can
+  now actually be used by it.
+- **MCP `link_status`: `attach.sasAvailable` replaces `attach.sasCode` (F12).** The pairing code
+  is no longer structured data handed to the model. An MCP host or script that read
+  `structuredContent.attach.sasCode` gets `undefined`; the human-readable `detail` and the text
+  content still carry the code for a person to compare.
+- **Invites expire after 2 minutes, not 5 (F11)**, and invite submissions are limited to 5 per
+  minute per address (close `4429`, audited `pairing_rate_limited`).
+- **`/link join` with an invite secret requires the fingerprint.** Paste the whole line
+  `/link invite` prints; a secret without the fingerprint is refused before anything is sent,
+  because the secret is the credential and without a pin it would go to whoever answered.
+- **`link_send` refuses a message over 64,000 characters**, on both the extension and the MCP
+  server, instead of it being cut to 2,000 characters on arrival while the sender was told it
+  was sent. Inbound chat text is now bounded at 64,000, and anything cut shows a visible
+  `…[truncated from N characters]` marker.
+- **`exec` runs in the root of the registered workspace the request names**, resolved like the
+  structured inspection actions, instead of always in the terminal's `workspaceRoot`. A terminal
+  registers only `default` (its launch directory, now realpath-resolved), so in practice the
+  directory is the same; a grant's `--workspace` confinement is optional (default `*`).
 
-- **Default `networkMode` is `loopback`, not `lan`.** A node with no mode and no address binds `127.0.0.1`. `lan` (binds `0.0.0.0`), `tailscale` (binds the `100.x` address) and an explicit `bindHost` / `--bind <addr>` all behave exactly as they did before.
-- **One resolver for the decision.** `resolveBindPlan()` (`src/config.ts`) weighs every channel — `LinkNode` option, `--bind` / `OMP_LINK_BIND`, `OMP_LINK_NETWORK`, `network` in `link.json`, default — and `LinkNode`, `index.ts`, `src/mcp-server.ts` and (restated, because it cannot import TypeScript) `bin/omp-link.mjs` all consult it, so no entry point can disagree about what "unset" means. Naming an address without a mode is itself the opt-in: the mode follows the address to `lan` rather than forcing `127.0.0.1` over the top of it.
-- **An unusable mode fails safe.** A `network` value that is not `loopback`/`lan`/`tailscale` is rejected and falls through to **loopback**, never to `lan`, and `loadConfig` says so instead of silently widening exposure.
-- **New launch flag `--bind <addr>`** (`pi.registerFlag("bind")`), forwarded by the launcher: `omp --link --bind 0.0.0.0`. New environment variables `OMP_LINK_BIND` and `OMP_LINK_NETWORK`.
-- **In-agent discovery follows the mode.** `/link scan` and `link_discover` sweep within `networkMode`, so with the default they look on loopback only — and both now say that, and name the setting that widens the sweep, instead of reporting a bare "no hubs responded". The `omp-link scan` CLI still probes all three channels unconditionally.
-- **Advertised endpoints come from the real socket.** `/link create`, `/link status` and `/link invite` publish the address the hub actually bound (`hubAdvertisedHost`), not the first LAN IP guessed from the mode — a loopback hub no longer hands out a LAN endpoint that only times out.
-- **`/link doctor` and `omp-link doctor` report the reach and its source** (`bind decided by option|env|config|default`, `network mode …`), and a loopback hub repeats the same one-sentence notice at startup, in `/link status` and in `/link doctor`:
+#### Known limitation
 
-  ```
-  Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
-  networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
-  ```
+- **The joining side has no SAS confirmation step.** Only the host enters the code, so a join
+  by typed address or a discovery pick trusts whoever answers once that endpoint approves. Make
+  a first join with the full line `/link invite` prints, which carries the host's fingerprint
+  (`SECURITY.md` §8).
+- **A key change on a remembered host is reported as a TLS error, not a pin mismatch.** The
+  stored certificate is the connection's only CA, so node refuses the new key during chain
+  verification (`self-signed certificate`) before omp-link's own check runs: the refusal is
+  real, but it is not audited `hub_pin_mismatch` and does not show the blocked card. Treat that
+  error as a mismatch ([docs/troubleshooting.md](docs/troubleshooting.md#pin-mismatch)).
 
-- Peer-facing errors are unchanged. A peer that cannot connect is not told which interfaces exist; nothing in the wire contract, the close codes or the pairing flow moved.
+#### Fixed
 
-#### Tests
-
-- New `tests/regression/default-bind.test.mjs` (18 tests): the default is loopback and the **socket** proves it (a hub bound to `127.0.0.1` refuses a connection addressed to `127.0.0.2`, testable without a second machine); `lan`, `tailscale` and an explicit `bindHost` are honoured; `link.json`'s `network` is honoured for every mode; the full precedence ladder; a bad mode falls to loopback, not `lan`; the notice text and the surfaces that print it. One existing test that relied on the LAN default now opts in explicitly with `network: "lan"` — no assertion was removed or weakened.
+- A host claiming to already know this device, without presenting a key this machine has
+  paired or pinned, is refused (`hub_claimed_known_identity_unverified`) (F1).
+- A pin with no stored certificate is enforced after the handshake, where node's TLS layer
+  silently would not (`hub_pin_not_tls_enforced` records it) (F3).
+- The state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key) can
+  never be sent as a file (`outbound_state_dir_refused`) (F5).
+- Peer-authored command text is sanitised before it reaches the audit log or a receipt (F6);
+  display names are NFKC-normalised and stripped of bidi and zero-width characters (F7).
+- `clientHubSilenceTimeoutMs` is raised to outlast the hub's drop budget when a hand-edited
+  config would let clients time out first (F8).
+- A correlated response whose sender cannot be resolved is dropped, not trusted
+  (`*_unresolvable_responder`), and a request to a target not yet on the roster fails at once
+  (F9).
+- Inbound connections no longer write the paired store (F10); a `client_hello` reads it twice,
+  not four times.
+- Both pairing rate limits are audited, `path: "sas"` or `"invite"` (F11).
+- `audit.log` is tightened to `0600` on open, a failure to do so is reported by `doctor`, and
+  the in-agent views read only its tail (F13).
+- `saveConfig` never lowers a newer file's `configVersion` (F14).
+- `GET /status` is rate limited to 30 requests a minute per address (`429` with
+  `Retry-After`), and `pairingAvailable` is measured rather than always `true` (F15).
+- Roster broadcasts get unique ids, a stalled file stream stops at the first refused chunk, an
+  `exec` child holds its concurrency slot until it exits, a failed inbox creation answers the
+  sender, identity `metadata.json` keeps its `createdAt`, and a file received by a client is
+  audited `file_transfer_received`.
+- New `timings` keys `compactTimeoutMs` (180 s), `fileAckTimeoutMs` (60 s) and `execTimeoutMs`
+  (15 s) replace constants.
+- Seven identity and lock events that were emitted without being declared are now in the
+  closed `AuditEventType` union, fifteen undocumented types are in the `docs/security.md` table,
+  and a test keeps union, emitters and table in step.
 
 #### Docs
 
-- README: "Who can reach your hub". `docs/getting-started.md`: the two-machine walkthrough now opts in before hosting. `docs/troubleshooting.md`: new "A peer cannot connect: the hub is loopback-only", plus the `network mode` / `bind decided by` / `listening` lines. `SECURITY.md` §10 and `docs/security.md`: the default, the fail-safe direction, and the operator checklist.
+- Every shipped document was checked against the code, and the false or overstated claims
+  (auto-hosting, batched delivery, a "Mutation Guard", peers' context usage, pin enforcement,
+  grant visibility) were corrected. `SECURITY.md` states the relayed-origin model and the joiner
+  limitation.
 
 ## 3.5.0 — 2026-09-10
 
@@ -138,6 +226,7 @@ Released the same day as 3.4.0, from the pass that followed it. **No wire change
 - **Ephemeral Peer Execution Elevation**:
   - Removed persistent global `execMode: "allow"`.
   - Hosts grant temporary (1–60 min) shell elevation via `/link grant <peer> [minutes]`. Grants auto-expire, revoke on disconnect, and log to `~/.omp/audit.log`.
+    *(Superseded: `/link grant` now takes `--command "<cmd>"` or `--unbound`, and the lifetime is `--for`; see Unreleased.)*
   - Read-only git commands transparently route to `safeGitExecFile` without requiring elevation.
 - **Consolidated Slash Command Interface**:
   - Consolidated 15+ disparate slash commands into a single master command `/link [subcommand]` (`on`, `off`, `join`, `leave`, `start`, `accept`, `deny`, `requests`, `devices`, `grant`, `revoke-grant`, `network`, `pin`, `mutation`, `doctor`, `help`).
