@@ -2345,7 +2345,7 @@ export class LinkNode {
         req?.once?.("socket", (socket) => {
           if (typeof socket?.prependListener !== "function") return;
           socket.prependListener("secure", () => {
-            try { presentedCert = extractPeerCertificate(socket); } catch {}
+            try { presentedCert = extractPeerCertificate(socket, { beforeVerification: true }); } catch {}
           });
         });
       }

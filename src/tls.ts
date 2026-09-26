@@ -220,13 +220,25 @@ export function verifyPinnedSpkiAfterHandshake(
  */
 export type TlsCapableSocket = Socket | TLSSocket;
 
-export function extractPeerCertificate(socket: TlsCapableSocket | null | undefined): PeerCertificateInfo | null {
+export function extractPeerCertificate(
+  socket: TlsCapableSocket | null | undefined,
+  options: {
+    /**
+     * The caller reads the certificate before node has verified it (a prepended "secure"
+     * listener). On node 22, `getPeerX509Certificate()` at that moment leaves the certificate node
+     * then hands `checkServerIdentity` empty (no `raw`), which fails every pinned connect with "No
+     * server certificate presented". `getPeerCertificate(true)` has no such side effect, so it is
+     * the only accessor used here.
+     */
+    beforeVerification?: boolean;
+  } = {},
+): PeerCertificateInfo | null {
   if (!socket) return null;
   // One cast, because a plain Socket carries neither accessor; both call sites below re-check
   // with `typeof` before invoking, so nothing is taken on the type's word.
   const tlsSocket = socket as TLSSocket;
 
-  if (typeof tlsSocket.getPeerX509Certificate === "function") {
+  if (!options.beforeVerification && typeof tlsSocket.getPeerX509Certificate === "function") {
     try {
       const x509 = tlsSocket.getPeerX509Certificate();
       if (x509) {
