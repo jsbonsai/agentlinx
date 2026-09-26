@@ -3070,6 +3070,12 @@ export class LinkNode {
       id,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // The agent half of the origin. A relay overwrites both halves from its own authenticated
+      // context (`bindMessageOrigin`), but a frame this node sends as a hub reaches its client
+      // unrelayed, and the client keys exec grants on (principal, agent instance): without this
+      // a grant issued to the hub's agent could never match, because the lookup key was
+      // `hubPrincipal::`.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: expectedPrincipalId,
       action,
@@ -3165,6 +3171,8 @@ export class LinkNode {
       id,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // See executeRemoteRpc: the full origin, not half of it.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: expectedPrincipalId,
       instructions,
@@ -3299,6 +3307,8 @@ export class LinkNode {
       transferId,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // See executeRemoteRpc: the full origin, not half of it.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: targetPrincipalId,
       filename,
@@ -3327,6 +3337,7 @@ export class LinkNode {
 
     const sendChunkFn = (chunk: FileChunkMsg) => {
       chunk.originPrincipalId = this.identity.principalId;
+      chunk.originAgentId = this.agentInstanceId;
       chunk.toPrincipalId = targetPrincipalId;
       if (this.role === "hub") {
         if (targetSocket && targetCtx && targetCtx.phase === "authenticated") {
