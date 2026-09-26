@@ -234,14 +234,36 @@ export const APPLICATION_MESSAGE_TYPES = new Set([
 ]);
 
 /**
+ * Bidi overrides, isolates and zero-width format characters.
+ *
+ * `\p{Cf}` already covers every code point in this class; the explicit set is spelled out so the
+ * dangerous ones are visible at the call site instead of hidden behind a general-category
+ * property, and so the class keeps working if a future Unicode revision reclassifies one.
+ */
+const BIDI_AND_FORMAT_CHARS = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+
+/**
  * Returns the safe rendering of a peer-supplied name, or null when nothing renderable survives.
  * A name that sanitises to empty must not reach an operator: approving `Device ""` is a prompt
- * nobody can answer. Identity is the SPKI pin; the name is only a label.
+ * nobody can answer. Identity is the SPKI pin; the name is only a label — but it is the label a
+ * human reads while deciding what to approve, so it must render as exactly what it is.
+ *
+ * Unicode format characters (`\p{Cf}`) are invisible and change how the surrounding text lays
+ * out: U+202E RIGHT-TO-LEFT OVERRIDE renders `hub` as `buh`, and `alice\u202Egnp` renders as
+ * `png‡ecila`. `uniqueDisplayName()` in `link-node.ts` normalises them away for its collision
+ * test on the correct reasoning that `alice` and `alice\u200b` are the same name to a human —
+ * so the normalisation has to happen here, at the boundary, or the string the operator reads is
+ * not the string the collision test compared, and a peer can look visually like another terminal.
  */
 export function sanitizeDisplayName(name: string): string | null {
   const clean = name
     .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/[\x00-\x1F\x7F-\x9F]/g, "")
+    // Compatibility-normalise first so a fullwidth or composed spelling cannot smuggle a
+    // lookalike, then drop the format characters NFKC may have just produced (U+FEEF → U+FEFF).
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(BIDI_AND_FORMAT_CHARS, "")
     .trim()
     .slice(0, 64);
   return clean.length > 0 ? clean : null;

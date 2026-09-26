@@ -44,6 +44,7 @@ import {
   type RpcResponseMsg,
   parseWireMessage,
   sanitizePeerText,
+  sanitizeDisplayName,
   HANDSHAKE_MESSAGE_TYPES,
 } from "./protocol-schema.js";
 
@@ -363,7 +364,13 @@ export class LinkNode {
     this.port = options.port ?? DEFAULT_PORT;
     this.bindHost = options.bindHost || "0.0.0.0";
     this.networkMode = options.networkMode || "lan";
-    this.terminalName = options.terminalName || this.identity.deviceName;
+    // Strip format characters from our own name so the key we route by is the string every hub
+    // will render and store: `handleHubClientHello` sanitises the hello we send, so an invisible
+    // override in the local name would otherwise leave us addressed by one string locally and
+    // another remotely. Only when a usable name survives — a name that sanitises to nothing must
+    // still reach the hub's wire-boundary refusal rather than a fallback nobody asked for.
+    const requestedName = options.terminalName || this.identity.deviceName;
+    this.terminalName = sanitizeDisplayName(requestedName || "") || requestedName;
     this.currentSessionId = options.sessionId || "team-link";
     this.roomId = options.roomId || crypto.randomUUID();
     this.allowRemoteExec = options.allowRemoteExec ?? false;
@@ -948,10 +955,11 @@ export class LinkNode {
    *   sockets lets a newcomer be stored under an absent device's exact name; when that device
    *   returns, both are served the same routing key and the legitimate one is the one that
    *   gets suffixed. So the persisted store is part of the taken set.
-   * - **`alice` and `alice\u200b` are the same name to a human.** `sanitizeDisplayName` strips
-   *   control and CSI sequences but not format characters, so comparison is on an NFKC,
-   *   format-stripped, case-folded key. The name the operator sees is still the one requested;
-   *   only the collision test is normalised.
+   * - **`alice` and `alice\u200b` are the same name to a human.** `sanitizeDisplayName` now
+   *   strips format characters at the wire boundary, so a live peer cannot send the pair; the
+   *   comparison is still on an NFKC, format-stripped, case-folded key because names already
+   *   persisted in the paired store by an older build can contain them. The key is deliberately
+   *   stricter than the sanitiser: it also case-folds, which the rendered name must not.
    */
   private uniqueDisplayName(
     preferred: string,
