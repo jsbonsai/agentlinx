@@ -217,7 +217,7 @@ export const COMMANDS = Object.freeze([
   command({
     name: "grant",
     surface: "agent",
-    usage: "grant <device> --command <cmd> | --unbound",
+    usage: 'grant <device> --command "<cmd>" | --unbound',
     summary: "Grant single-use remote exec to a paired device",
     details: [
       "The grant is bound to this agent instance, one workspace and one command digest.",

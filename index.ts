@@ -189,6 +189,47 @@ function normalizeEndpoint(raw: string): { endpoint: string } | { error: string 
   return { endpoint: `${host}:${port}` };
 }
 
+/**
+ * Split what follows `/link` into arguments: whitespace separates, and "..." or '...' keeps a
+ * span together with the quotes removed. `/link grant` hashes the `--command` value it receives
+ * and compares every later exec against that digest, so the value must be the command itself:
+ * with a plain whitespace split `--command "npm test"` was unparseable and `--command "ls"`
+ * bound the digest of `"ls"`, which no exec ever matches. A quote opens a span only at the start
+ * of an argument or straight after `=` (`--command="npm test"`), so an apostrophe inside a word
+ * (`Bob's room`) stays literal. There are no escapes; quote with the other kind instead. An
+ * unclosed span is refused rather than guessed at, because it decides what a grant is bound to.
+ */
+function splitLinkArgs(raw: string): { argv: string[] } | { error: string } {
+  const argv: string[] = [];
+  let current = "";
+  let inArg = false;
+  let quote: string | null = null;
+  for (const ch of raw) {
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (/\s/.test(ch)) {
+      if (inArg) argv.push(current);
+      current = "";
+      inArg = false;
+    } else if ((ch === '"' || ch === "'") && (!inArg || current.endsWith("="))) {
+      quote = ch;
+      inArg = true;
+    } else {
+      current += ch;
+      inArg = true;
+    }
+  }
+  if (quote !== null) {
+    return {
+      error: `A ${quote} quote is never closed. Close it, e.g. /link grant <device> --command "npm test". `
+        + "Nothing was done.",
+    };
+  }
+  if (inArg) argv.push(current);
+  return { argv };
+}
+
 export default function (pi: ExtensionAPI) {
   const globals = globalThis as { __omp_link_loaded?: boolean };
   if (globals.__omp_link_loaded) return;
@@ -1232,7 +1273,12 @@ export default function (pi: ExtensionAPI) {
       configLoadWarning = null;
       ctx.ui.notify(warning, "warning");
     }
-    const argv = rawArgs.trim().split(/\s+/).filter(Boolean);
+    const split = splitLinkArgs(rawArgs);
+    if ("error" in split) {
+      ctx.ui.notify(split.error, "warning");
+      return;
+    }
+    const argv = split.argv;
     if (forced) argv.unshift(forced);
     const inv = parseInvocation(argv, { surface: "agent" });
     if (inv.error) {
@@ -1598,7 +1644,10 @@ export default function (pi: ExtensionAPI) {
       case "grant": {
         const target = inv.positionals[0];
         if (!target) {
-          ctx.ui.notify("Usage: /link grant <device> [--workspace <id>] [--for 10m] [--uses 1]", "warning");
+          ctx.ui.notify(
+            'Usage: /link grant <device> --command "<cmd>" | --unbound [--workspace <id>] [--for 10m] [--uses 1]',
+            "warning",
+          );
           return;
         }
         const matched = getPairedDevice(target);
@@ -1673,12 +1722,15 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         if (!boundCommand && !unbound) {
+          // Both examples must run as printed, so a device name with a space is quoted as well.
+          const device = /\s/.test(target) ? `"${target}"` : target;
           ctx.ui.notify(
-            "A command grant must be bound to the exact command it authorises.\n"
-            + `  /link grant ${target} --command "npm test"\n`
+            "A command grant must be bound to the exact command it authorises, in quotes when it "
+            + "contains a space:\n"
+            + `  /link grant ${device} --command "npm test"\n`
             + "An unbound grant authorises ANY command the peer chooses for its lifetime. If you "
             + "mean that, say so:\n"
-            + `  /link grant ${target} --unbound\n`
+            + `  /link grant ${device} --unbound\n`
             + "Nothing was granted.",
             "warning",
           );
