@@ -1,6 +1,7 @@
 import { test, describe, after } from "node:test";
 import assert from "node:assert";
 import fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,6 +11,37 @@ import {
   setCustomAuditLogPath,
   closeAuditLog,
 } from "../../src/audit.js";
+
+const fsCjs = createRequire(import.meta.url)("node:fs");
+
+/**
+ * Counts the bytes every `fs.readSync` / `fs.readFileSync` hands back while `fn` runs.
+ * `audit.ts` imports the `node:fs` namespace, whose bindings track the CommonJS exports only
+ * after `syncBuiltinESMExports()`, so the patch goes in through `require` and is synced twice.
+ */
+function countBytesRead(fn) {
+  const { readSync, readFileSync } = fsCjs;
+  let bytes = 0;
+  fsCjs.readSync = (...args) => {
+    const n = readSync(...args);
+    bytes += n;
+    return n;
+  };
+  fsCjs.readFileSync = (...args) => {
+    const out = readFileSync(...args);
+    bytes += Buffer.byteLength(out);
+    return out;
+  };
+  syncBuiltinESMExports();
+  try {
+    const result = fn();
+    return { result, bytes };
+  } finally {
+    fsCjs.readSync = readSync;
+    fsCjs.readFileSync = readFileSync;
+    syncBuiltinESMExports();
+  }
+}
 
 // F13: two defects on the file that is both the security oracle and the operator's receipt.
 //
@@ -160,13 +192,19 @@ describe("REGRESSION R62: the audit log is private on disk and cheap to read (F1
     assert.ok(sizeMb > 3, `test setup: expected a multi-megabyte log, got ${sizeMb.toFixed(2)} MB`);
 
     const started = Date.now();
-    const tail = readAuditLogs(10);
+    const { result: tail, bytes } = countBytesRead(() => readAuditLogs(10));
     const elapsed = Date.now() - started;
     assert.strictEqual(tail.length, 10);
     assert.strictEqual(tail[9].seq, TOTAL - 1);
-    // A whole-file read+split of a log this size is far slower than a bounded tail on any
-    // machine this runs on; the bound is generous so it never flakes, it only catches the
-    // old behaviour returning.
+    // The pin is bytes, not milliseconds: a whole-file read of a 4 MB log still finishes well
+    // inside any wall-clock bound a CI runner can be trusted with, so timing alone never told
+    // the old implementation from this one. Ten records live in the last few kilobytes, so one
+    // 64 KiB window is enough; the read this replaced pulled every byte of the file.
+    assert.ok(bytes > 0, "the read counter saw nothing: the spy is not reaching audit.ts");
+    assert.ok(
+      bytes <= 2 * 64 * 1024,
+      `reading 10 records pulled ${bytes} bytes of a ${sizeMb.toFixed(1)} MB log: the tail read no longer bounds its I/O`,
+    );
     assert.ok(elapsed < 150, `reading 10 records from a ${sizeMb.toFixed(1)} MB log took ${elapsed} ms`);
     closeAuditLog();
   });
