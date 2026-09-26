@@ -149,7 +149,8 @@ export const COMMANDS = Object.freeze([
     usage: "join [endpoint|invite]",
     summary: "Join an existing room by endpoint or invite code",
     details: [
-      "Positionals: <endpoint> [invite-secret] [fingerprint].",
+      "Positionals: <endpoint> [<invite-secret> <fingerprint>]. A secret without the host's",
+      "fingerprint is refused before anything is sent: paste the whole line /link invite printed.",
       "Never creates a room. Discovery offers candidates; you choose one.",
     ],
     maxArgs: 3,

@@ -1354,12 +1354,26 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify(
               `"${pin}" is not an SPKI fingerprint. The third argument is the host's 32-byte `
               + `SHA-256 fingerprint in colon hex, as printed by /link invite.\n`
-              + `Usage: /link join <ip:port> [invite-secret] [fingerprint]`,
+              + `Usage: /link join <ip:port> [<invite-secret> <fingerprint>]`,
               "warning",
             );
             return;
           }
           const endpoint = normalized.endpoint;
+          // The secret travels in the first frame, before anything proves who answered. Without
+          // the fingerprint that frame goes to whoever holds the address, and possession of the
+          // secret is enough to join the room. /link invite always prints the fingerprint.
+          if (inv.positionals[1] && !pin) {
+            ctx.ui.notify(
+              `An invite secret is only sent to a host whose fingerprint you supplied. Without it, `
+              + `whoever answers at ${endpoint} would receive the secret, and the secret alone joins `
+              + `the room. Nothing was sent.\n`
+              + `Paste the whole line /link invite printed on the host; it ends with the fingerprint:\n`
+              + `  /link join <ip:port> <invite-secret> <fingerprint>`,
+              "warning",
+            );
+            return;
+          }
           const err = await joinEndpoint(endpoint, {
             inviteSecret: inv.positionals[1],
             pinnedFingerprint: pin,
