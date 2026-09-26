@@ -100,6 +100,28 @@ describe("REGRESSION r2-core S1: sibling terminals of one device reach each othe
     assert.strictEqual(denied.length, 0, "this device must never be refused by its own terminals");
   });
 
+  test("a sibling client can inspect another sibling client through their hub", async () => {
+    // All three terminals hold one principal. Addressed by principal alone, the hub used to take
+    // this request as its own and answer it from its own workspace, then swallow the sibling's
+    // reply as if that were for the hub too.
+    const status = await docs.executeRemoteRpc("sib-web", "system_status");
+    assert.strictEqual(status.ok, true, `system_status must be allowed: ${JSON.stringify(status)}`);
+    assert.strictEqual(
+      status.result.terminalName,
+      "sib-web",
+      "the request must reach the named sibling, not be answered by the hub that shares its principal",
+    );
+
+    const read = await docs.executeRemoteRpc("sib-web", "read_file", { filePath: "readable.txt" });
+    assert.strictEqual(read.ok, true, `read_file must be allowed: ${JSON.stringify(read)}`);
+    assert.strictEqual(read.result, "sibling readable token");
+
+    // And the other way round, so the reply routing is exercised in both directions.
+    const back = await web.executeRemoteRpc("sib-docs", "system_status");
+    assert.strictEqual(back.ok, true, JSON.stringify(back));
+    assert.strictEqual(back.result.terminalName, "sib-docs");
+  });
+
   test("a sibling client still reaches the hosting terminal itself (control)", async () => {
     const status = await web.executeRemoteRpc("sib-api", "system_status");
     assert.strictEqual(status.ok, true, JSON.stringify(status));

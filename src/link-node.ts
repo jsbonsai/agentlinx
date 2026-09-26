@@ -1684,10 +1684,28 @@ export class LinkNode {
       return;
     }
 
+    // Terminals of one device share its principal, so `toPrincipalId` alone cannot tell this hub
+    // from a sibling client of the same device, or two terminals of one device apart: a request
+    // one sibling addressed to another was answered by the hub, and the reply was then consumed
+    // here as if it were for the hub too. Among the connections holding the addressed principal,
+    // the name (unique among live connections, see `uniqueDisplayName`) picks the terminal. The
+    // hub's own name, or no name, still means the hub.
+    let namedSocket: any = null;
+    let namedCtx: ConnectionContext | null = null;
+    if (msg.toPrincipalId && msg.to && msg.to !== this.terminalName) {
+      for (const [s, c] of this.hubConnections) {
+        if (c.phase === "authenticated" && c.principalId === msg.toPrincipalId && c.displayName === msg.to) {
+          namedSocket = s;
+          namedCtx = c;
+          break;
+        }
+      }
+    }
+
     // 2. Addressed to the hub itself
-    const isForHub =
+    const isForHub = !namedCtx && (
       (msg.toPrincipalId && msg.toPrincipalId === this.identity.principalId) ||
-      (!msg.toPrincipalId && (msg.to === this.terminalName || !msg.to));
+      (!msg.toPrincipalId && (msg.to === this.terminalName || !msg.to)));
 
     if (isForHub) {
       // Fire-and-forget from a socket callback: an unhandled rejection here kills the host.
@@ -1705,9 +1723,10 @@ export class LinkNode {
     }
 
     // 3. Routed to another peer
-    let targetSocket: any = null;
-    let targetCtx: ConnectionContext | null = null;
+    let targetSocket: any = namedSocket;
+    let targetCtx: ConnectionContext | null = namedCtx;
     for (const [s, c] of this.hubConnections) {
+      if (targetCtx) break;
       if (c.phase === "authenticated") {
         if (msg.toPrincipalId && c.principalId === msg.toPrincipalId) {
           targetSocket = s;
