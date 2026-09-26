@@ -337,6 +337,9 @@ raised to the floor; a typo must degrade to "slow", never to "unusable".
 | `transferAbsoluteMs` | 120 000 | 1 000 | Hard ceiling on one transfer, and the idle age before another process may reclaim an orphaned `.part` |
 | `discoveryProbeMs` | 1 200 | 100 | Budget for one discovery sweep — `link_discover`, `/link scan`, and the scan inside `/link join` |
 | `grantDefaultMs` | 600 000 | 1 000 | Lifetime of an exec grant when the approver gives none |
+| `compactTimeoutMs` | 180 000 | 1 000 | Wait for a `link_compact` peer's `compact_response` |
+| `fileAckTimeoutMs` | 60 000 | 1 000 | Wait for a sent file's final `file_ack` |
+| `execTimeoutMs` | 15 000 | 1 000 | Ceiling on one remote `exec` child before it is killed |
 
 Every key is consumed at its call site: nothing in `src/` keeps a private copy of a value
 that also lives here. The user-visible strings follow the setting, so a shortened handshake

@@ -226,6 +226,9 @@ and `originPrincipalId` were overwritten by the hub from the authenticated TLS c
 > Ask one other Pi terminal on the link to compact its context. Blocks until compaction
 > completes, fails, or times out (up to 180s).
 
+The wait is `compactTimeoutMs` (180 s by default, [concepts.md](concepts.md#timings)); the
+description and the timeout message quote the configured value.
+
 | Parameter | Type |
 |---|---|
 | `to` | string |

@@ -1053,6 +1053,9 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>transferAbsoluteMs</code></td><td>120s</td><td>Ceiling on one transfer regardless of progress</td></tr>
       <tr><td><code>discoveryProbeMs</code></td><td>1.2s</td><td>Budget for one discovery sweep: loopback, UDP broadcast, tailscale</td></tr>
       <tr><td><code>grantDefaultMs</code></td><td>10min</td><td>Lifetime of an execution grant when the approver does not set one</td></tr>
+      <tr><td><code>compactTimeoutMs</code></td><td>180s</td><td>How long <code>link_compact</code> waits for the peer to answer</td></tr>
+      <tr><td><code>fileAckTimeoutMs</code></td><td>60s</td><td>How long a sent file waits for its final acknowledgement</td></tr>
+      <tr><td><code>execTimeoutMs</code></td><td>15s</td><td>Ceiling on one remote shell command before it is killed</td></tr>
     </table></div>
 
     <p>
