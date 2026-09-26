@@ -1920,13 +1920,14 @@ export class LinkNode {
     const callerDisplayName = relayed
       ? req.from
       : (senderCtx?.displayName || req.from);
-    const callerDevice = callerPrincipalId
-      ? getPairedDevice(callerPrincipalId, this.customOmpDir)
-      : undefined;
     // A relayed caller's capabilities come from THIS machine's record of that peer, never from
     // the hub's record. No local record means no capabilities, not the hub's.
-    const callerPermissions = relayed
-      ? (callerDevice?.permissions ?? NO_PERMISSIONS)
+    const relayedCaller = relayed ? this.resolveRelayedCaller(req) : null;
+    const callerDevice = relayedCaller
+      ? relayedCaller.device
+      : (callerPrincipalId ? getPairedDevice(callerPrincipalId, this.customOmpDir) : undefined);
+    const callerPermissions = relayedCaller
+      ? relayedCaller.permissions
       : (senderCtx?.permissions || callerDevice?.permissions || NO_PERMISSIONS);
 
     const sendRes = (ok: boolean, result?: any, error?: string) => {
@@ -1958,23 +1959,17 @@ export class LinkNode {
     // A relayed request must name a principal this machine can actually place: the hub itself,
     // or an entry in the hub-published roster. An anonymous or unknown relayed origin is
     // refused outright rather than executed under borrowed authority.
-    if (relayed) {
-      const placeable = !!callerPrincipalId && (
-        callerPrincipalId === this.clientContext?.principalId
-        || this.hubRoster.some((t) => t.principalId === callerPrincipalId)
-      );
-      if (!placeable) {
-        appendAuditLog({
-          type: "authorization_denied",
-          timestamp: Date.now(),
-          roomId: this.roomId,
-          principalId: callerPrincipalId ?? null,
-          action: req.action,
-          reason: "Relayed RPC carries an origin this machine cannot place in its roster",
-        });
-        sendRes(false, undefined, "Relayed request refused: unplaceable origin principal");
-        return;
-      }
+    if (relayedCaller && !relayedCaller.placeable) {
+      appendAuditLog({
+        type: "authorization_denied",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        principalId: callerPrincipalId ?? null,
+        action: req.action,
+        reason: "Relayed RPC carries an origin this machine cannot place in its roster",
+      });
+      sendRes(false, undefined, "Relayed request refused: unplaceable origin principal");
+      return;
     }
 
     const currentActive = this.activeRpcsByPeer.get(peerKey) || 0;
@@ -2860,6 +2855,41 @@ export class LinkNode {
     }
     const stored = getPairedDevice(ctx.principalId, this.customOmpDir);
     ctx.permissions = stored?.permissions ? { ...stored.permissions } : { ...NO_PERMISSIONS };
+  }
+
+  /**
+   * Who a frame relayed to this client really comes from, and what THIS machine lets that origin
+   * do. The hub stamped the sender into `originPrincipalId` in `bindMessageOrigin()` after
+   * authenticating it; the capabilities come from this machine's own paired record of that
+   * principal, and no record means none — never the hub's. `placeable` is false for an origin
+   * that is neither the hub nor in the hub-published roster; callers refuse those outright.
+   *
+   * One exception, the relayed twin of `applyStoredHubPermissions`: when the hub is a sibling
+   * terminal of this device, a frame from this device's own principal — the hub itself, or
+   * another sibling behind it — runs with full capabilities. There is never a paired record for
+   * self, so without this every sibling request was refused. Through a FOREIGN hub the same
+   * claim is only that hub's word, and honouring it would let any hub say "your sibling is
+   * asking" and read this machine with capabilities nobody granted it.
+   */
+  private resolveRelayedCaller(msg: ApplicationMessage): {
+    device: PairedDevice | undefined;
+    permissions: DevicePermissions;
+    placeable: boolean;
+  } {
+    const principalId = msg.originPrincipalId;
+    const hubPrincipalId = this.clientContext?.principalId;
+    const placeable = !!principalId && (
+      principalId === hubPrincipalId
+      || this.hubRoster.some((t) => t.principalId === principalId)
+    );
+    const device = principalId ? getPairedDevice(principalId, this.customOmpDir) : undefined;
+    const ownDeviceThroughOwnHub = !!principalId
+      && principalId === this.identity.principalId
+      && hubPrincipalId === this.identity.principalId;
+    const permissions = ownDeviceThroughOwnHub
+      ? { ...FULL_PERMISSIONS }
+      : (device?.permissions ?? NO_PERMISSIONS);
+    return { device, permissions, placeable };
   }
 
   private persistPairedHubIdentity(): void {
