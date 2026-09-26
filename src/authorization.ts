@@ -19,8 +19,10 @@ export interface ExecGrant {
   timer?: NodeJS.Timeout;
 }
 
+// There is no mutation guard: an exec the grant admits runs verbatim through the shell. The name is
+// kept for callers; the text must not imply a control that does not exist.
 export const MUTATION_GUARD_ADVISORY =
-  "Full shell access granted. Mutation Guard is advisory and does not provide containment. Treat this peer as having local-user access.";
+  "Full shell access granted. The command runs verbatim through the shell as your user: nothing filters or checks it, and this grant is the only control. Treat this peer as having local-user access.";
 
 /**
  * A grant's lifetime is `grantDefaultMs` in `link.json` unless the approver names one. There is
