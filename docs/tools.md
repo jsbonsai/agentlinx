@@ -198,6 +198,14 @@ Failed to deliver message to "mac-mini". Peer not found or offline.
 The return value is `LinkNode.sendMessage`'s boolean: on a hub it is `false` when no
 authenticated connection matches `to`; on a **client** it is `true` as soon as the frame is
 handed to the hub. So a `true` here means "sent to the hub for routing", not "delivered".
+An OMP/Pi receiver gets the message as it arrives; an MCP receiver holds it until its agent
+next calls `link_status` (up to 100 buffered, oldest dropped — [mcp.md](mcp.md)).
+
+A `message` longer than 64 000 characters is refused before anything is sent, not truncated:
+
+```
+Nothing was sent: the message is 70000 characters and the limit is 64000. Shorten it, or send the file itself with link_send_file.
+```
 
 `*` becomes a `chat` frame broadcast to every other authenticated connection; a named
 target becomes `direct_message`. Both require the receiver to have granted you `message`.

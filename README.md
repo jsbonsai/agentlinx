@@ -58,7 +58,7 @@ Most multi-agent or remote terminal tools require setting up an external relay s
 ### The Peer-Hosted Model
 Instead of requiring external servers, `omp-link` uses an autonomous peer-host model:
 1. **Remembered-Room Resume**: `/link on` resumes the room this machine last joined. If that room's hub is this machine, it hosts; otherwise it reconnects to the stored endpoint. It never joins a room it has not been told about — a discovery result is a candidate, not trust. Use `/link join <endpoint|invite>` to join a new room and `/link create <name>` to anchor one.
-2. **Local Terminal Multiplexing**: If you open multiple terminal windows on the same laptop, subsequent terminals automatically detect the local host on port 9900 and join as clients without port collision errors.
+2. **Local Terminal Multiplexing**: If you open multiple terminal windows on the same laptop, a second terminal that runs `/link create` or `/link on` finds the sibling's hub on port 9900 and joins it as a client instead of colliding on the port. Nothing happens in a terminal until you run a `/link` command, or launch it with `--link`.
 3. **Link in a Single Command**: You don't manage IP tables or firewalls. Start your terminals and run `/link on` or `/link scan` to coordinate your machines into a unified swarm.
 
 ### Who can reach your hub: loopback until you say otherwise
@@ -98,16 +98,16 @@ Every command is defined once in `src/command-registry.mjs`, which is what the a
 | Command | Usage | Description |
 |---|---|---|
 | **`/link`** | `/link`<br>`/link status [--verbose]` | **Dashboard**: live status card — role, room, endpoint, authentication state and roster. A terminal that is not authenticated is never shown as active. `--verbose` adds raw SPKI principals. |
-| **`/link on` / `/link off`** | `/link on`<br>`/link off` | **Mesh control for this terminal**: join a reachable room or host one; `off` leaves without disturbing anyone else. *(Alias: `/link-leave`, `/link leave`)* |
+| **`/link on` / `/link off`** | `/link on`<br>`/link off` | **Mesh control for this terminal**: `on` resumes the room this machine remembers — re-hosting it if this machine created it, otherwise rejoining the pinned host — and never creates or joins anything new; `off` leaves without disturbing anyone else. *(Alias: `/link-leave`, `/link leave`)* |
 | **`/link create`** | `/link create <name>` | **Host**: always creates a new room under `<name>`. It never silently joins something it discovered. |
-| **`/link join`** | `/link join [endpoint\|invite]` | **Connect**: join an existing room by endpoint or invite. Never creates one. *(Alias: `/link-join`)* |
+| **`/link join`** | `/link join [endpoint\|invite]` | **Connect**: join an existing room by endpoint or invite. Never creates one. For a first join paste the whole line `/link invite` prints — endpoint, secret and fingerprint; a secret without the fingerprint is refused. *(Alias: `/link-join`)* |
 | **`/link end`** | `/link end` | **Stop hosting for everyone** (hub only): names the peers that will be dropped, then disconnects them. |
 | **`/link scan`** | `/link scan` | **Discovery**: probe for reachable hubs within the active `networkMode` — loopback only while that mode is unset. Results are unverified candidates — discovery is not trust. |
 | **`/link peers`** | `/link peers` | **Roster**: connected terminals with their workspace and the capabilities this machine granted each one. No agent state or token usage — the mesh does not carry either. |
-| **`/link invite`** | `/link invite` | **One-time pairing**: single-use invite code (2 minutes) for a new device. Lives in this process only — it dies with the hosting terminal. |
+| **`/link invite`** | `/link invite` | **One-time pairing**: single-use invite (2 minutes) for a new device, printed as the full `/link join <endpoint> <secret> <fingerprint>` line to paste on it. The secret is the credential, so do not paste it anywhere that logs. Lives in this process only — it dies with the hosting terminal. |
 | **`/link accept` / `/link deny`** | `/link accept <id> <code>`<br>`/link deny <id>` | **Pairing governance**: the 4-word SAS code is **required** — approving without one fails closed. |
 | **`/link devices`** | `/link devices [list\|show\|allow\|deny\|workspace\|remove]` | **Trusted devices**: inspect paired identities and edit their permissions or workspace scope. |
-| **`/link grant`** | `/link grant <device> --command <cmd>` | **Execution elevation**: exec grant bound to this agent instance, one workspace and one command digest. `--command` is recorded at creation and every execution is checked against it; `--unbound` is the explicit, audited way to authorise any command. Requires `--unsafe-remote-exec`, a connected peer and a paired record that already carries `execRequest`. |
+| **`/link grant`** | `/link grant <device> --command "npm test"` | **Execution elevation**: exec grant bound to the peer's agent instance and to the digest of one exact command, recorded at creation and checked on every execution (`/link` arguments honour `"..."` and `'...'`). `--unbound` is the explicit way to authorise any command; it is marked `UNBOUND` on both sharing receipts. One of the two is required. `--workspace <id>` optionally confines it; the default `*` is any workspace. Requires `--unsafe-remote-exec`, a connected peer and a paired record that already carries `execRequest`. |
 | **`/link revoke`** | `/link revoke <device>` | **One verb, no half state**: drops the device's exec grants *and* unpairs it. Re-pairing needs a fresh SAS. |
 | **`/link shared`** | `/link shared` | **Sharing receipt**: what this machine actually shared and decided, rendered from `audit.log`. |
 | **`/link doctor`** | `/link doctor` | **Measured diagnostics**: identity files, listeners, effective policy, config origin and audit writability — observed values, not adjectives. The negotiated TLS version is reported only while this node is a **client**; a hub does not report what its own listeners negotiated. *(Alias: `/link-doctor`)* |
@@ -142,7 +142,7 @@ Supported structured inspection actions (all executed with **no shell** via `exe
 - `search_text`: Grep repository files using `pattern` (`git grep -n -I`).
 - `read_file`: Confined workspace file reading (canonical `fs.realpath` verification protects against symlink escapes and denies `.env*`, `.git/*`, and keys).
 - `list_dir`: Confined directory listing filtering sensitive directories.
-- `exec`: Blocked by default under Territorial Sovereignty. With `allowRemoteExec` off, an `exec` request is refused outright — nothing is remapped, and a command like `git status` does **not** silently become a structured `git_status` call. Ask for the structured verb instead (`link_exec` with `git_status`), which needs no exec grant at all. A host unlocks arbitrary execution per device with `/link grant <device> --command <cmd>` (bound at creation, and only when the host process was started with `--unsafe-remote-exec`).
+- `exec`: Blocked by default under Territorial Sovereignty. With `allowRemoteExec` off, an `exec` request is refused outright — nothing is remapped, and a command like `git status` does **not** silently become a structured `git_status` call. Ask for the structured verb instead (`link_exec` with `git_status`), which needs no exec grant at all. A host unlocks one exact command per device with `/link grant <device> --command "npm test"` (bound at creation, and only when the host process was started with `--unsafe-remote-exec`); `--unbound` unlocks any command.
 
 ### 2. `link_send_file` (Hardened Out-of-Band File Transfer)
 Stream files directly between machines across LAN or Tailscale with chunked delivery, SHA-256 integrity verification, and automatic quarantine into `~/.omp/inbox/<workspace>/rx-<pid>-<rand>-XXXXXX/<safeFilename>` (the `transferId` is **not** part of the path — see `SECURITY.md` §5 for the authoritative shape):
@@ -162,10 +162,10 @@ Send a high-level task or prompt to another terminal's LLM across the mesh:
   "message": "Please review src/auth.ts and verify if token expiration is handled."
 }
 ```
-*Delivery is immediate: the frame is sent as written and handed to the receiving agent as it arrives. There is no batching window and no queue — nothing is held back to be coalesced.*
+*Delivery to an OMP/Pi terminal is immediate: the frame is sent as written and handed to the receiving agent as it arrives, with no batching window. An MCP receiver (Claude Code, Codex CLI) has no server-to-model push, so its messages wait in a buffer until that agent next calls `link_status`; the buffer holds 100 and drops the oldest beyond that ([docs/mcp.md](docs/mcp.md)). A message over 64,000 characters is refused, not truncated.*
 
 ### 4. `link_list`
-Inspect all connected terminals: each one's name, whether it is this agent, and the workspace it is serving. That is all the mesh knows. Hostnames, CPU/agent states (`idle`, `thinking`, `compacting`, `tool:<name>`) and context-window token usage are **not** transmitted or reported — an agent cannot observe another agent's context window from the network.
+Inspect all connected terminals: each one's name, whether it is this agent, and the workspace it is serving. That is all `link_list` reports. CPU/agent states (`idle`, `thinking`, `compacting`, `tool:<name>`) and context-window token usage are **not** transmitted — an agent cannot observe another agent's context window from the network. Hostnames are not reported, but they are transmitted: every `client_hello` carries the joining machine's hostname and absolute working directory (the hub shows only its last path segment as the workspace), and the host's `server_hello` usually carries its hostname. On a first join these go out before any pairing (`SECURITY.md` §8).
 
 ### 5. `link_status`
 Structured mesh state for the agent itself, so it never has to scrape the human status card:
@@ -213,7 +213,7 @@ codex mcp add omp-link -- omp-link-mcp
 
 or in `~/.codex/config.toml`, under `[mcp_servers.omp-link]` with `command = "omp-link-mcp"` and `args = []`. Verify with `codex mcp list` or `/mcp`.
 
-Tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`. `link_compact` is excluded because MCP has no compaction primitive to drive, and a tool that reports success while doing nothing is worse than an absent one. Creating and joining rooms stays a human decision (`omp-link create <name>` / `omp-link join <ip:port>`); with no room configured, `tools/list` still works and every call answers with the command that fixes it. Full wiring, gotchas and troubleshooting: [docs/mcp.md](docs/mcp.md).
+Tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`. `link_compact` is excluded because MCP has no compaction primitive to drive, and a tool that reports success while doing nothing is worse than an absent one. Creating and joining rooms stays a human decision (`/link create <name>` / `/link join …` in an OMP/Pi terminal — the `omp-link` CLI has no `create` or `join`); with no room configured, `tools/list` still works and every call answers with the command that fixes it. Full wiring, gotchas and troubleshooting: [docs/mcp.md](docs/mcp.md).
 
 ---
 
@@ -232,7 +232,7 @@ Tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `l
 When you send a message with `link_send` and wait for a reply, the turn takes 15–25 seconds because of **LLM inference**, not the network:
 
 1. **Network Transport (< 5ms)**: The WebSocket message over Tailscale or LAN takes less than 5 milliseconds.
-2. **Message Hand-off (immediate)**: The incoming frame is delivered to the receiving agent as it arrives — there is no batching window or flush delay to account for.
+2. **Message Hand-off (immediate for OMP/Pi)**: The incoming frame is delivered to the receiving agent as it arrives — there is no batching window or flush delay to account for. An MCP receiver picks messages up on its next `link_status` call instead.
 3. **LLM Thinking & Generation (5–15 seconds per turn)**:
    - When the receiving agent receives the message, it loads its full conversation history (often 30,000–80,000 tokens).
    - If using a reasoning model (e.g. Claude 3.7 Sonnet Thinking, o3-mini), the model spends 5–15 seconds generating hidden thinking tokens.
@@ -370,7 +370,7 @@ omp
 - With the `--link` launch flag, `omp-link` resumes the remembered room at startup (loopback probe for a sibling hub, then the stored endpoint). Without `--link` it does nothing until you run a `/link` command — it never probes, joins or hosts on its own.
 - **A hub you start is loopback-only unless you opted in.** To join from another machine, set `"network": "lan"` (or `"tailscale"`) in `~/.omp/link.json`, or launch with `--bind <addr>`. See [Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise).
 - A discovered hub is a **candidate**: joining pins its SPKI on first pairing, and only a paired, authenticated peer is shown as active.
-- With nothing reachable it hosts a room itself. Type `/link` for the status card.
+- Nothing is hosted for you. Create a room with `/link create <name>`, or join one with `/link join` (for a first join, the line `/link invite` prints on the host). Type `/link` for the status card.
 
 ---
 

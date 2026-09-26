@@ -79,6 +79,11 @@ error (`Flag "--json" takes no value.`), and a value flag without one is too
 (`Flag "--for" needs a value.`). `--` ends flag parsing; everything after it is a
 positional.
 
+**Quoting at the `/link` prompt.** `/link` splits what you type on whitespace but honours
+`"..."` and `'...'`, so a quoted value is one argument and the quotes are not part of it:
+`/link grant linux-box --command "npm test"` passes `npm test`. On the CLI your shell does the
+same job before `omp-link` sees the arguments.
+
 > **Leading global flags are fine on the CLI.** `omp-link --json status` is the status
 > command: dispatch looks for the first argv token that is not a flag (or is a flag
 > spelling of a verb), and `parseInvocation` lifts the verb out of a flag-led argv. Only an
@@ -104,7 +109,7 @@ positional.
 | `accept` | agent | `accept <id> <code>` | 2..2 | `--allow <perms>` | — |
 | `deny` | agent | `deny <id>` | 1..1 | — | — |
 | `devices` | agent | `devices [list\|show\|allow\|deny\|workspace\|remove]` | 0..3 | — | — |
-| `grant` | agent | `grant <device>` | 1..1 | `--workspace <id>`, `--for <duration>`, `--uses <n>` | — |
+| `grant` | agent | `grant <device> --command <cmd> \| --unbound` | 1..1 | `--command <cmd>` or `--unbound` (one is required), `--workspace <id>`, `--for <duration>`, `--uses <n>` | — |
 | `revoke` | agent | `revoke [device]` | 0..1 | — | — |
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
@@ -170,7 +175,14 @@ hosting.
 
 > The usage string reads `join [endpoint|invite]`, but the handler always treats
 > positional 0 as an endpoint (`connectToHub("wss://" + endpoint)`). An invite is
-> `join <endpoint> <secret> <fingerprint>`, which is exactly what `/link invite` prints.
+> `join <endpoint> <secret> <fingerprint>`, which is exactly what `/link invite` prints —
+> paste that whole line. A secret without the fingerprint is refused before anything is
+> sent: the secret is the credential, and without a pin it would go to whoever answers at
+> that address.
+>
+> A join with only an endpoint pairs by code. Only the host enters the code, so this side
+> trusts whoever answers once that endpoint approves; prefer the `/link invite` line for a
+> first join ([../SECURITY.md](../SECURITY.md) §8).
 
 ### end
 
@@ -220,7 +232,18 @@ Refuses when the link is not usable, with the reason:
 
 ### invite
 
-Mints a single-use, 5-minute pairing invite held in memory.
+Mints a single-use pairing invite that expires after 2 minutes, held in the hosting
+process's memory only, and prints the line to paste on the other machine:
+
+```
+One-time invite, expires in 2 minutes. Single use.
+  WARNING: the secret below IS the credential. Anyone who reads it before it is used can join this room with default permissions, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
+  On the other machine run:
+  /link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
+```
+
+Invite submissions are rate limited to 5 per minute per address (`4429`, audited
+`pairing_rate_limited`).
 
 Refuses on a non-hub:
 `Only the hosting terminal can issue invites. Use /link create <name> first.`
@@ -281,28 +304,48 @@ Usage: /link devices [list|show|allow|deny|workspace|remove]
 
 ### grant
 
-Issues a single-use exec grant bound to `(principalId, agentInstanceId)`, one
-`workspaceId`, and — once used — a sha256 command digest.
+Issues an exec grant (single-use unless `--uses` says otherwise) bound to
+`(principalId, agentInstanceId)` and to the sha256 digest of one exact command, recorded
+**at creation**:
 
-`--for` accepts `<n>[s|m|h]`, default `10m`. `--uses` defaults `1`. `--workspace` defaults
-`*`.
+```
+/link grant linux-box --command "npm test"
+```
 
-Refuses, in this order: no device argument, unknown device, link off
+The digest is of `npm test` (trimmed, quotes removed), and every execution is compared against
+it, so the peer can run that command and nothing else. `--unbound` instead records no digest
+and authorises **any** command for the grant's lifetime; its `grant_created` audit line
+carries `unbound: true` and both sharing receipts mark it `UNBOUND`. One of `--command` and
+`--unbound` is required — there is no default.
+
+`--for` accepts `<n>[s|m|h]`, default `grantDefaultMs` (10 min). `--uses` defaults `1`.
+`--workspace` defaults `*` (any registered workspace); naming one only confines which
+workspace id the peer may ask for. The command runs in that workspace's root, and a terminal
+registers only `default` (its launch directory).
+
+Refuses, in this order: no device argument, unknown device
+(`No paired device matching "<x>".`), link off
 (`Link is off; there is no connection to grant against.`), exec disabled on this terminal,
 peer not currently connected
 (`"<name>" is not connected right now. A grant is bound to a live agent instance, so connect first.`),
-and finally a device lacking the base `execRequest` capability:
+an unparseable `--for`, a device lacking the base `execRequest` capability:
 
 ```
 "linux-box" does not have the execRequest capability. Grant it deliberately with /link devices allow linux-box exec, then re-run this.
 ```
 
-On success it prints the advisory verbatim:
+and finally both or neither of `--command`/`--unbound` (`` `--command` and `--unbound`
+contradict each other. Nothing was granted. ``, or `A command grant must be bound to the exact
+command it authorises.` followed by both forms of the command and `Nothing was granted.`).
+
+On success it names the command (or `ANY (--unbound)`) and prints the local-user-access
+advisory:
 
 ```
 Command grant issued to "linux-box" (agent linux-box).
   workspace * · 10m · 1 use(s)
-  Full shell access granted. Mutation Guard is advisory and does not provide containment. Treat this peer as having local-user access.
+  command "npm test" (sha256-bound)
+  <advisory: the peer now has local-user shell access for this grant>
 ```
 
 > Remote execution is off unless this terminal was launched with `--unsafe-remote-exec`.
@@ -312,7 +355,8 @@ Command grant issued to "linux-box" (agent linux-box).
 > `Remote command execution is disabled on this terminal, so a grant would do nothing. Nothing was granted. To enable it, restart this terminal with --unsafe-remote-exec; that peer would then be able to run commands as your local user. Structured inspection (link_exec git_status, git_diff, read_file, list_dir) needs no grant.`
 >
 > The flag is only the first of the three gates: the device still needs `execRequest`, and
-> the grant is still single-use. Clearing all three hands that peer local-user access.
+> the grant is still single-use and command-bound unless you said `--unbound`. Clearing all
+> three hands that peer local-user access.
 
 ### revoke
 

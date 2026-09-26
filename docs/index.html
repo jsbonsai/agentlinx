@@ -784,8 +784,8 @@ OMP_DIR = <span class="st">"/Users/you/.omp"</span></pre>
         It attaches to the room already recorded in <code>link.json</code>. It never creates a
         room, never pairs on its own and never opens a listening port: a background process
         started by an editor must not put a TLS server on your LAN because a config file remembers
-        a room. Creating and joining stay human decisions — <code>omp-link create &lt;name&gt;</code>,
-        <code>omp-link join &lt;ip:port&gt;</code> or <code>/link</code>. If a room appears while
+        a room. Creating and joining stay human decisions, made with <code>/link create &lt;name&gt;</code>
+        or <code>/link join</code> in an OMP/Pi terminal. If a room appears while
         the server is running, the next tool call attaches to it.
       </p>
       <p>
@@ -908,11 +908,11 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>end</code></td><td>agent</td><td><code>end</code></td><td>Stop hosting for everyone. Hub only; names who gets dropped</td></tr>
       <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded. Labelled unverified</td></tr>
       <tr><td><code>peers</code></td><td>agent</td><td><code>peers</code></td><td>Roster with what each peer may actually do</td></tr>
-      <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use code, 5 minutes. Hub only</td></tr>
+      <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use invite, 2 minutes, printed as the full <code>/link join</code> line including the host's fingerprint. Hub only</td></tr>
       <tr><td><code>accept</code></td><td>agent</td><td><code>accept &lt;id&gt; &lt;code&gt;</code></td><td>Code required. <code>--allow</code> sets initial capabilities</td></tr>
       <tr><td><code>deny</code></td><td>agent</td><td><code>deny &lt;id&gt;</code></td><td>Refuse a pending request</td></tr>
       <tr><td><code>devices</code></td><td>agent</td><td><code>devices [list|show|allow|deny|workspace|remove]</code></td><td>Inspect and edit trust</td></tr>
-      <tr><td><code>grant</code></td><td>agent</td><td><code>grant &lt;device&gt;</code></td><td>Single-use exec grant, bound to one agent instance</td></tr>
+      <tr><td><code>grant</code></td><td>agent</td><td><code>grant &lt;device&gt; --command "&lt;cmd&gt;" | --unbound</code></td><td>Single-use exec grant, bound to one agent instance and one exact command unless <code>--unbound</code></td></tr>
       <tr><td><code>revoke</code></td><td>agent</td><td><code>revoke [device]</code></td><td>No argument: all grants. With one: grants plus unpair</td></tr>
       <tr><td><code>shared</code></td><td>both</td><td><code>shared [--limit &lt;n&gt;]</code></td><td>Sharing receipt from the audit log</td></tr>
       <tr><td><code>doctor</code></td><td>both</td><td><code>doctor</code></td><td>Measured diagnostics, not adjectives</td></tr>
@@ -1162,7 +1162,7 @@ Revoke every live command grant: /link revoke</pre>
       <tr>
         <td>An MCP tool answers that there is no room</td>
         <td>The server attaches to the room in <code>link.json</code> and never creates one</td>
-        <td><code>omp-link create &lt;name&gt;</code> or <code>omp-link join &lt;ip:port&gt;</code>, then call the tool again</td>
+        <td><code>/link create &lt;name&gt;</code> or <code>/link join</code> in an OMP/Pi terminal, then call the tool again</td>
       </tr>
     </table></div>
   </section>
@@ -1184,7 +1184,7 @@ Revoke every live command grant: /link revoke</pre>
       <tr><td>No host migration between machines</td><td>A different machine is a different identity. Succession is local only, by design</td></tr>
       <tr><td>No reconnect backoff yet</td><td>Liveness notices a dropped link within a bounded window, but nothing re-dials: rejoin with <code>/link on</code></td></tr>
       <tr><td>No compaction over MCP</td><td>MCP hosts expose no compaction API, so <code>link_compact</code> is absent there rather than faked</td></tr>
-      <tr><td>The MCP server never creates or joins a room</td><td>Rooms stay a human decision; a background process started by an editor must not open a port for you</td></tr>
+      <tr><td>The MCP server never creates a room or joins a new one</td><td>It only resumes the room already in <code>link.json</code>. Rooms stay a human decision; a background process started by an editor must not open a port for you</td></tr>
       <tr><td>Nested repos share the parent export</td><td>Named workspace exports are not implemented yet</td></tr>
     </table></div>
 

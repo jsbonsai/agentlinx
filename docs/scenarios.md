@@ -181,21 +181,25 @@ On the host:
 ```
 
 ```
-One-time invite, expires in 5 minutes. Single use.
+One-time invite, expires in 2 minutes. Single use.
+  WARNING: the secret below IS the credential. Anyone who reads it before it is used can join this room with default permissions, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
   On the other machine run:
   /link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
 ```
 
-The three positionals are `<endpoint> <invite-secret> <fingerprint>`. The secret is 32
-random bytes hex from `createInvite`, held **in memory only** (`activeInvites`), single-use
-(`verifyAndConsumeInvite` sets `used` and deletes), 5 minute expiry. It dies with the
-hosting process.
+The three positionals are `<endpoint> <invite-secret> <fingerprint>`; paste all three. The
+secret is 32 random bytes hex from `createInvite`, held **in memory only** (`activeInvites`),
+single-use (`verifyAndConsumeInvite` sets `used` and deletes), 2 minute expiry. It dies with
+the hosting process. The fingerprint is what makes this the safer first join: the joiner
+refuses any host whose key differs before it sends the secret, and `/link join` refuses a
+secret given without one.
 
 An invite trades the SAS comparison for possession of the secret: `handleHubClientHello`
 sees `msg.inviteSecret`, validates it, writes a `PairedDevice` with
 `DEFAULT_PERMISSIONS`, sends `server_hello{requiresPairing:false}` and moves straight to
-`authenticated`. Use it when you can paste over an already-trusted channel; use the SAS
-when you cannot.
+`authenticated`. Use it when you can paste over an already-trusted channel. With the SAS
+alone only the host checks the code, so the joiner trusts whoever answered
+([../SECURITY.md](../SECURITY.md) §8).
 
 Rejection reasons, verbatim from `verifyAndConsumeInvite`: `Invitation not found`,
 `Invitation already consumed`, `Invitation expired`. An invalid invite does not fail the

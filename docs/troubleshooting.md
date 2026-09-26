@@ -600,8 +600,10 @@ A client has no inbound connections of its own. `getConnectedTerminalsList()` re
 
 Two ways it can be empty:
 
-- The hub authenticated the client through a path that sends `server_hello` **without**
-  `terminals`. The invite branch inside `initiatePairingForSocket` is such a path.
+- The client paired by code. That `server_hello{requiresPairing:true}` carries no
+  `terminals`, so its first roster is the `status_update` the hub broadcasts once
+  `/link accept` succeeds. Every `requiresPairing:false` answer, invite included, carries the
+  roster.
 - `status_update` frames are being denied. They require the `observe` capability, and
   `broadcastTerminalList` sends them as ordinary application frames — so a client whose
   stored record for the hub lacks `observe` drops its own roster updates and audits
