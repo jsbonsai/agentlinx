@@ -498,6 +498,16 @@ describe("REGRESSION R12: legitimate correlated answers still resolve", () => {
       return names.includes("relay-alpha") && names.includes("relay-beta");
     });
     assert.ok(ready, "Test setup: both peers must be authenticated on the hub");
+    // The hub's view goes true the moment beta authenticates; the *caller's* roster is a frame
+    // behind it. Since an unresolvable responder now fails closed instead of failing open, the
+    // caller must actually hold the callee before the RPC is issued, or the test races its own
+    // routing table.
+    const callerReady = await pollUntil(() =>
+      alpha.getConnectedTerminalsList().some((t) => t.name === "relay-beta"));
+    assert.ok(
+      callerReady,
+      `Test setup: alpha's roster never learned about relay-beta: ${JSON.stringify(alpha.getConnectedTerminalsList().map((t) => t.name))}`,
+    );
   });
 
   after(async () => {

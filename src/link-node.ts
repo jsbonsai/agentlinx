@@ -21,6 +21,7 @@ import {
   removePairedDevice,
   getPairedDevice,
   normalizeFingerprint,
+  canonicalPrincipalId,
   verifyAndConsumeInvite,
   deriveLocalSas,
 } from "./identity.js";
@@ -2606,13 +2607,28 @@ export class LinkNode {
    * A correlated response only satisfies a pending request when it comes from the principal we
    * sent that request to. A response that omits its origin is unverifiable, so it is refused
    * rather than trusted by default.
+   *
+   * A missing *expectation* fails closed too. "We could not resolve who may answer" is the case
+   * where this check matters most, not a licence to accept the frame from anyone: with an open
+   * default, a caller that failed to resolve its target would have its `link_exec` answered by a
+   * fabricated `rpc_response` from a compromised or buggy hub, with nothing to compare it
+   * against and no way to tell the difference.
    */
   private originMatchesPending(
     expectedPrincipalId: string | undefined,
     actualPrincipalId: string | undefined,
     kind: string,
   ): boolean {
-    if (!expectedPrincipalId) return true;
+    if (!expectedPrincipalId) {
+      appendAuditLog({
+        type: `${kind}_unresolvable_responder`,
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        actualPrincipalId: actualPrincipalId ?? null,
+        reason: "Pending request has no expected principal; refusing to resolve it from any origin",
+      });
+      return false;
+    }
     if (actualPrincipalId === expectedPrincipalId) return true;
     appendAuditLog({
       type: `${kind}_origin_mismatch`,
@@ -2737,7 +2753,22 @@ export class LinkNode {
     params: any = {},
   ): Promise<RpcResponseMsg> {
     const id = crypto.randomUUID();
+    // Order matters. A node with no usable peer must report that it is not connected rather than
+    // blame the roster for a target it can no longer resolve at all — the operator's next action
+    // differs completely.
+    if (!this.canSendApplicationTraffic()) {
+      throw new Error("Node not connected");
+    }
     const expectedPrincipalId = this.resolveExpectedResponder(to);
+    // Do not arm a pending entry we cannot correlate. Sending a request whose responder is
+    // unknown means the response can only be accepted on trust (see originMatchesPending), and
+    // the caller then waits its full timeout for an answer that could never be verified.
+    if (!expectedPrincipalId) {
+      throw new Error(
+        `Cannot send "${action}" to "${to}": that target does not resolve to a known principal, `
+        + `so its response could not be authenticated. Check the peer name with link_list.`,
+      );
+    }
 
     const msg: RpcRequestMsg = {
       type: "rpc_request",
@@ -2791,7 +2822,14 @@ export class LinkNode {
    * response carrying no origin at all would satisfy any pending request.
    */
   private resolveExpectedResponder(to: string): string | undefined {
-    if (to.startsWith("ed25519-")) return to;
+    // A principal id is `<keytype>-sha256:<32 octets of colon hex>`. `identity.ts` accepts
+    // ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
+    // openssl invocation fails, so `ec-sha256:…` is ordinary in the field. A shortcut keyed on
+    // one key type means a caller addressing a peer by the full principal that `link_status`
+    // prints falls through to a roster lookup, resolves to nothing, and lands in the fail-open
+    // branch — principal-addressed routing broken for half the identity population.
+    const asPrincipal = canonicalPrincipalId(to);
+    if (asPrincipal) return asPrincipal;
     if (this.role === "hub") {
       for (const [, c] of this.hubConnections) {
         if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
@@ -2803,12 +2841,29 @@ export class LinkNode {
     return this.hubRoster.find((t) => t.name === to || t.principalId === to)?.principalId;
   }
 
+  /**
+   * Whether this node has a peer to carry application traffic at all. Checked before target
+   * resolution so a disconnected node says "not connected" instead of blaming the roster.
+   */
+  private canSendApplicationTraffic(): boolean {
+    return this.role === "hub" || (this.role === "client" && !!this.clientWs && !!this.clientContext);
+  }
+
   public async requestCompact(
     to: string,
     instructions?: string,
   ): Promise<CompactResponseMsg> {
     const id = crypto.randomUUID();
+    if (!this.canSendApplicationTraffic()) {
+      throw new Error("Node not connected");
+    }
     const expectedPrincipalId = this.resolveExpectedResponder(to);
+    if (!expectedPrincipalId) {
+      throw new Error(
+        `Cannot request compaction from "${to}": that target does not resolve to a known principal, `
+        + `so its response could not be authenticated. Check the peer name with link_list.`,
+      );
+    }
 
     const msg: CompactRequestMsg = {
       type: "compact_request",
@@ -2925,6 +2980,18 @@ export class LinkNode {
     } else if (this.role === "client" && this.clientWs && this.clientContext) {
       targetSocket = this.clientWs;
       targetCtx = this.clientContext;
+      // The client's only peer is the hub, so the responder has to come from the roster. Without
+      // this the ack pending entry is armed with no expectation and, now that an unknown
+      // responder fails closed, a transfer that would otherwise complete could never be acked —
+      // and a transfer whose ack could be produced by anyone should not be acked either.
+      targetPrincipalId = this.resolveExpectedResponder(to);
+      if (!targetPrincipalId) {
+        return {
+          ok: false,
+          error: `"${to}" does not resolve to a known principal, so its transfer ack could not be `
+            + `authenticated. Check the peer name with link_list.`,
+        };
+      }
     } else {
       return { ok: false, error: "Not connected" };
     }

@@ -206,6 +206,30 @@ export function normalizeFingerprint(fp: string): string {
   return cleaned.match(/.{2}/g)!.join(":");
 }
 
+/**
+ * Recognise a principal id of the form `<keytype>-sha256:<32 octets of colon hex>` and return
+ * it in canonical form, or null when `value` is not one.
+ *
+ * The key type is matched as a class rather than as a literal because `identityFromCertificate`
+ * accepts ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
+ * openssl invocation fails — so `ec-sha256:…` is an ordinary principal in the field, and any
+ * check that special-cases one key type silently breaks principal-addressed routing for the
+ * other. Never throws: a non-principal is an ordinary answer here.
+ */
+export function canonicalPrincipalId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  // The separator is optional so a pasted `ec-sha256<64 hex>` is recognised too; what makes it
+  // a principal is the shape plus a real 32-octet fingerprint, which `normalizeFingerprint`
+  // insists on.
+  const m = /^([a-z0-9]+)-sha256[:-]?(.+)$/.exec(value);
+  if (!m) return null;
+  try {
+    return `${m[1]}-sha256:${normalizeFingerprint(m[2])}`;
+  } catch {
+    return null;
+  }
+}
+
 export interface CertificateIdentity {
   cert: crypto.X509Certificate;
   certDer: Buffer;

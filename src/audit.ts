@@ -34,8 +34,8 @@
  * `AuditEventType` is the closed list of what `src/` and `index.ts` actually emit — grep before
  * adding one, and add it here in the same commit. It is a union rather than an enum so the
  * strings on the wire and in tests stay literal. `type` accepts a free string too, because
- * `link-node.ts` composes `${kind}_origin_mismatch`; the union is the documentation and the
- * autocomplete, not a lock.
+ * `link-node.ts` composes `${kind}_origin_mismatch` and `${kind}_unresolvable_responder`; the
+ * union is the documentation and the autocomplete, not a lock.
  */
 
 import * as fs from "node:fs";
@@ -77,10 +77,14 @@ export type AuditEventType =
   | "client_unexpected_handshake_frame"
   | "unexpected_handshake_frame"
   | "roster_update_rejected"
-  // Correlated-response origin checks (composed as `${kind}_origin_mismatch`)
+  // Correlated-response origin checks (composed as `${kind}_origin_mismatch` and
+  // `${kind}_unresolvable_responder`)
   | "rpc_response_origin_mismatch"
   | "compact_response_origin_mismatch"
   | "file_ack_origin_mismatch"
+  | "rpc_response_unresolvable_responder"
+  | "compact_response_unresolvable_responder"
+  | "file_ack_unresolvable_responder"
   // Transfers
   | "file_transfer_received"
   // Node lifecycle
