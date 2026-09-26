@@ -118,9 +118,13 @@ Two things to read off that card:
   `terminalName` to `os.hostname()`. `uniqueDisplayName`, called from
   `handleHubClientHello`, appends the `@<6 hex>` stub only when the *agent instance*
   differs — i.e. exactly when they are genuinely two terminals — and audits every
-  collision as `display_name_collision`. These two are siblings with no paired record, so
-  the name they send is used; for a device the hub has already paired, the locally stored
-  `deviceName` is authoritative and the name on the wire is ignored.
+  collision as `display_name_collision`. The hub's own name counts as taken too, which is
+  why `web` (the client) gets the suffix here rather than `api` (the hub). These two are
+  siblings with no paired record, so the name they send is used; for a device the hub has
+  already paired, the locally stored `deviceName` is authoritative and the name on the wire
+  is ignored. A third terminal of the same device collides with that stub in turn — siblings
+  share the fingerprint, so the `@<6 hex>` alone repeats — and is disambiguated further, to
+  `mac-mini@a1b2c3-2`, then `-3`, and so on.
 
 To avoid the suffix, name them at launch. `--link-name` wins over `link.json`'s
 `terminalName`, which wins over `os.hostname()`; there is still no slash command to set it:

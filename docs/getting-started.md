@@ -434,9 +434,12 @@ it the same way it reports any other:
 Could not rejoin "backend" at 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF, but the host presented CC:DD:...:EE that is not the one stored for it (TLS DEPTH_ZERO_SELF_SIGNED_CERT)
 ```
 
-Nothing was sent. No invite, diff or file leaves the machine on this path. The card goes to
-`Blocked`, and `hub_pin_mismatch` is audited with both fingerprints. Compare the fingerprints
-before doing anything else:
+No invite, diff or file leaves the machine on this path — only the TLS handshake runs, which
+already sends this machine's own certificate before the failure is known. The card goes to
+`Blocked` (until you stand down with `/link off` or choose another room — see
+[troubleshooting.md#getting-out-of-blocked](troubleshooting.md#getting-out-of-blocked)), and
+`hub_pin_mismatch` is audited with both fingerprints. Compare the fingerprints before doing
+anything else:
 
 ```
 /link devices show mac-mini

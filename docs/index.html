@@ -337,7 +337,7 @@
       <span class="pill"><b>TLS 1.3</b> mutual auth, SPKI pinned</span>
       <span class="pill"><b>deny</b> by default, capability gated</span>
       <span class="pill"><b>MCP</b> Claude Code, Codex CLI</span>
-      <span class="pill"><b>441</b> tests, macOS + Linux</span>
+      <span class="pill"><b>478</b> tests, macOS + Linux</span>
     </div>
   </div>
 </header>
@@ -1152,9 +1152,14 @@ Revoke every live command grant: /link revoke</pre>
         <td>Stop. Confirm out of band before <code>/link devices remove</code></td>
       </tr>
       <tr>
-        <td><code>[Access Denied] Permission denied: "…" is explicitly denied</code></td>
+        <td><code>RPC execution error…</code> / <code>Compact request declined…</code> / <code>File transfer failed: Permission denied: "…" is explicitly denied</code></td>
         <td>Working as designed — capabilities start closed</td>
         <td><code>/link devices allow &lt;device&gt; &lt;capability&gt;</code></td>
+      </tr>
+      <tr>
+        <td>A <code>link_send</code> to a peer that denies you <code>message</code> just vanishes — no error, no reply</td>
+        <td>Working as designed — a chat/status refusal is audited only, never answered (it would loop if it were)</td>
+        <td>Check <em>their</em> <code>~/.omp/audit.log</code> for <code>authorization_denied</code>, or have them <code>/link devices allow &lt;you&gt; message</code></td>
       </tr>
       <tr>
         <td>A received file is not in the repo</td>

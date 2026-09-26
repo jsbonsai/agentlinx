@@ -301,29 +301,52 @@ frame exists.
 `/fingerprint mismatch|pinning mismatch/i`. Both `hub_pin_mismatch` wordings match: the
 post-handshake refusal (`SPKI fingerprint mismatch: expected X`) and the chain-trust refusal on
 a remembered host (`SPKI fingerprint mismatch: expected X, but the host presented Y … (TLS
-CODE)`). A validity-period failure (`CERT_HAS_EXPIRED`, `CERT_NOT_YET_VALID`) and a plain
-transport error are deliberately excluded from the second wording — the same certificate past
-its date, or an unreachable host, is not a different host — and reach the card as an ordinary
-connection failure instead.
+CODE)`). The second wording's rule is about the **key**, not the date: when the certificate the
+host presented can be read, its key decides whatever the TLS code says, so an impostor's key
+wrapped in an expired or not-yet-valid certificate (`CERT_HAS_EXPIRED`, `CERT_NOT_YET_VALID`)
+still reaches this wording and the Blocked card — OpenSSL can report the validity-period code
+instead of a chain-trust one once a key mismatch is also involved. Only the **pinned key's own**
+certificate merely being past its date, or a plain transport error with no certificate to read
+at all, is excluded and reaches the card as an ordinary connection failure instead.
 
 Whichever wording you got, it means: **do not proceed until you have compared fingerprints.**
+
+### Getting out of `Blocked`
+
+The Blocked card offers `/link off` as "stand down". That, `/link create <name>`, and
+`/link join <ip:port>` naming or picking an address all end the block — it belongs to the
+specific room that mismatched, not to the terminal, so standing down or choosing a different
+room clears it. Retrying the *same* remembered room with `/link on` keeps the block until that
+room verifies; nothing auto-retries it for you. If you land on an old build where `/link off`
+still reports `Left the room` while the card stays Blocked, or `/link create` hosts a room the
+status line still calls Blocked, that was a bug (fixed in review round 4) — upgrade rather than
+restarting the terminal as a workaround.
 
 ---
 
 ## "Access Denied" and permission denials
 
-A denial always answers in the request's own protocol shape (`sendDenial`), so you learn
-immediately instead of waiting out a timeout.
+`sendDenial` answers only a frame that is itself waiting for an answer: `link_exec`,
+`link_compact` and `link_send_file` are correlated requests, so a denial reaches you
+immediately, in the request's own protocol shape, instead of you waiting out a timeout.
 
 | You did | You get back | Rendered as |
 |---|---|---|
 | `link_exec` any inspection action | `rpc_response{error}` | `RPC execution error on "<peer>": Permission denied: action requires "<cap>" capability, which is not granted to this device` |
 | `link_compact` | `compact_response{reason}` | `Compact request declined by "<peer>": Permission denied: …` |
 | `link_send_file` | `file_ack{error}` | `File transfer failed: Permission denied: …` |
-| `link_send`, or a `status_update` | `chat{text}` | `[<peer>] [Access Denied] Permission denied: action requires "message" capability, which is not granted to this device` |
 
-The literal `[Access Denied]` prefix is the fallback arm of `sendDenial`, used for frame
-types that have no reply shape of their own — chat, direct messages, status updates.
+`link_send`, and the automatic `status_update` broadcast, are **not** answered at all when the
+receiver refuses them. A chat or direct message that a peer's gate declines to relay to its
+model gets no reply frame — you get no error, no "sent" confirmation either way, and the
+send itself still reports success, because it only confirms the hub accepted the frame for
+relay. The refusal exists only as an `authorization_denied` line in the *receiving* machine's
+own audit log (below). This is deliberate: answering those with a denial chat is what a round-4
+fix removed — addressed back to the sender, that denial was itself a `message`-gated chat, so
+two clients that had each denied their hub's `message` capability refused each other's refusals
+in an unbounded loop. `link_exec`, `link_compact` and `link_send_file` are unaffected: every
+answer they get is a correlated response (`rpc_response`, `compact_response`, `file_ack`), which
+no gate refuses, so there is nothing to loop.
 
 ### Cause
 
@@ -349,12 +372,17 @@ Two distinct reason strings mean two different things:
   connection authenticated but the paired-device record was removed underneath it.
   Reconnect.
 
-**Asking a peer that is not the hub?** The request is relayed, and the receiver checks its
-own record of **your** device — not its record of the hub. If it has none, the request is
-refused (and audited `authorization_denied` there) however much the hub itself is allowed.
-The two devices need a paired record of each other, which only a direct pairing creates:
-one of them hosts a room, the other joins it and is approved. Terminals on one machine never
-need this ([../SECURITY.md](../SECURITY.md) §2).
+**Asking a peer that is not the hub?** The request is relayed, and it has to clear **two**
+records on the receiver: its own record of the **hub** first (the ordinary gate every frame
+clears — a refusal here is audited against the hub's principal, and shows up even when the hub
+itself has every capability you would expect), and then its own record of **you**, the origin
+the hub attested. Either one missing refuses the request (audited `authorization_denied`
+against whichever record failed it), however much the other side is allowed. The two devices
+need a paired record of each other, which only a direct pairing creates: one of them hosts a
+room, the other joins it and is approved — and the receiver's record of the hub must separately
+allow the capability too. Terminals on one machine skip all of this only when the hub relaying
+the request is also that same device; through a foreign hub a sibling is checked the same way as
+any other peer ([../SECURITY.md](../SECURITY.md) §2).
 
 ### Fix
 
