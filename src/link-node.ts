@@ -2690,6 +2690,21 @@ export class LinkNode {
           error: res.error,
           ts: Date.now(),
         } as FileAckMsg);
+
+        // A client that received a file must be able to say so. Until now only the hub's receive
+        // path audited this, so a file landing on a client terminal left no receipt on that
+        // machine: `/link shared` there showed nothing, and the quarantine directory was the only
+        // evidence that anything arrived at all. The claim is "a file transfer shows up on both
+        // surfaces", so both surfaces record it.
+        if (res.ok) {
+          appendAuditLog({
+            type: "file_transfer_received",
+            timestamp: Date.now(),
+            transferId: chunk.transferId,
+            from: chunk.from,
+            finalPath: res.finalPath,
+          });
+        }
       }
       return;
     }
