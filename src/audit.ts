@@ -57,6 +57,7 @@ export type AuditEventType =
   | "local_sibling_admitted"
   | "display_name_collision"
   | "device_revoked"
+  | "outbound_state_dir_refused"
   | "permissions_updated"
   | "paired_store_reset"
   | "hub_pin_mismatch"

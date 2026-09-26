@@ -103,6 +103,14 @@ export function getAllRegisteredWorkspaces(): WorkspacePolicy[] {
   return Array.from(registeredWorkspaces.values());
 }
 
+/**
+ * `additionalAllowedRoots` widens the set of directories an outbound transfer may read.
+ * Treat it as a loaded gun: every root passed here is fully exfiltrable through
+ * `link_send_file`, and `SENSITIVE_PATTERNS` is extension- and well-known-name-based, so it
+ * does NOT catch files this project itself writes into its state root (`paired-devices.json`,
+ * `audit.log`, `link.json`, archived stores). Never pass the omp-link state root. Callers
+ * should pass nothing unless they have proved the root holds no credentials.
+ */
 export function validateOutboundFile(
   workspaceRoot: string,
   requestedPath: string,

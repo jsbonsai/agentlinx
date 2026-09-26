@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
@@ -14,6 +15,7 @@ import {
   NO_PERMISSIONS,
   FULL_PERMISSIONS,
   getOrCreateDeviceIdentity,
+  getOmpDir,
   loadPairedDevices,
   savePairedDevice,
   removePairedDevice,
@@ -160,6 +162,20 @@ const CLOSE_CODE_SUPERSEDED = 4409;
  * process. Some reasons quote peer-supplied text (an unrecognised message type), so every close
  * in this file goes through `closeSocket`.
  */
+/**
+ * `getOmpDir()` resolves the state root from the environment and may throw if nothing can be
+ * resolved. Outbound-path defence must not be the thing that crashes a send, so failures here
+ * resolve to "no extra root to protect" — the workspace containment check in
+ * `validateOutboundFile` still applies.
+ */
+function safeGetOmpDir(): string | null {
+  try {
+    return getOmpDir();
+  } catch {
+    return null;
+  }
+}
+
 function truncateCloseReason(reason: string): string {
   if (Buffer.byteLength(reason, "utf8") <= 123) return reason;
   const head = Buffer.from(reason, "utf8").subarray(0, 120).toString("utf8").replace(/\uFFFD+$/, "");
@@ -2818,10 +2834,49 @@ export class LinkNode {
   }
 
   public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string }> {
+    // The state root is deliberately NOT an allowed outbound source. It holds
+    // `paired-devices.json` (every device's principal, SPKI, X.509 certificate, permission set
+    // and last address), `audit.log` (every grant, exec command and denial) and `link.json`
+    // (room records with hub fingerprints and endpoints) — and none of those names match
+    // `SENSITIVE_PATTERNS`, which is extension- and well-known-file based. Passing the state
+    // root through `additionalAllowedRoots` made `link_send_file ~/.omp/audit.log` a successful
+    // transfer of the security receipt, and `paired-devices.json` a transfer of the whole trust
+    // graph, from a surface a prompt injection can drive (any agent turn, and MCP).
+    // Workspace confinement is the control here; widening it to the secrets directory removes it
+    // at exactly the wrong place.
+    const stateRoots: string[] = [];
+    for (const root of [this.customOmpDir, safeGetOmpDir()]) {
+      if (!root) continue;
+      try { stateRoots.push(fs.realpathSync(root)); } catch { stateRoots.push(path.resolve(root)); }
+    }
+    const resolvedRequest = path.resolve(this.workspaceRoot, filePath || "");
+    // Check the literal path and the symlink-resolved one: a link planted in the workspace that
+    // points at the state directory must be refused as surely as the absolute path is.
+    const candidates = new Set<string>([resolvedRequest]);
+    try { candidates.add(fs.realpathSync(resolvedRequest)); } catch {}
+    for (const root of stateRoots) {
+      for (const candidate of candidates) {
+        if (candidate === root || candidate.startsWith(root + path.sep)) {
+          appendAuditLog({
+            type: "outbound_state_dir_refused",
+            timestamp: Date.now(),
+            roomId: this.roomId,
+            to,
+            stateRoot: root,
+            requested: filePath,
+          });
+          return {
+            ok: false,
+            error: `Outbound transfer from the omp-link state directory (${root}) is forbidden: it holds paired-device records, the audit log and room configuration.`,
+          };
+        }
+      }
+    }
+
     const outboundCheck = validateOutboundFile(
       this.workspaceRoot,
       filePath,
-      this.customOmpDir ? [this.customOmpDir] : [],
+      [],
     );
     if (!outboundCheck.allowed) {
       return { ok: false, error: outboundCheck.reason };

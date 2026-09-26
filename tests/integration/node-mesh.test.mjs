@@ -190,7 +190,9 @@ describe("OMP-LINK v5 Integration: Loopback Mesh & Node Coordination", () => {
   });
 
   test("Streaming file transfer with SHA-256 direct-to-disk verification", async () => {
-    const srcFile = path.join(clientDir, "transfer-source.dat");
+    // Sourced from the shared workspace: since F5 the node's own state directory is a forbidden
+    // outbound source, and a transfer test must not depend on that being allowed.
+    const srcFile = path.join(workspaceDir, "transfer-source.dat");
     const testData = crypto.randomBytes(256 * 1024); // 256KB = 4 chunks
     fs.writeFileSync(srcFile, testData);
 
@@ -240,7 +242,7 @@ describe("OMP-LINK v5 Integration: Loopback Mesh & Node Coordination", () => {
   });
 
   test("Hub can stream file to client terminal with quarantine direct-to-disk verification", async () => {
-    const srcFile = path.join(hubDir, "hub-to-client.dat");
+    const srcFile = path.join(workspaceDir, "hub-to-client.dat");
     const testData = crypto.randomBytes(128 * 1024); // 128KB = 2 chunks
     fs.writeFileSync(srcFile, testData);
 
