@@ -33,6 +33,7 @@ import { getVersion } from "./command-registry.mjs";
 import { getCurrentRoom, getTimings, loadConfig, type RoomRecord } from "./config.js";
 import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
+import { MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 
 // ── Protocol constants ───────────────────────────────────────────────────────
 
@@ -567,6 +568,14 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         } else if (!roster.some((t) => t.name === to)) {
           const names = roster.map((t) => t.name).join(", ") || "none";
           return errorResult(`No agent named "${to}" is on the link, so nothing was sent. Reachable now: ${names}.`);
+        }
+        // Refuse on the tool boundary rather than truncating or dropping silently: the caller
+        // must not believe a partial payload was delivered.
+        if (message.length > MAX_PEER_MESSAGE_LENGTH) {
+          return errorResult(
+            `Nothing was sent: the message is ${message.length} characters and the limit is `
+            + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
+          );
         }
         return node.sendMessage(to, message)
           ? textResult(`Message sent to "${to}".`)

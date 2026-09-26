@@ -46,6 +46,7 @@ import {
   parseWireMessage,
   sanitizePeerText,
   sanitizeDisplayName,
+  MAX_PEER_MESSAGE_LENGTH,
   HANDSHAKE_MESSAGE_TYPES,
 } from "./protocol-schema.js";
 
@@ -2817,6 +2818,19 @@ export class LinkNode {
   // ── Operations & Helper Methods ───────────────────────────────────────────
 
   public sendMessage(to: string, text: string): boolean {
+    // Refuse an oversized payload here rather than writing it to the socket to be truncated on
+    // the way through, or dropped by the peer's frame cap while this side reports success.
+    if (typeof text !== "string" || text.length > MAX_PEER_MESSAGE_LENGTH) {
+      appendAuditLog({
+        type: "message_too_long",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        to,
+        length: typeof text === "string" ? text.length : 0,
+        limit: MAX_PEER_MESSAGE_LENGTH,
+      });
+      return false;
+    }
     const isBroadcast = to === "*";
     // Resolve the name to a principal here, so the frame carries the identity the caller meant
     // rather than a label another peer could be holding.

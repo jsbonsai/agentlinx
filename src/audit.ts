@@ -88,6 +88,8 @@ export type AuditEventType =
   | "file_ack_unresolvable_responder"
   // Transfers
   | "file_transfer_received"
+  // Outbound payload limits
+  | "message_too_long"
   // Node lifecycle
   | "hub_started"
   | "hub_start_failed"

@@ -55,7 +55,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
-import { sanitizePeerText } from "./src/protocol-schema.js";
+import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
   readAuditLogs,
@@ -911,6 +911,21 @@ export default function (pi: ExtensionAPI) {
             reachable: otherTerminals().map((t) => t.name),
           });
         }
+      }
+
+      // Refuse on the tool boundary. Silently truncating a payload the sender believed was
+      // delivered is the worse failure: the receiver would hold a partial message with no flag.
+      if (typeof params.message === "string" && params.message.length > MAX_PEER_MESSAGE_LENGTH) {
+        return textResult(
+          `Nothing was sent: the message is ${params.message.length} characters and the limit is `
+          + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
+          {
+            to: params.to,
+            error: "message_too_long",
+            length: params.message.length,
+            limit: MAX_PEER_MESSAGE_LENGTH,
+          },
+        );
       }
 
       const success = linkNode!.sendMessage(params.to, params.message);

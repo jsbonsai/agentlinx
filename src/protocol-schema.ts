@@ -271,7 +271,23 @@ export function sanitizeDisplayName(name: string): string | null {
 
 /** Peer-supplied free text that ends up on an operator's screen or in a model's context. */
 const PEER_TEXT_FIELDS = ["error", "reason", "text"] as const;
+/** Tight bound on `error`/`reason`: these are rendered straight into a terminal. */
 const MAX_PEER_TEXT_LENGTH = 2_000;
+/**
+ * `text` is the agent-to-agent payload channel (`link_send`), not an operator receipt, so it
+ * gets a wider bound. The old single 2 000-char ceiling ate 3 KB of a 5 KB message with no
+ * signal at either end — the sender was told "Message sent", the receiver held a partial
+ * payload with no `truncated` flag. Still far below the 2 MiB frame cap.
+ */
+export const MAX_PEER_MESSAGE_LENGTH = 64_000;
+
+/** Strip control characters and ANSI escapes. Never throws. */
+function stripControlChars(value: string): string {
+  return value
+    .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "")
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, "");
+}
 
 /**
  * Strip control characters and ANSI escapes, and bound the length. Never throws.
@@ -280,12 +296,33 @@ const MAX_PEER_TEXT_LENGTH = 2_000;
  * strings that arrive inside an `rpc_request`'s `params` bag and are written straight into the
  * audit log. Anything a peer authored that can reach a terminal must pass through here.
  */
-export function sanitizePeerText(value: string): string {
-  return value
-    .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "")
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, "")
-    .slice(0, MAX_PEER_TEXT_LENGTH);
+export function sanitizePeerText(value: string, maxLength = MAX_PEER_TEXT_LENGTH): string {
+  return stripControlChars(value).slice(0, maxLength);
+}
+
+/**
+ * Sanitise and bound a field, reporting whether anything was lost.
+ *
+ * Truncation must never be silent. A receiver holding a partial payload has to be able to see
+ * it is partial, and a sender that was promised delivery must not be told "sent" about a
+ * message the wire cut down. The marker is appended after the bound so the reader can tell how
+ * much was there.
+ */
+export function sanitizePeerTextReporting(
+  value: string,
+  maxLength = MAX_PEER_TEXT_LENGTH,
+): { text: string; truncated: boolean } {
+  const clean = stripControlChars(value);
+  if (clean.length <= maxLength) return { text: clean, truncated: false };
+  return {
+    text: `${clean.slice(0, maxLength)}\n…[truncated from ${clean.length} characters]`,
+    truncated: true,
+  };
+}
+
+/** The bound that applies to a given frame-level peer text field. */
+export function peerTextLimitFor(field: string): number {
+  return field === "text" ? MAX_PEER_MESSAGE_LENGTH : MAX_PEER_TEXT_LENGTH;
 }
 
 export function parseWireMessage(
@@ -430,7 +467,7 @@ export function parseWireMessage(
   for (const field of PEER_TEXT_FIELDS) {
     const value = obj[field];
     if (typeof value === "string") {
-      obj[field] = sanitizePeerText(value);
+      obj[field] = sanitizePeerTextReporting(value, peerTextLimitFor(field)).text;
     } else if (value !== undefined) {
       delete obj[field];
     }
