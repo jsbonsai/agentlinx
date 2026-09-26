@@ -96,13 +96,28 @@ import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog } from "./audit.js";
 import { startUdpDiscoveryResponder, getNetworkInfo, DEFAULT_PORT } from "./discovery.js";
-import { type LinkTimings, getTimings } from "./config.js";
+import {
+  getTimings,
+  isLoopbackBind,
+  loadConfig,
+  loopbackOnlyNotice,
+  resolveBindPlan,
+  LOOPBACK_BIND_HOST,
+  type BindPlan,
+  type LinkTimings,
+  type NetworkMode,
+} from "./config.js";
 
 export interface LinkNodeOptions {
   customOmpDir?: string;
   port?: number;
+  /**
+   * Explicit bind address. Setting it is itself the opt-in to non-loopback reach: with no
+   * `networkMode` supplied, a named address means `lan`. See `resolveBindPlan` in `config.ts`.
+   */
   bindHost?: string;
-  networkMode?: "lan" | "tailscale" | "loopback";
+  /** `loopback` when unset (F15). `lan` and `tailscale` bind exactly as before. */
+  networkMode?: NetworkMode;
   terminalName?: string;
   sessionId?: string;
   /** Opaque room identity. Generated when hosting a new room; supplied when rejoining a known one. */
@@ -254,7 +269,16 @@ export class LinkNode {
   public terminalName: string;
   public port: number;
   public bindHost: string;
-  public networkMode: "lan" | "tailscale" | "loopback";
+  public networkMode: NetworkMode;
+  /** True when this node's bind address admits connections from this machine only. */
+  public get loopbackOnly(): boolean {
+    return isLoopbackBind(this.bindHost);
+  }
+  /**
+   * How `bindHost`/`networkMode` were decided and why, kept so `status` and `doctor` can name
+   * the source instead of guessing. Resolved once, in the constructor, from every channel.
+   */
+  public readonly bindPlan: BindPlan;
   public customOmpDir?: string;
   public allowRemoteExec: boolean;
   public workspaceRoot: string;
@@ -375,8 +399,18 @@ export class LinkNode {
     // `?? `, not `||`: port 0 means "bind an ephemeral port", and startHub() writes the real
     // port back to this.port once listening.
     this.port = options.port ?? DEFAULT_PORT;
-    this.bindHost = options.bindHost || "0.0.0.0";
-    this.networkMode = options.networkMode || "lan";
+    // F15: the default bind is loopback. One resolver, in `config.ts`, weighs the programmatic
+    // option, the `--bind` launch flag, the environment and `link.json` so no entry point can
+    // disagree about what "unset" means. Reading the config file here is deliberate: an
+    // embedder that passes nothing gets the safe answer from the lowest layer, not a courtesy
+    // extended by the extension above it.
+    this.bindPlan = resolveBindPlan({
+      networkMode: options.networkMode,
+      bindHost: options.bindHost,
+      config: loadConfig(this.customOmpDir).config,
+    });
+    this.networkMode = this.bindPlan.networkMode;
+    this.bindHost = this.bindPlan.bindHost;
     // Strip format characters from our own name so the key we route by is the string every hub
     // will render and store: `handleHubClientHello` sanitises the hello we send, so an invisible
     // override in the local name would otherwise leave us addressed by one string locally and
@@ -605,7 +639,7 @@ export class LinkNode {
       }
       this.bindHost = net.tailscaleIp;
     } else if (this.networkMode === "loopback") {
-      this.bindHost = "127.0.0.1";
+      this.bindHost = LOOPBACK_BIND_HOST;
     }
 
     const tlsOptions = getServerTlsOptions(this.identity);
@@ -744,6 +778,13 @@ export class LinkNode {
           bindHost: this.bindHost,
           networkMode: this.networkMode,
         });
+        // Said once, here, because this is the one moment that knows what it actually bound to.
+        // `status` and `doctor` repeat the same sentence from the same helper; a peer-facing
+        // error is never this one — a peer that cannot connect has no route, and telling it why
+        // would be a map of the operator's topology.
+        if (isLoopbackBind(this.bindHost)) {
+          this.onNotification?.(loopbackOnlyNotice(this.bindHost, this.port), "warning");
+        }
         resolve();
       });
     });

@@ -325,6 +325,18 @@ address explicitly:
 /link join 100.94.12.7:9900
 ```
 
+And before chasing a peer that "cannot see" your hub, check which mode it is actually in:
+with no `network` in `link.json` and no `--bind`, the mode is **`loopback`** and the hub
+binds `127.0.0.1` — no other machine can reach it, by design (F15, `SECURITY.md` §10).
+`omp-link doctor` prints the mode and which channel chose it.
+
+| Mode | Binds | LAN peers | Tailnet peers | In-agent `scan` looks at |
+|---|---|---|---|---|
+| unset / `loopback` (default) | `127.0.0.1` | no | no | loopback only |
+| `lan` | `0.0.0.0` (or `--bind`) | yes | yes (routing permitting) | loopback + LAN UDP |
+| `tailscale` | this host's `100.x` | no | yes | loopback + Tailnet |
+| `--bind <addr>` with no mode | that address | depends on the address | depends on the address | `lan` sweep |
+
 ---
 
 ## (d) The hosting terminal exits

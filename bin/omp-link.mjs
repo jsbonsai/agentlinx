@@ -80,6 +80,48 @@ function resolveOmpDir() {
   return ompDir;
 }
 
+/**
+ * Mirrors `normalizeNetworkMode()` / `resolveBindPlan()` in `src/config.ts`. This launcher runs
+ * under bare `node` and cannot import TypeScript, so the ladder is restated here — and it must
+ * agree. F15 made the default `loopback`; a reader that assumed `lan` would tell an operator a
+ * hub is reachable off the machine when it is not.
+ */
+const NETWORK_MODES = ["loopback", "lan", "tailscale"];
+const DEFAULT_NETWORK_MODE = "loopback";
+
+function normalizeNetworkMode(value) {
+  if (typeof value !== "string") return null;
+  const lowered = value.trim().toLowerCase();
+  return NETWORK_MODES.includes(lowered) ? lowered : null;
+}
+
+function readLinkConfig() {
+  try {
+    const file = join(resolveOmpDir(), "link.json");
+    if (!existsSync(file)) return null;
+    return JSON.parse(readFileSync(file, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Same precedence as `resolveBindPlan`: environment, then `link.json`, then the default. */
+function effectiveNetworkMode(config) {
+  return normalizeNetworkMode(process.env.OMP_LINK_NETWORK)
+    || normalizeNetworkMode(config?.network)
+    || DEFAULT_NETWORK_MODE;
+}
+
+function describeNetworkMode(value) {
+  const mode = normalizeNetworkMode(value);
+  if (mode) {
+    return mode === "loopback"
+      ? "loopback (this machine only)"
+      : `${mode} (reachable from other machines)`;
+  }
+  return `${DEFAULT_NETWORK_MODE} (default: other machines cannot join — "network" is unset or not one of ${NETWORK_MODES.join(", ")})`;
+}
+
 function resolveTailscaleBin() {
   const candidates = [
     "tailscale",
@@ -439,7 +481,7 @@ async function runStatus(flags) {
     emit("  [verbose]");
     emit(`    config file     ${configPath}${existsSync(configPath) ? "" : " (absent)"}`);
     emit(`    terminal name   ${config?.terminalName || "(hostname)"}`);
-    emit(`    network mode    ${config?.network || "lan"}`);
+    emit(`    network mode    ${describeNetworkMode(config?.network)}`);
     for (const room of rooms) {
       if (!room || typeof room !== "object") continue;
       emit(`    room ${String(room.roomId).slice(0, 8)}…  "${room.label}" at ${room.endpoint}`);
@@ -632,6 +674,9 @@ async function runDoctor(flags) {
     return { path, state, target };
   });
 
+  const linkConfig = readLinkConfig();
+  const networkMode = effectiveNetworkMode(linkConfig);
+
   const report = {
     version: VERSION,
     repoDir: REPO_DIR,
@@ -642,6 +687,11 @@ async function runDoctor(flags) {
     ompDirExists: existsSync(ompDir),
     agentBin,
     tailscaleBin,
+    // F15: the default is loopback. Reported from the same ladder the hub used to decide, so
+    // `doctor` cannot describe a bind that is not in force.
+    networkMode,
+    defaultNetworkMode: DEFAULT_NETWORK_MODE,
+    networkModeSource: normalizeNetworkMode(process.env.OMP_LINK_NETWORK) ? "env" : (normalizeNetworkMode(linkConfig?.network) ? "config" : "default"),
     identityFiles,
     symlinks,
     localHub: local.reachable
@@ -670,6 +720,11 @@ async function runDoctor(flags) {
   emit(`  state dir         ${report.ompDir}${report.ompDirExists ? "" : "  (missing)"}`);
   emit(`  agent binary      ${report.agentBin || "(not found: install omp or set OMP_BIN)"}`);
   emit(`  tailscale         ${report.tailscaleBin || "(not found)"}`);
+  emit(`  network mode      ${describeNetworkMode(linkConfig?.network)}${normalizeNetworkMode(process.env.OMP_LINK_NETWORK) ? " (OMP_LINK_NETWORK)" : ""}`);
+  if (networkMode === "loopback") {
+    emit("                      To allow LAN peers set networkMode lan (\"network\": \"lan\" in link.json)");
+    emit("                      or pass --bind <addr> when launching the terminal.");
+  }
   emit("");
   emit("  identity:");
   for (const file of identityFiles) {

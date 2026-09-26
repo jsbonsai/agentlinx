@@ -101,13 +101,40 @@ Start the agent normally, then inside it:
 ```
 
 ```
+Hosting room "backend" on 127.0.0.1:9900.
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
+No peer is admitted until you approve it. Share access with /link invite.
+```
+
+**That is the default, and it is deliberate.** A hub listens on loopback until you opt in, so
+nothing on your LAN can reach a hub you started by accident (finding F15; `SECURITY.md` §10).
+
+To let machine B in, opt in **before** hosting — either permanently, in
+`~/.omp/link.json`:
+
+```json
+{ "network": "lan" }
+```
+
+or for one launch:
+
+```bash
+omp --link --bind 0.0.0.0        # every interface
+omp --link --bind 192.168.1.42 # one address; naming it is itself the opt-in
+```
+
+The mode is read once when the terminal starts, so restart it after editing the file. Hosting
+again in `lan` mode:
+
+```
 Hosting room "backend" on 192.168.1.42:9900.
 No peer is admitted until you approve it. Share access with /link invite.
 ```
 
 The IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only collects
 non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint reads
-`127.0.0.1:9900`.
+`127.0.0.1:9900`. In `tailscale` mode the hub binds the `100.x` address instead.
 
 Check the card:
 
@@ -120,9 +147,16 @@ Link · Hosting, no other agents
 Room          backend
 This agent    mac-mini · omp-link (this)
 Other agents  0
-Network       lan · hosting 192.168.1.42:9900 · SPKI verified
+Network       lan · hosting 192.168.1.42:9900
+Verification  0 peers admitted after SPKI pinning
+```
 
-  /link peers   /link shared   /link off
+A loopback hub says so on the same line, in the same sentence it printed at startup:
+
+```
+Network       loopback · hosting 127.0.0.1:9900
+              Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN
+              peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
 ```
 
 `create` always creates. It never joins something it discovered
@@ -337,20 +371,25 @@ answers `/status` as an omp-link hub; otherwise it refuses:
 `/link join` with no argument:
 
 ```
-No hubs responded. Give an address: /link join <ip:port>
+No hubs responded. Give an address: /link join <ip:port> This terminal scans loopback only
+while networkMode is unset; set "network": "lan" or "tailscale" in link.json (or pass
+--bind <addr>) to look further.
 ```
 
 `/link scan`:
 
 ```
-No hubs responded on lan.
+No hubs responded on loopback. This terminal scans loopback only while networkMode is unset;
+set "network": "lan" or "tailscale" in link.json (or pass --bind <addr>) to look further.
 ```
 
-The `lan` in that sentence is the active `networkMode`. In `lan` mode
+The word after "on" is the active `networkMode`, and **unset means `loopback`** — the F15
+default, so a fresh terminal looks no further than its own machine. In `lan` mode
 `discoverAllHubs` probes loopback and does a UDP broadcast sweep but **skips Tailscale**;
 in `tailscale` mode it probes loopback and Tailnet peers but **skips the LAN sweep**
 (`src/discovery.ts`, step 2 and step 3 guards). Mode comes from `network` in
-`<OMP_DIR>/link.json`. From a shell, `omp-link scan` always probes all three:
+`<OMP_DIR>/link.json`, overridable by `OMP_LINK_NETWORK` or `--bind`. From a shell,
+`omp-link scan` always probes all three:
 
 ```
 No omp-link hub answered /status (1 endpoint(s) probed).

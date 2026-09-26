@@ -61,6 +61,31 @@ Instead of requiring external servers, `omp-link` uses an autonomous peer-host m
 2. **Local Terminal Multiplexing**: If you open multiple terminal windows on the same laptop, subsequent terminals automatically detect the local host on port 9900 and join as clients without port collision errors.
 3. **Link in a Single Command**: You don't manage IP tables or firewalls. Start your terminals and run `/link on` or `/link scan` to coordinate your machines into a unified swarm.
 
+### Who can reach your hub: loopback until you say otherwise
+
+**A hub listens on `127.0.0.1` by default.** Other machines cannot join until you opt in.
+Reaching a hub from across the LAN or the Tailnet is a decision someone made, not a side effect
+of a default nobody read (`SECURITY.md` §10, finding F15).
+
+| You want | You set |
+|---|---|
+| This machine only (the default) | nothing — `networkMode` is `loopback` |
+| Reachable on the local LAN | `"network": "lan"` in `~/.omp/link.json`, or `--bind 0.0.0.0` |
+| Reachable on a specific interface | `--bind 192.168.1.10` (naming an address is itself the opt-in) |
+| Reachable over the Tailnet only | `"network": "tailscale"` |
+
+Precedence is `LinkNode` option → `--bind` / `OMP_LINK_BIND` → `OMP_LINK_NETWORK` → `link.json`
+→ default, resolved in one function (`resolveBindPlan` in `src/config.ts`) so no entry point can
+disagree about what "unset" means. When a hub comes up loopback-only it says so once at startup,
+and repeats it in `/link status` and `/link doctor`:
+
+```
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
+```
+
+`lan`, `tailscale` and an explicit `--bind` behave exactly as they did before this change.
+
 ---
 
 ## Consolidated Slash Command Interface
@@ -77,7 +102,7 @@ Every command is defined once in `src/command-registry.mjs`, which is what the a
 | **`/link create`** | `/link create <name>` | **Host**: always creates a new room under `<name>`. It never silently joins something it discovered. |
 | **`/link join`** | `/link join [endpoint\|invite]` | **Connect**: join an existing room by endpoint or invite. Never creates one. *(Alias: `/link-join`)* |
 | **`/link end`** | `/link end` | **Stop hosting for everyone** (hub only): names the peers that will be dropped, then disconnects them. |
-| **`/link scan`** | `/link scan` | **Discovery**: probe loopback, LAN broadcast and Tailnet for reachable hubs. Results are unverified candidates — discovery is not trust. |
+| **`/link scan`** | `/link scan` | **Discovery**: probe for reachable hubs within the active `networkMode` — loopback only while that mode is unset. Results are unverified candidates — discovery is not trust. |
 | **`/link peers`** | `/link peers` | **Roster**: connected terminals with their workspace and the capabilities this machine granted each one. No agent state or token usage — the mesh does not carry either. |
 | **`/link invite`** | `/link invite` | **One-time pairing**: single-use invite code (2 minutes) for a new device. Lives in this process only — it dies with the hosting terminal. |
 | **`/link accept` / `/link deny`** | `/link accept <id> <code>`<br>`/link deny <id>` | **Pairing governance**: the 4-word SAS code is **required** — approving without one fails closed. |
@@ -340,6 +365,7 @@ On **every machine**, run:
 omp
 ```
 - With the `--link` launch flag, `omp-link` resumes the remembered room at startup (loopback probe for a sibling hub, then the stored endpoint). Without `--link` it does nothing until you run a `/link` command — it never probes, joins or hosts on its own.
+- **A hub you start is loopback-only unless you opted in.** To join from another machine, set `"network": "lan"` (or `"tailscale"`) in `~/.omp/link.json`, or launch with `--bind <addr>`. See [Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise).
 - A discovered hub is a **candidate**: joining pins its SPKI on first pairing, and only a paired, authenticated peer is shown as active.
 - With nothing reachable it hosts a room itself. Type `/link` for the status card.
 
@@ -353,8 +379,8 @@ Outside OMP, these CLI commands are available:
 |---|---|
 | `omp-link` | Launch OMP/Pi with the extension loaded; all extra arguments are forwarded untouched. |
 | `omp-link status` | Terminal view: state dir, cached hub, and whether a local hub answers `/status`. |
-| `omp-link scan` | Probe loopback, LAN broadcast and Tailnet over HTTPS. Results are printed as **unverified**. |
-| `omp-link doctor` | Measured diagnostics: node version, identity file modes, install symlinks, port ownership. |
+| `omp-link scan` | Probe loopback, LAN broadcast and Tailnet over HTTPS — always all three, regardless of `networkMode`. Results are printed as **unverified**. |
+| `omp-link doctor` | Measured diagnostics: node version, identity file modes, install symlinks, effective network mode and port ownership. |
 | `omp-link shared` | Sharing receipt rendered from `audit.log`. |
 | `omp-link cleanup [--apply]` | Preview link-owned leftovers; changes nothing without `--apply`. A listening hub is only stopped when ownership is proven over `/status` **and** you confirm. |
 | `omp-link update` | `git pull --rebase --autostash`, reinstall dependencies, re-run `setup.sh`. |
@@ -363,6 +389,11 @@ Outside OMP, these CLI commands are available:
 | `omp-link-mcp` | MCP stdio server for Claude Code, Codex CLI and other MCP hosts. Launched by the host, not by hand; `--name` sets the mesh display name, `--omp-dir` the state root ([docs/mcp.md](docs/mcp.md)). |
 
 Global flags: `--json` for machine-readable output, `--no-input` to refuse instead of prompting, `--yes` to pre-approve a confirmation.
+
+Launch flags read by the extension itself: `--link` (resume the remembered room at startup),
+`--link-name <name>` (this terminal's display name) and `--unsafe-remote-exec` (per-launch,
+never persisted). `--bind <addr>` makes the hub reachable off this machine — with no mode set,
+naming an address means `lan`. All of them are forwarded by the launcher: `omp --link --bind 0.0.0.0`.
 
 ---
 

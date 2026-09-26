@@ -270,7 +270,7 @@ tail -5 ~/.omp/audit.log
 ```
 
 ```json
-{"type":"hub_started","timestamp":1757500000000,"roomId":"6f1c...","port":9900,"principalId":"ed25519-sha256:AA:...","agentInstanceId":"1f0b...","bindHost":"0.0.0.0","networkMode":"lan","logSeq":1}
+{"type":"hub_started","timestamp":1757500000000,"roomId":"6f1c...","port":9900,"principalId":"ed25519-sha256:AA:...","agentInstanceId":"1f0b...","bindHost":"127.0.0.1","networkMode":"loopback","logSeq":1}
 {"type":"pairing_approved","timestamp":1757500120000,"principalId":"ed25519-sha256:CC:...","deviceName":"linux-box","permissions":{"observe":true,"message":true,"compact":false,"inspectMetadata":false,"readContent":false,"readDiff":false,"fileInbox":false,"execRequest":false,"inspect":false},"logSeq":2}
 {"type":"authorization_denied","timestamp":1757500140000,"roomId":"6f1c...","principalId":"ed25519-sha256:CC:...","agentInstanceId":"1f0b...","action":"rpc_request","required":"inspectMetadata","reason":"Permission denied: action requires \"inspectMetadata\" capability, which is not granted to this device","logSeq":3}
 {"type":"permissions_updated","timestamp":1757500200000,"target":"linux-box","updates":{"inspectMetadata":true},"logSeq":4}
@@ -285,7 +285,7 @@ Every event type, and what it tells you:
 
 | Type | Emitted by | Read it as |
 |---|---|---|
-| `hub_started` | `startHub` | You began hosting; note `bindHost` and `networkMode` |
+| `hub_started` | `startHub` | You began hosting; `bindHost` and `networkMode` say who could reach it. `127.0.0.1`/`loopback` is the default and means nobody but this machine |
 | `hub_start_failed` | `handleServerError` (startup) | Port conflict or bind failure; `code` is e.g. `EADDRINUSE` |
 | `hub_server_error` | `handleServerError` (runtime) | The transport died after a good start; the node tore itself down |
 | `local_sibling_admitted` | `handleHubClientHello` | Another terminal on **this machine** joined with full capabilities, no pairing |
@@ -451,7 +451,10 @@ Before you host a room:
 - [ ] Would you accept the host reading every message and file in this room? It does.
 - [ ] Is the export directory the one you meant? The workspace is `process.cwd()` —
       [concepts.md#workspace](concepts.md#workspace).
-- [ ] Are you on a network where `9900` should be reachable? `lan` mode binds `0.0.0.0`.
+- [ ] Do you actually mean for other machines to reach `9900`? By default you do not: the
+      hub binds `127.0.0.1` and a LAN peer simply cannot connect. `"network": "lan"` binds
+      `0.0.0.0`, `"network": "tailscale"` binds the `100.x` address, and `--bind <addr>`
+      binds one address. Check what you chose with `omp-link doctor`.
 - [ ] For experiments, is `OMP_DIR` pointed at a scratch directory?
 
 Before you approve a pairing:

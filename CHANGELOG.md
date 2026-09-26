@@ -4,6 +4,39 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
+## Unreleased
+
+### BREAKING CHANGE — a hub listens on loopback by default; LAN reach is an explicit opt-in
+
+**Migration (one line): LAN users — set `"network": "lan"` in `~/.omp/link.json`, or pass `--bind <addr>` when launching the terminal.** Restart the terminal afterwards; the mode is read once at startup. Without one of those, `/link create` still works, but only terminals on the same machine can join.
+
+**Why.** `LinkNode` bound `0.0.0.0` unless the operator named an address, so every omp-link hub on a network answered TCP `9900` — and `/status` on that listener is unauthenticated by design and publishes the room id, the SPKI fingerprint and the device principal. On a large LAN or a mis-scoped Tailnet that is a free reconnaissance map of every deployment, its long-lived identity, and whether its pairing queue has room (`SECURITY.md` §9, §12). Making the hub private by default turns "other machines can reach my hub" into a decision somebody made. (Finding F15, maintainer decision: option b.)
+
+#### Changed
+
+- **Default `networkMode` is `loopback`, not `lan`.** A node with no mode and no address binds `127.0.0.1`. `lan` (binds `0.0.0.0`), `tailscale` (binds the `100.x` address) and an explicit `bindHost` / `--bind <addr>` all behave exactly as they did before.
+- **One resolver for the decision.** `resolveBindPlan()` (`src/config.ts`) weighs every channel — `LinkNode` option, `--bind` / `OMP_LINK_BIND`, `OMP_LINK_NETWORK`, `network` in `link.json`, default — and `LinkNode`, `index.ts`, `src/mcp-server.ts` and (restated, because it cannot import TypeScript) `bin/omp-link.mjs` all consult it, so no entry point can disagree about what "unset" means. Naming an address without a mode is itself the opt-in: the mode follows the address to `lan` rather than forcing `127.0.0.1` over the top of it.
+- **An unusable mode fails safe.** A `network` value that is not `loopback`/`lan`/`tailscale` is rejected and falls through to **loopback**, never to `lan`, and `loadConfig` says so instead of silently widening exposure.
+- **New launch flag `--bind <addr>`** (`pi.registerFlag("bind")`), forwarded by the launcher: `omp --link --bind 0.0.0.0`. New environment variables `OMP_LINK_BIND` and `OMP_LINK_NETWORK`.
+- **In-agent discovery follows the mode.** `/link scan` and `link_discover` sweep within `networkMode`, so with the default they look on loopback only — and both now say that, and name the setting that widens the sweep, instead of reporting a bare "no hubs responded". The `omp-link scan` CLI still probes all three channels unconditionally.
+- **Advertised endpoints come from the real socket.** `/link create`, `/link status` and `/link invite` publish the address the hub actually bound (`hubAdvertisedHost`), not the first LAN IP guessed from the mode — a loopback hub no longer hands out a LAN endpoint that only times out.
+- **`/link doctor` and `omp-link doctor` report the reach and its source** (`bind decided by option|env|config|default`, `network mode …`), and a loopback hub repeats the same one-sentence notice at startup, in `/link status` and in `/link doctor`:
+
+  ```
+  Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
+  networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
+  ```
+
+- Peer-facing errors are unchanged. A peer that cannot connect is not told which interfaces exist; nothing in the wire contract, the close codes or the pairing flow moved.
+
+#### Tests
+
+- New `tests/regression/default-bind.test.mjs` (18 tests): the default is loopback and the **socket** proves it (a hub bound to `127.0.0.1` refuses a connection addressed to `127.0.0.2`, testable without a second machine); `lan`, `tailscale` and an explicit `bindHost` are honoured; `link.json`'s `network` is honoured for every mode; the full precedence ladder; a bad mode falls to loopback, not `lan`; the notice text and the surfaces that print it. One existing test that relied on the LAN default now opts in explicitly with `network: "lan"` — no assertion was removed or weakened.
+
+#### Docs
+
+- README: "Who can reach your hub". `docs/getting-started.md`: the two-machine walkthrough now opts in before hosting. `docs/troubleshooting.md`: new "A peer cannot connect: the hub is loopback-only", plus the `network mode` / `bind decided by` / `listening` lines. `SECURITY.md` §10 and `docs/security.md`: the default, the fail-safe direction, and the operator checklist.
+
 ## 3.5.0 — 2026-09-10
 
 ### Liveness, Standardised Configuration, Structured Audit & an MCP Server

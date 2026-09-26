@@ -68,6 +68,11 @@ import {
   saveConfig,
   resolveCurrentRoom,
   getTimings,
+  resolveBindPlan,
+  isLoopbackBind,
+  loopbackOnlyNotice,
+  BIND_HOST_FLAG,
+  type NetworkMode,
   type RoomRecord,
 } from "./src/config.js";
 import {
@@ -216,11 +221,27 @@ export default function (pi: ExtensionAPI) {
     default: false,
   });
 
+  pi.registerFlag(BIND_HOST_FLAG, {
+    description:
+      "Bind address for the hub (e.g. 0.0.0.0, 192.168.1.10, or a Tailscale 100.x address). "
+      + "Off by default: a hub listens on 127.0.0.1 only, and naming an address here is the "
+      + "explicit opt-in to being reachable from other machines.",
+    type: "string",
+  });
+
   const loaded = loadConfig();
   const config = loaded.config;
   configLoadWarning = loaded.warning;
   let linkNode: LinkNode | null = null;
-  let networkMode: "lan" | "tailscale" = config.network || "lan";
+  // F15: loopback unless an operator opted out. Resolved through the same helper `LinkNode`
+  // uses, from the `--bind` flag and `link.json`; the flag is read defensively for the same
+  // reason `--link-name` is — a throw here happens before any command is registered.
+  const bindPlan = resolveBindPlan({
+    bindFlag: typeof pi.getFlag === "function" ? pi.getFlag(BIND_HOST_FLAG) : undefined,
+    config,
+  });
+  const networkMode: NetworkMode = bindPlan.networkMode;
+  const bindHost = bindPlan.bindHost;
   // `--link-name` wins over the stored name, which wins over the hostname. `getFlag` is read
   // defensively: a throw here happens before any command is registered, i.e. the whole
   // extension silently fails to load.
@@ -289,6 +310,7 @@ export default function (pi: ExtensionAPI) {
     if (linkNode) return linkNode;
     linkNode = new LinkNode({
       networkMode,
+      bindHost,
       terminalName,
       sessionId: currentRoom?.label || "link",
       roomId: roomId || currentRoom?.roomId,
@@ -649,6 +671,32 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  /**
+   * The address a peer can actually dial for this hub, derived from what the node really bound
+   * to rather than from the mode alone. A loopback-only hub advertised at its LAN address hands
+   * out an endpoint that only times out, and the operator learns that from a stranger.
+   */
+  function hubAdvertisedHost(node: LinkNode): string {
+    const net = getNetworkInfo();
+    const bound = node.bindHost;
+    if (isLoopbackBind(bound)) return bound;
+    if (bound && bound !== "0.0.0.0" && bound !== "::") return bound;
+    if (node.networkMode === "tailscale") return net.tailscaleIp || "tailscale";
+    return net.lanIps[0] || "127.0.0.1";
+  }
+
+  /**
+   * "No hubs found" is a dead end unless the sweep's own scope is stated. With F15's default the
+   * scan covers loopback only, so the message has to say that and name the setting that widens
+   * it — otherwise the operator blames the network for a default they never chose.
+   */
+  function sweepScopeHint(): string {
+    return networkMode === "loopback"
+      ? ` This terminal scans loopback only while networkMode is unset; set "network": "lan" or `
+        + `"tailscale" in link.json (or pass --bind <addr>) to look further.`
+      : "";
+  }
+
   /** `/link create` — explicitly host a new room. */
   async function hostRoom(label: string, roomId: string | undefined, ctx?: ExtensionContext): Promise<void> {
     if (ctx) lastContext = ctx;
@@ -658,10 +706,7 @@ export default function (pi: ExtensionAPI) {
     try {
       await node.startHub();
       transition = null;
-      const net = getNetworkInfo();
-      const hostIp = networkMode === "tailscale"
-        ? (net.tailscaleIp || "tailscale")
-        : (net.lanIps[0] || "127.0.0.1");
+      const hostIp = hubAdvertisedHost(node);
       rememberRoom({
         roomId: node.roomId,
         label,
@@ -673,6 +718,7 @@ export default function (pi: ExtensionAPI) {
       updateStatusLine();
       ctx?.ui.notify(
         `Hosting room "${label}" on ${hostIp}:${node.port}.\n`
+        + (node.loopbackOnly ? `${loopbackOnlyNotice(node.bindHost, node.port)}\n` : "")
         + `No peer is admitted until you approve it. Share access with /link invite.`,
         "info",
       );
@@ -792,9 +838,8 @@ export default function (pi: ExtensionAPI) {
 
     const node = linkNode!;
     const others = otherTerminals();
-    const net = getNetworkInfo();
     const endpoint = node.role === "hub"
-      ? `${networkMode === "tailscale" ? (net.tailscaleIp || "tailscale") : (net.lanIps[0] || "127.0.0.1")}:${node.port}`
+      ? `${hubAdvertisedHost(node)}:${node.port}`
       : (currentRoom?.endpoint || "unknown");
 
     const lines: string[] = [];
@@ -805,6 +850,11 @@ export default function (pi: ExtensionAPI) {
     lines.push(`This agent    ${node.terminalName} · ${path.basename(node.workspaceRoot)} (this)`);
     lines.push(`Other agents  ${others.length}`);
     lines.push(`Network       ${networkMode} · ${node.role === "hub" ? `hosting ${endpoint}` : `host ${endpoint}`}`);
+    if (node.role === "hub" && node.loopbackOnly) {
+      // Repeated verbatim from the startup notice: `/link status` is where someone looks when a
+      // peer says it cannot connect, and the answer should already be on the screen.
+      lines.push(`              ${loopbackOnlyNotice(node.bindHost, node.port)}`);
+    }
     lines.push(node.role === "hub"
       ? `Verification  ${others.length} peer${others.length === 1 ? "" : "s"} admitted after SPKI pinning`
       : `Verification  host SPKI pinned for this room`);
@@ -1002,13 +1052,13 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "link_discover",
     label: "Link Discover",
-    description: "Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified candidates, not trusted peers.",
+    description: `Discover reachable omp-link hubs on ${networkMode}. Results are unverified candidates, not trusted peers.`,
     promptSnippet: "Scan for active omp-link sessions on network",
     parameters: Type.Object({}),
     async execute() {
       const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
       if (hubs.length === 0) {
-        return textResult("No omp-link hubs responded on LAN or Tailscale.");
+        return textResult(`No omp-link hubs responded on ${networkMode}.${sweepScopeHint()}`);
       }
       const lines = hubs.map((h) => `  - ${h.host}:${h.port} [${h.source}] room ${h.roomId || "unknown"} (unverified)`);
       return textResult(
@@ -1276,7 +1326,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify("Looking for reachable hubs...", "info");
         const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
-          ctx.ui.notify("No hubs responded. Give an address: /link join <ip:port>", "warning");
+          ctx.ui.notify(`No hubs responded. Give an address: /link join <ip:port>${sweepScopeHint()}`, "warning");
           return;
         }
         // Discovery never chooses for the user, not even when there is exactly one answer.
@@ -1295,7 +1345,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`Scanning ${networkMode} for hubs...`, "info");
         const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
-          ctx.ui.notify(`No hubs responded on ${networkMode}.`, "warning");
+          ctx.ui.notify(`No hubs responded on ${networkMode}.${sweepScopeHint()}`, "warning");
           return;
         }
         const lines = hubs.map((h) =>
@@ -1335,10 +1385,12 @@ export default function (pi: ExtensionAPI) {
         // comparison, with no confirmation on the hub side. Keep the window short and say plainly
         // what leaking it costs, because it is printed into scrollback that outlives the invite.
         const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 120_000 });
-        const net = getNetworkInfo();
-        const hostIp = networkMode === "tailscale" ? (net.tailscaleIp || "tailscale") : (net.lanIps[0] || "127.0.0.1");
+        const hostIp = hubAdvertisedHost(linkNode);
         ctx.ui.notify(
           `One-time invite, expires in 2 minutes. Single use.\n`
+          + (linkNode.loopbackOnly
+            ? `  NOTE: this hub is loopback-only, so the address below only works on this machine. ${loopbackOnlyNotice(linkNode.bindHost, linkNode.port)}\n`
+            : "")
           + `  WARNING: the secret below IS the credential. Anyone who reads it before it is used `
           + `can join this room with default permissions, with no confirmation on your side. Do not `
           + `paste it into a shared channel, a ticket, or anything that logs it.\n`
@@ -1750,6 +1802,9 @@ export default function (pi: ExtensionAPI) {
         lines.push(`  link state         ${state}`);
         if (linkNode?.role === "hub") {
           lines.push(`  listening          ${linkNode.bindHost}:${linkNode.port}`);
+          if (linkNode.loopbackOnly) {
+            lines.push(`                     ${loopbackOnlyNotice(linkNode.bindHost, linkNode.port)}`);
+          }
         }
         const probe = await findLocalHub();
         lines.push(`  port ${DEFAULT_PORT}         ${probe ? `omp-link hub, room ${probe.roomId || "unknown"}` : "no omp-link hub responded"}`);
@@ -1761,6 +1816,7 @@ export default function (pi: ExtensionAPI) {
         }
         const net = getNetworkInfo();
         lines.push(`  network            ${networkMode} · lan ${net.lanIps[0] || "none"} · tailscale ${net.tailscaleIp || "not detected"}`);
+        lines.push(`  bind decided by    ${linkNode ? linkNode.bindPlan.modeSource : bindPlan.modeSource} (unset networkMode means loopback: other machines cannot join)`);
         // Re-read rather than reuse the load from activation: doctor must describe the file as
         // it is right now, including a fix the user just made.
         const configNow = loadConfig();

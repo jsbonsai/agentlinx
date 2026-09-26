@@ -4,6 +4,7 @@ Symptom → cause → fix. Symptoms are the literal strings the source produces;
 if you are not sure which one you have.
 
 - [Port 9900 is in use](#port-9900-is-in-use)
+- [A peer cannot connect: the hub is loopback-only](#a-peer-cannot-connect-the-hub-is-loopback-only)
 - [PAIRING_UNSUPPORTED_RUNTIME](#pairing_unsupported_runtime)
 - [Pin mismatch](#pin-mismatch)
 - ["Access Denied" and permission denials](#access-denied-and-permission-denials)
@@ -83,6 +84,71 @@ omp-link doctor
   `/link on`, or `/link join 127.0.0.1:9900`.
 
 There is no flag to move the port. If you need `9900` free, stop the holder.
+
+---
+
+## A peer cannot connect: the hub is loopback-only
+
+### Symptom
+
+The hosting terminal printed this when the room came up, and you did not ask for it:
+
+```
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
+```
+
+From the other machine, `/link join <ip>:9900` fails with a connection error
+(`ECONNREFUSED`, or a timeout through a firewall) and no pairing request ever reaches the
+hub.
+
+### Cause
+
+That is the default, and it is the point. A hub binds `127.0.0.1` unless an operator opted
+into being reachable (finding F15, `SECURITY.md` §10): the hub reads and routes everything
+that passes through it, so "any host on the subnet can talk to my coordination hub" is not a
+default anyone should get by not reading a config file.
+
+`/link status` repeats the sentence on the `Network` line, and `omp-link doctor` reports the
+mode and where it came from.
+
+### Fix
+
+Decide the reach, then restart the terminal — the mode is read once at startup.
+
+Whole LAN:
+
+```bash
+node -e '
+const fs=require("fs"),p=(process.env.OMP_DIR||process.env.HOME+"/.omp")+"/link.json";
+const c=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,"utf8")):{};
+c.network="lan";
+fs.writeFileSync(p,JSON.stringify(c,null,2));
+'
+```
+
+Tailnet only:
+
+```bash
+# same command with c.network="tailscale"
+```
+
+One interface, one launch — naming an address is itself the opt-in, so no mode is needed:
+
+```bash
+omp --link --bind 192.168.1.42
+```
+
+Verify before asking the peer to retry:
+
+```bash
+omp-link doctor        # "network mode  lan (reachable from other machines)"
+curl -sk --max-time 3 https://192.168.1.42:9900/status
+```
+
+A `loopback` hub answers on `127.0.0.1` and nothing else; a `lan` hub answers on the LAN
+address. If the LAN probe still fails after the mode changed, the remaining causes are the
+host firewall or the wrong interface — not omp-link's binding.
 
 ---
 
@@ -781,6 +847,9 @@ omp-link doctor — measured values only
   state dir         /Users/you/.omp
   agent binary      omp
   tailscale         /Applications/Tailscale.app/Contents/MacOS/Tailscale
+  network mode      loopback (default: other machines cannot join — "network" is unset or not one of loopback, lan, tailscale)
+                      To allow LAN peers set networkMode lan ("network": "lan" in link.json)
+                      or pass --bind <addr> when launching the terminal.
 
   identity:
     device-cert.pem   mode 600
@@ -809,6 +878,7 @@ omp-link doctor — measured values only
 | `state dir` | `resolveOmpDir()` | `(missing)` → nothing has been created yet, which is fine before first use |
 | `agent binary` | `OMP_BIN`, `PI_BIN`, then `omp`/`pi` on PATH and known install dirs | `(not found: install omp or set OMP_BIN)` → the launcher cannot start the agent |
 | `tailscale` | Four candidate paths | `(not found)` → Tailnet discovery is impossible |
+| `network mode` | `OMP_LINK_NETWORK`, then `network` in `link.json`, then the default | `loopback (default…)` → **nobody chose a reach**, so the hub binds `127.0.0.1` and remote peers cannot connect ([fix](#a-peer-cannot-connect-the-hub-is-loopback-only)). `lan (reachable from other machines)` / `tailscale (reachable from other machines)` → opted in. The `(OMP_LINK_NETWORK)` suffix means the environment set it, not the file |
 | `identity:` | Mode bits of `device-{cert,key}.pem` | `absent (created on first use)` before first run. **Anything other than `mode 600` on the key is a finding** |
 | `install links:` | `lstat` + `readlink` of four paths | `dangling` → re-run `./setup.sh`, or `omp-link cleanup --apply`. `not-a-symlink` → a real directory is shadowing the symlink; remove it. `absent` for both `.omp` and `.pi` → the extension will not load |
 | `tcp 9900:` | `lsof`-based owner probe | `nothing listening` → no hub here. `pid … (this user)` → you own it. `ownership NOT proven: <reason>` → cleanup will refuse to touch it |
@@ -831,9 +901,12 @@ omp-link doctor
   state directory    /Users/you/.omp
   paired devices     1
   link state         hosting
-  listening          0.0.0.0:9900
+  listening          127.0.0.1:9900
+                     Listening on 127.0.0.1:9900 only: other machines cannot join. To allow
+                     LAN peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
   port 9900          omp-link hub, room 6f1c0a5e-...
   network            lan · lan 192.168.1.42 · tailscale 100.94.12.7
+  bind decided by    config (unset networkMode means loopback: other machines cannot join)
   config             /Users/you/.omp/link.json (file values in force)
   audit events       50 recent
 ```
@@ -846,11 +919,12 @@ omp-link doctor
 | `paired devices` | `loadPairedDevices().size` | `0` after you expected pairings → look for the reset note |
 | `NOTE` | `wasPairedStoreReset()` | `the paired-device store was reset by an upgrade; re-pair your devices` — every device must re-pair. There is deliberately no migration |
 | `link state` | `linkState()` | `off`, `starting`, `pairing`, `hosting`, `connected`, `reconnecting`, `blocked`. `blocked` means a pin mismatch and will not auto-retry |
-| `listening` | Hub only: `bindHost:port` | `0.0.0.0` in `lan` mode, the `100.x` address in `tailscale` mode. `127.0.0.1` means loopback-only |
+| `listening` | Hub only: `bindHost:port` | `127.0.0.1` is the **default** and means no other machine can join ([loopback-only fix](#a-peer-cannot-connect-the-hub-is-loopback-only)). `0.0.0.0` is `lan` mode, the `100.x` address is `tailscale` mode. When the line is loopback the notice is repeated underneath |
 | `port 9900` | Live loopback `/status` probe | `no omp-link hub responded` while `link state` is `hosting` → you are bound to a non-loopback interface only, or the listener died |
 | `tls to host` | Client only: `socket.getProtocol()` on the live socket | Must be `TLSv1.3`. `not connected` while the card claims connected is a contradiction worth reporting |
 | `host identity` | Client only | `<principal>… pinned` is good; `unverified` means no certificate was captured |
-| `network` | `networkMode` + `getNetworkInfo()` | `tailscale not detected` while mode is `tailscale` → hosting will fail |
+| `network` | `networkMode` + `getNetworkInfo()` | `tailscale not detected` while mode is `tailscale` → hosting will fail. `loopback` while you expected peers → they cannot reach you |
+| `bind decided by` | `LinkNode.bindPlan.modeSource` | Which channel chose the mode: `option`, `env`, `config`, or `default`. `default` means nobody set `network`, so the hub is loopback-only |
 | `config` | `loadConfig()`, re-read at each run | `(defaults in force)` while you expected your edits → the file is missing, unreadable, or contributed no recognised setting. A `config problem` line follows with the reason and the fix ([concepts.md#configuration-linkjson](concepts.md#configuration-linkjson)) |
 | `config problem` | `LoadedConfig.warning` | Printed only when the file has a defect: bad JSON, a `rooms` value that is not a list, unusable room records, or rejected timing values |
 | `audit events` | `readAuditLogs(50).length` | `0` → nothing has been logged, or the log is unwritable |

@@ -559,6 +559,11 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
     process.env.OMP_DIR = dir;
     setCustomAuditLogPath(path.join(dir, "audit.log"));
     clearTimingsCache();
+    // F15 made the default networkMode `loopback`, and a loopback sweep is one probe that
+    // returns in milliseconds — the budget under test would never be exercised and the case
+    // would skip. The sweep this test was written against is the LAN sweep, so it opts in
+    // explicitly and must be written before the extension resolves its mode.
+    fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan" }));
 
     const tools = new Map();
     const pi = {
@@ -599,7 +604,9 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
       return;
     }
 
-    writeTimings(dir, { discoveryProbeMs: 100 });
+    // Same as `writeTimings` but keeping the LAN opt-in set in `before()`.
+    fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan", timings: { discoveryProbeMs: 100 } }));
+    clearTimingsCache();
     const configuredMs = await harness();
 
     assert.ok(

@@ -30,7 +30,14 @@
 import * as os from "node:os";
 import { getActiveGrants } from "./authorization.js";
 import { getVersion } from "./command-registry.mjs";
-import { getCurrentRoom, getTimings, loadConfig, type RoomRecord } from "./config.js";
+import {
+  getCurrentRoom,
+  getTimings,
+  loadConfig,
+  resolveBindPlan,
+  type NetworkMode,
+  type RoomRecord,
+} from "./config.js";
 import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
 import { MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
@@ -218,7 +225,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   const writeStdout = claimStdout();
   const version = getVersion();
   const loaded = loadConfig(options.customOmpDir);
-  const networkMode: "lan" | "tailscale" = loaded.config.network === "tailscale" ? "tailscale" : "lan";
+  // F15: the same resolver `LinkNode` uses. This server never binds a socket, so the mode only
+  // decides how far `link_discover` looks — but it decides it the same way, so a room that is
+  // invisible to the terminal is not visible here either.
+  const bindPlan = resolveBindPlan({ config: loaded.config });
+  const networkMode: NetworkMode = bindPlan.networkMode;
   // Same contract as `LinkNode`: resolved once, against this server's own state directory, so a
   // tunable is never read per tool call and never leaks in from the operator's real `~/.omp`.
   const timings = getTimings(options.customOmpDir);
@@ -603,14 +614,19 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     {
       name: "link_discover",
       title: "Link Discover",
-      description: "Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified candidates, not trusted peers.",
+      description: `Discover reachable omp-link hubs on ${networkMode}. Results are unverified candidates, not trusted peers.`,
       inputSchema: EMPTY_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       async run() {
         const hubs = await discoverAllHubs(DEFAULT_PORT, timings.discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
+          const scopeHint = networkMode === "loopback"
+            ? `This server scans loopback only while networkMode is unset; set "network": "lan" `
+              + `or "tailscale" in link.json to look further. `
+            : "";
           return textResult(
-            "No omp-link hubs responded on LAN or Tailscale. Ask the host operator to run `omp-link create <name>`, or `omp-link join <ip:port>` if you know the address.",
+            `No omp-link hubs responded on ${networkMode}. ` + scopeHint
+            + "Ask the host operator to run `omp-link create <name>`, or `omp-link join <ip:port>` if you know the address.",
             { hubs: [] },
           );
         }

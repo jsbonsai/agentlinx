@@ -187,7 +187,9 @@ Refuses when this terminal is not the hub:
 
 ### scan
 
-Probes loopback, then LAN UDP broadcast and/or the Tailnet according to `networkMode`.
+Probes for reachable hubs within the active `networkMode` — loopback only while that mode is
+unset, which is the default. A sweep that could not look beyond this machine says so and names
+the setting that widens it.
 
 ```
 Reachable hubs (1). Unverified — joining still requires a code or a pin:
@@ -404,8 +406,11 @@ The prefix in the message adapts to the surface: `/link create` inside the agent
 the full overview.
 
 `link-network` having no replacement is the reason `networkMode` is edited in
-`link.json` directly — see
+`link.json` directly (`{"network": "loopback" | "lan" | "tailscale"}`), or set for one
+launch with `--bind <addr>` / `OMP_LINK_NETWORK` — see
 [scenarios.md#c-two-machines-over-tailscale](scenarios.md#c-two-machines-over-tailscale).
+The default when neither is set is `loopback`: other machines cannot connect
+(`SECURITY.md` §10).
 
 ## Refusal messages
 

@@ -44,6 +44,8 @@ Three properties are worth knowing before you wire it in:
   instance ([concepts.md#agent-instance](concepts.md#agent-instance)).
 - **It never hosts.** No listening port is ever opened by this process. An editor-spawned
   background server putting a TLS socket on the LAN is not a decision the operator made.
+  (And since F15 the same is true of a terminal hub: `networkMode` defaults to `loopback`,
+  so nothing is reachable off the machine until someone opts in — `SECURITY.md` §10.)
 - **It never enables exec.** `allowRemoteExec` is hard-wired `false` here, so no `--unsafe-remote-exec`
   equivalent exists. Peers can still run structured inspection against it, which needs no grant.
 
@@ -59,7 +61,7 @@ prefixed `[omp-link-mcp]` on stderr.
 | `link_status` | none | no | Call this first. Also **delivers buffered peer messages**: MCP has no server-to-model push, so an inbound `link_send` waits here (cap 100, oldest dropped) and is cleared once reported |
 | `link_send` | `to`, `message` | yes | `to: "*"` broadcasts. A name that is not on the roster is refused, not reported as sent |
 | `link_list` | none | yes | Roster; marks which entry is this agent |
-| `link_discover` | none | no | LAN + Tailscale sweep. Results are **unverified candidates**, never trust |
+| `link_discover` | none | no | Sweeps within the active `networkMode` — **loopback only while `network` is unset** in `link.json`. Set `"network": "lan"` or `"tailscale"` to look further. Results are **unverified candidates**, never trust |
 | `link_exec` | `to`, `action`, `command?`, `filePath?`, `pattern?`, `count?` | yes | `action` ∈ `git_status`, `git_diff`, `git_log`, `search_text`, `read_file`, `list_dir`, `exec`. `exec` still needs the peer's grant |
 | `link_send_file` | `to`, `filePath` | yes | Streamed, SHA-256 verified, lands in the peer's quarantine inbox |
 
