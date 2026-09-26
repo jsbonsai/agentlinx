@@ -1070,16 +1070,17 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <div class="term-bar"><i></i><i></i><i></i><span>the sharing receipt</span></div>
 <pre><span class="p">/link</span> shared
 
-What left this machine (most recent 6):
-  14:02:11  pairing_approved         test-runner
-  14:04:37  authorization_denied     test-runner
-  14:05:02  permissions_updated      test-runner
-  14:05:19  rpc_served               test-runner
-  14:07:44  file_transfer_received   test-runner
-  14:09:03  grant_created            test-runner
+Security decisions on this machine (6 of 6 recorded):
+  14:02:11Z pairing_approved             test-runner
+  14:04:37Z authorization_denied         test-runner
+  14:05:02Z permissions_updated          test-runner
+  14:07:44Z file_transfer_received       test-runner
+  14:09:03Z grant_created                test-runner
+  14:09:40Z exec_executed                test-runner
 
+Note: a served inspection RPC is not logged individually; denials are.
 Full record: /Users/you/.omp/audit.log
-Revoke everything now: /link revoke</pre>
+Revoke every live command grant: /link revoke</pre>
     </div>
 
     <div class="tw"><table>
@@ -1097,7 +1098,9 @@ Revoke everything now: /link revoke</pre>
     <p>
       Shell execution needs <strong>three</strong> independent things: the terminal started with
       <code>--unsafe-remote-exec</code>, the device holding <code>execRequest</code>, and a live
-      single-use grant bound to one agent instance and one workspace. The flag is per-launch and
+      single-use grant bound to one agent instance and to one exact command
+      (<code>--command "npm test"</code>) unless you explicitly asked for <code>--unbound</code>.
+      Confining it to a workspace is optional. The flag is per-launch and
       never persisted, so it must be re-stated every time — and granting it is equivalent to
       handing that peer your local user account. Received files land in
       <code>~/.omp/inbox/</code> at <code>0600</code>, never in your working tree.
@@ -1173,7 +1176,8 @@ Revoke everything now: /link revoke</pre>
     <div class="tw"><table>
       <tr><th>Not this</th><th>Why it matters to you</th></tr>
       <tr><td>Not end-to-end encrypted between clients</td><td>The hub terminates TLS and can read and log everything it routes. Host rooms on a machine you control</td></tr>
-      <tr><td>Not a sandbox</td><td>The Mutation Guard is advisory. Granting shell execution is equivalent to handing that peer your local user account</td></tr>
+      <tr><td>Not a sandbox</td><td>Nothing inspects or filters a granted command; it runs verbatim through the shell. Granting shell execution is equivalent to handing that peer your local user account</td></tr>
+      <tr><td>No code check on the joining side</td><td>Only the host enters the four words. A join by typed address or discovery pick trusts whoever answers once that endpoint approves, so make a first join with the full line <code>/link invite</code> prints: it carries the host's fingerprint</td></tr>
       <tr><td>Not resistant to local compromise</td><td>Anything that can read <code>~/.omp</code> holds your device identity. Sibling-terminal admission rests on exactly this stated boundary</td></tr>
       <tr><td>Not private source code</td><td>Granting inspect discloses non-sensitive repository contents. Sensitive paths (<code>.env</code>, keys, <code>*.pem</code>) are refused; the rest is readable</td></tr>
       <tr><td>Not authorised by network membership</td><td>Sharing a tailnet grants nothing. Only pairing does</td></tr>

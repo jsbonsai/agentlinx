@@ -433,16 +433,17 @@ request id and a new code.
 
 ### Pin mismatch
 
-Rejoining a remembered room checks the stored SPKI fingerprint. If the host's key changed
-(reinstall, new machine, or an impostor at the same address), the TLS handshake fails in
-`checkServerIdentity` (`src/tls.ts`):
+Rejoining a remembered room checks the host against the certificate stored when you paired.
+If the host's key changed (reinstall, new machine, or an impostor at the same address), the TLS
+handshake itself fails, because that stored certificate is the only CA the connection trusts:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: Server certificate pinning mismatch! Expected AA:BB:...:FF, received 11:22:...:99
+Could not rejoin "backend" at 192.168.1.42:9900: self-signed certificate
 ```
 
-Nothing was sent. No invite, diff or file leaves the machine on this path. Compare the
-fingerprints before doing anything else:
+Nothing was sent. No invite, diff or file leaves the machine on this path. The card goes back
+to `Off` rather than `Blocked` for this wording, so do not mistake it for a network blip. Compare
+the fingerprints before doing anything else:
 
 ```
 /link devices show mac-mini
@@ -458,11 +459,12 @@ mac-mini
   last seen    2026-09-10T12:04:11.000Z
 ```
 
-If the change is legitimate, drop the old record and pair again:
+If the change is legitimate, drop the old record and pair again with the line `/link invite`
+prints on the host, so the new key is pinned rather than taken from whoever answers:
 
 ```
 /link revoke mac-mini
-/link join 192.168.1.42:9900
+/link join 192.168.1.42:9900 <secret> <fingerprint>
 ```
 
 Details and the second, differently-worded mismatch path:

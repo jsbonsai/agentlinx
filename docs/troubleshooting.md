@@ -231,23 +231,27 @@ bug to work around.
 
 ### Symptom
 
-The common one, raised inside the TLS handshake by `checkServerIdentity` (`src/tls.ts`):
+Rejoining a remembered, paired host whose key changed fails inside the TLS handshake. This
+machine installs the host's stored certificate as the only CA for that connection, so node
+refuses the new key while verifying the chain, before omp-link's own checks run:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: Server certificate pinning mismatch! Expected AA:BB:...:FF, received 11:22:...:99
+Could not rejoin "backend" at 192.168.1.42:9900: self-signed certificate
 ```
 
-The second, from the post-handshake re-check in `connectToHub`:
+(Recent Node versions append a hint about `--use-system-ca`. Ignore it: installing a CA is not
+the fix.)
+
+A first join with a typed fingerprint (the `/link invite` line) is refused by the post-handshake
+check in `connectToHub`, and audited `hub_pin_mismatch`:
 
 ```
 Could not join 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF
 ```
 
-and, when a fingerprint was supplied but the whole connection is refused as unpinned:
-
-```
-Unpinned hub certificate rejected (11:22:...:99). Initial pairing requires explicit trust confirmation.
-```
+`Server certificate pinning mismatch! Expected …, received …` is `checkServerIdentity`'s
+wording (`src/tls.ts`). Node calls it only after the chain check above has passed, so you should
+not normally see it.
 
 ### Cause
 
@@ -256,7 +260,7 @@ Legitimate causes: the host reinstalled and lost `~/.omp/identity/`, you are tal
 different machine at the same address, or a `paired_store_reset` wiped one side. The
 illegitimate cause is someone else answering on that endpoint.
 
-Nothing was sent either way. Pinning happens during the handshake, before any application
+Nothing was sent either way: both refusals happen before `client_hello` or any application
 frame exists.
 
 ### Fix
@@ -289,11 +293,13 @@ frame exists.
      last seen    2026-09-10T12:04:11.000Z
    ```
 
-2. **If the change is expected**, drop the stale pin and pair again with a fresh SAS:
+2. **If the change is expected**, drop the stale pin and pair again. Join with the full line
+   `/link invite` prints on the host, so this machine pins the new key it just compared instead
+   of trusting whoever answers ([../SECURITY.md](../SECURITY.md) §8):
 
    ```
    /link revoke mac-mini
-   /link join 192.168.1.42:9900
+   /link join 192.168.1.42:9900 <secret> <fingerprint>
    ```
 
 3. **If it is not expected**, stop. Do not re-pair. Check the log on both machines:
@@ -302,18 +308,20 @@ frame exists.
    grep -E '"(hub_pin_mismatch|paired_store_reset)"' ~/.omp/audit.log
    ```
 
-### Note: both mismatch wordings reach the blocked card
+   A key change on a *remembered* host leaves no `hub_pin_mismatch` line — the TLS layer
+   refused it before omp-link's check ran — so an empty result there proves nothing.
+
+### Note: which wordings reach the blocked card
 
 `joinEndpoint` sets `blockedReason` — which is what renders the
 `Link · Blocked — identity changed` card and makes `requireUsable()` say
 `Link is blocked: …` — whenever the error matches
-`/fingerprint mismatch|pinning mismatch/i`. That covers both paths: the TLS-level failure
-(`Server certificate pinning mismatch! …`, raised first by `checkServerIdentity`) and the
-post-handshake re-check in `connectToHub` (`SPKI fingerprint mismatch: …`). In practice the
-TLS one is what you see, because `checkServerIdentity` runs first.
+`/fingerprint mismatch|pinning mismatch/i`. The post-handshake refusal
+(`SPKI fingerprint mismatch: …`) and `checkServerIdentity`'s wording match. The
+`self-signed certificate` refusal of a remembered host does **not**: the card falls back to
+`Link · Off` and nothing retries. Treat that error exactly like a mismatch.
 
-The card and the error text say the same thing, and both mean:
-**do not proceed until you have compared fingerprints.**
+Whichever wording you got, it means: **do not proceed until you have compared fingerprints.**
 
 ---
 
@@ -355,6 +363,13 @@ Two distinct reason strings mean two different things:
 - `No device permissions attached to connection` — there is no record at all, e.g. the
   connection authenticated but the paired-device record was removed underneath it.
   Reconnect.
+
+**Asking a peer that is not the hub?** The request is relayed, and the receiver checks its
+own record of **your** device — not its record of the hub. If it has none, the request is
+refused (and audited `authorization_denied` there) however much the hub itself is allowed.
+The two devices need a paired record of each other, which only a direct pairing creates:
+one of them hosts a room, the other joins it and is approved. Terminals on one machine never
+need this ([../SECURITY.md](../SECURITY.md) §2).
 
 ### Fix
 
@@ -941,7 +956,7 @@ Seen in `ws` close events and in `parseWireMessage` results.
 | `4403` | Authorization / phase / SAS | `Mutual TLS client certificate required`, `Message "…" forbidden in phase "tls-connected" (expected hello)`, `Application traffic strictly prohibited before device pairing approval`, `SAS verification mismatch`, `Device pairing revoked`, `Pairing denied` |
 | `4408` | Timeout | `Handshake timeout (<n>s)` (`handshakeTimeoutMs`, 10 s by default), `Pairing request timed out after <n>s` (`pairingWindowMs`, 60 s), `No response for <n>s` (liveness sweep, 30 s) |
 | `4409` | Oversized frame, unpairable runtime, or superseded connection | `Frame exceeds maximum permissible size of 2097152 bytes`, `Pairing unsupported on this runtime`, `Superseded by a newer connection from the same agent` |
-| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP), `Pairing rate limit exceeded` (10/min/IP), `Pairing queue full (maximum 16 requests)` |
+| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP), `Pairing rate limit exceeded` (10/min/IP), `Invite rate limit exceeded` (5/min/IP), `Pairing queue full (maximum 16 requests)`. Both pairing limits audit `pairing_rate_limited` |
 
 A `4403 Mutual TLS client certificate required` at connect time means the client presented
 no certificate — check that its `<OMP_DIR>/identity/` exists and is readable.

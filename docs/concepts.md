@@ -198,6 +198,13 @@ What the star *does* buy you:
 - Being the hub is a role, not a permission. A hub's `read_file` against a client is
   authorized against the capabilities *that client* stored for it. Both roles run
   `gateInboundApplicationMessage`.
+- Relaying is not a permission either. When C asks B for a `read_file` through the hub, B
+  authorizes C's device against **B's own record of C** — the origin the hub attested — not
+  against B's record of the hub. The same holds for `compact_request` and file transfers. So
+  in a three-machine room, C can inspect B only if B and C have paired with each other
+  directly; granting the hub more does not reach past it. Terminals of one device (siblings)
+  have full access to each other. Chat and direct messages stay room-wide
+  (`SECURITY.md` §2).
 
 What it costs you: choose your host to be a machine you would trust with the contents of
 the conversation, because it has them.
@@ -385,5 +392,5 @@ connection. An authenticated connection is then held to the liveness deadlines a
 Close codes you will see in logs: `4400` schema/protocol, `4403` authorization/phase/SAS,
 `4408` timeout (handshake, pairing, or a peer that stopped answering), `4409` frame too
 large, pairing unsupported, or a connection superseded by the same agent reconnecting,
-`4429` rate limit (60 connections/min per IP, 10 pairings/min per IP, pairing queue capped
-at 16).
+`4429` rate limit (60 connections/min per IP, 10 pairings/min per IP, 5 invite submissions/min
+per IP, pairing queue capped at 16).

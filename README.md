@@ -260,21 +260,22 @@ When you send a message with `link_send` and wait for a reply, the turn takes 15
    - All connections across LAN and Tailscale require TLS 1.3 mutual certificate exchange (`minVersion: "TLSv1.3"`).
    - Ephemeral key exchange in TLS 1.3 provides forward secrecy, directional traffic keys, and tamper protection.
    - The TLS handshake's `CertificateVerify` proves possession of the presented device private key.
-   - Previously paired devices pin the remote certificate fingerprint. If a certificate changes, the connection is rejected immediately.
+   - A joiner pins its host's SPKI fingerprint. A host whose key changed is refused before anything is sent to it. A client whose key changed is simply an unknown device to the host and has to pair again.
    - The topology is a star, not a peer-to-peer mesh: **the hub terminates TLS and reads and routes every message.** Protection is client-to-hub, not client-to-client — there is no E2EE between terminals (`SECURITY.md` §1). Host the hub only on a machine you trust with the traffic.
 3. **Deterministic Connection Phase State Machine**:
    - Every connection progresses through strictly enforced phases: `tls-connected` $\rightarrow$ `awaiting-pairing` $\rightarrow$ `authenticated`.
    - Application messages received prior to pairing approval are rejected and close the socket. Handshake frames received after authentication are rejected.
    - Handshake timeouts (10s by default) and pairing request expiries (60s by default) prevent orphaned or hanging connections; both are `link.json` settings, and the close reason carries the configured value.
-   - **Liveness, not hope.** Every authenticated connection is pinged on an interval; a peer silent for `heartbeatIntervalMs × heartbeatMissesBeforeDrop` (15s × 2 by default) is closed `4408`, audited `peer_liveness_timeout`, and torn down through the normal path — grants revoked, transfers cleaned, roster rebroadcast. A client that hears nothing from its hub for `clientHubSilenceTimeoutMs` (45s) goes disconnected; the asymmetry is deliberate, because a premature takeover is worse than a briefly stale roster. A terminal that reconnects evicts its own stale connection (`peer_connection_superseded`) instead of appearing twice. All four values are settings in `link.json`, not recompilation.
+   - **Liveness, not hope.** Every authenticated connection is pinged on an interval; a peer silent for longer than `heartbeatIntervalMs × heartbeatMissesBeforeDrop` (15s × 2 = 30s by default; the once-per-interval sweep closes it 30–45s after its last frame) is closed `4408`, audited `peer_liveness_timeout`, and torn down through the normal path — grants revoked, transfers cleaned, roster rebroadcast. A client that hears nothing from its hub for `clientHubSilenceTimeoutMs` (45s) goes disconnected; the asymmetry is deliberate, because a premature takeover is worse than a briefly stale roster. A terminal that reconnects evicts its own stale connection (`peer_connection_superseded`) instead of appearing twice. All four values are settings in `link.json`, not recompilation.
 4. **Capability Authorization & Authoritative Origin Binding**:
    - Inbound actions are evaluated against fine-grained stored permissions: `observe`, `message`, `compact`, `inspectMetadata`, `readContent`, `readDiff`, `fileInbox`, `execRequest`. `inspect` is a **legacy alias** honoured only in the positive direction and only when the matching granular capability is unset — an explicit `false` always wins. See `docs/security.md` for the full evaluation ladder.
    - The hub derives the origin strictly from the authenticated TLS socket context, overwriting any claimed sender name or ID in the payload.
+   - A request relayed through the hub (`link_exec`, `link_compact`, `link_send_file` to a peer that is not the hub) is authorized by the **receiver's own record of the origin device**, not by its record of the hub: two non-hub peers need a direct pairing before one can inspect the other. Terminals on one machine have full access to each other; chat and direct messages stay room-wide (`SECURITY.md` §2).
 5. **Single-Use Device-Principal Keyed Execution Grants**:
    - Arbitrary remote command execution (`action: "exec"`) is disabled by default under Territorial Sovereignty policy.
-   - Hosts can grant temporary execution elevation via `/link grant <device> --command <cmd>` (digest recorded at creation; every execution is checked against it) or `--unbound` for an explicitly unbound grant.
+   - Hosts can grant temporary execution elevation via `/link grant <device> --command "npm test"` (digest of that exact command recorded at creation; every execution is checked against it) or `--unbound` for an explicitly unbound grant, which authorises any command and is marked `UNBOUND` on both sharing receipts. One of the two is required. Workspace confinement is optional (`--workspace <id>`; the default `*` is any workspace).
    - Grants are keyed by `(device principalId, agentInstanceId)` — never mutable terminal names — so two terminals on one machine no longer share a grant. They default to single-use (1 execution), auto-expire (10m), and are revoked immediately upon peer disconnection or mesh shutdown. `/link revoke <device>` drops the grants and unpairs the device in one step.
-   - *Advisory Warning*: Mutation Guard acts as an accident-prevention warning layer and does not provide containerization sandbox boundaries. Treat elevated peers as having local-user access.
+   - *No guard, no sandbox*: nothing inspects or filters the command. It runs verbatim through `/bin/sh` (`child_process.exec`); the only safety text is an advisory printed when the grant is created. Treat elevated peers as having local-user access.
 6. **Hardened File Transfer & Receiver Quarantine**:
    - Files are transferred in 64KB chunks directly into an external quarantine directory (`~/.omp/inbox/<workspace>/<receiver-generated-id>/`) using exclusive creation (`openSync` with `wx` flag).
    - Sender streams chunks with backpressure awareness without allocating the full file into memory.
@@ -284,7 +285,8 @@ When you send a message with `link_send` and wait for a reply, the turn takes 15
    - It advertises an **opaque `roomId`**, not the human room label. A room is the pair `(roomId, hub principalId)`, so two machines sharing a name are not in the same room — and a discovered endpoint is an unverified candidate until pairing pins its SPKI.
    - Host paths, active peers, and internal configurations are never exposed. Public keys and fingerprints are never accepted as bearer authorization. Detailed status is available exclusively over authenticated WebSocket RPC.
 8. **Short Authentication String (SAS) & Single-Use Pairing Invites**:
-   - First-time pairing derives a 4-word Short Authentication String on **both** sides from the TLS exporter; it is never transmitted. Compare it out of band, then `/link accept <id> <code>` — the code is **required** and pairing fails closed without it.
+   - First-time pairing derives a 4-word Short Authentication String on **both** sides from the TLS exporter; it is never transmitted. Compare it out of band, then `/link accept <id> <code>` on the host — the code is **required** and pairing fails closed without it.
+   - **Known limitation:** the *joining* side has no confirmation step of its own, so a join by typed address or discovery pick trusts whoever answers once that endpoint approves. For a first join, use the full line `/link invite` prints — it carries the host's fingerprint, and the joiner refuses any other key (`SECURITY.md` §8).
    - Headless workflows can generate single-use pairing invitations via `/link invite` (2-minute lifetime, held in the hosting process only — they do not survive that terminal exiting).
 
 ---
@@ -293,9 +295,10 @@ When you send a message with `link_send` and wait for a reply, the turn takes 15
 
 An authenticated connection is not trusted to still be alive. The hub pings every peer on
 an interval using WebSocket ping/pong; any inbound frame or pong counts as proof of life.
-A peer that goes silent for `heartbeatIntervalMs × heartbeatMissesBeforeDrop` (**30 s** by
-default) is closed `4408`, audited `peer_liveness_timeout`, and torn down through the
-ordinary path — grants revoked, transfers and pending requests failed with a real reason,
+A peer that goes silent for longer than `heartbeatIntervalMs × heartbeatMissesBeforeDrop`
+(**30 s** by default) is closed `4408` and audited `peer_liveness_timeout`. The check runs once
+per interval, so the close lands 30 to 45 s after the peer's last frame. Teardown takes the
+ordinary path: grants revoked, transfers and pending requests failed with a real reason,
 roster rebroadcast.
 
 This is what TCP cannot do for you. A laptop that sleeps, a Wi-Fi drop, or a process frozen

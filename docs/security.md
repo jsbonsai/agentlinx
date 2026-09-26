@@ -27,6 +27,16 @@ grants it**. It is never sent by the peer and never inferred from a role: a hub'
 capabilities against a client come from that client's own
 `paired-devices.json`.
 
+The same holds for a request **relayed** through the hub. A client authorizes an
+`rpc_request`, `compact_request` or `file_offer`/`file_chunk` from another peer against its own
+record of *that peer's* device (the origin the hub attested), not against its record of the hub.
+A sibling terminal of this device has full permissions; an origin this machine has no record of
+is refused and audited `authorization_denied`. So granting the hub `readContent` does not let
+the other peers in the room read you: each of them needs its own record here, which exists only
+if its device and yours have paired directly. Chat and direct messages are the exception, by
+design: they are room-wide, gated by the hub's admission and your record of the hub
+([../SECURITY.md](../SECURITY.md) §2).
+
 | Capability | Permits the peer to | Gated frames / RPC actions | In `DEFAULT_PERMISSIONS` |
 |---|---|---|---|
 | `observe` | See you in the roster and read `system_status`: your principal, fingerprint, room id, role, terminal name, agent instance, connected peers, and your active exec grants | `status_update`; `rpc_request{action:"system_status"}`; any unknown frame type | **yes** |
@@ -136,7 +146,7 @@ sequenceDiagram
   participant A as Host
   B->>A: TLS 1.3 mutual auth (both present device certs)
   A->>A: extractPeerCertificate; no cert => close 4403
-  B->>A: client_hello{clientNonce, displayName, agentInstanceId, cwd}
+  B->>A: client_hello{clientNonce, displayName, agentInstanceId, host, cwd}
   A->>A: unknown device => initiatePairingForSocket
   A->>A: deriveLocalSas(tlsSocket, ...) => 4 words
   A->>B: server_hello{roomId, hubPrincipalId, hubFingerprint, hubNonce, requiresPairing:true}
@@ -169,6 +179,14 @@ What makes the code trustworthy:
 Compare the words over a channel that is not this link: look at the other screen, or read
 them on a phone call. Comparing them *through* omp-link defeats the purpose.
 
+Only the **host** enters the code. The joiner shows its words but has no step of its own that
+must succeed, so a joiner that typed an address (or picked a discovery result) trusts whoever
+answered once that endpoint approves — and an impostor approves itself. Make a first join with
+the full line `/link invite` prints, which carries the host's fingerprint; the joiner then
+refuses any other key before it sends `client_hello`. `client_hello` itself carries the
+joiner's display name, hostname and working directory, so on an unpinned join those reach
+whoever answered ([../SECURITY.md](../SECURITY.md) §8).
+
 Refusal paths and what the peer learns:
 
 | Situation | Host audit event | Peer is told |
@@ -181,12 +199,15 @@ Refusal paths and what the peer learns:
 | Peer sends a mismatched `pair_verify` | — | close `4403 SAS verification mismatch` |
 
 Rate limits protect the queue: 60 connections/min and 10 pairing attempts/min per IP
-(`4429`), pairing queue capped at 16 (`4429 Pairing queue full (maximum 16 requests)`).
+(`4429`), invite submissions 5/min per IP on a bucket of their own (`4429 Invite rate limit
+exceeded`), pairing queue capped at 16 (`4429 Pairing queue full (maximum 16 requests)`). Both
+pairing limits audit `pairing_rate_limited`, with `path` `"sas"` or `"invite"`.
 
 **Two paths skip the SAS, both deliberately:**
 
 1. A valid single-use **invite** secret. Possession of the secret substitutes for the
-   comparison; the record is still written with `DEFAULT_PERMISSIONS`.
+   comparison; the record is still written with `DEFAULT_PERMISSIONS`. The invite lives two
+   minutes, in the hosting process only.
 2. A peer presenting **this device's own certificate** — a sibling terminal. Audited
    `local_sibling_admitted`, given `FULL_PERMISSIONS`. See
    [../SECURITY.md](../SECURITY.md) §7 and
@@ -202,16 +223,26 @@ Shell execution needs **three** independent gates:
 2. The `execRequest` capability on the caller's paired-device record.
 3. A live single-use `ExecGrant` keyed `(principalId, agentInstanceId)`.
 
-A grant is bound to a `workspaceId` (default `*`), an expiry (`grantDefaultMs`, 10 min by
-default, overridden per grant by the approver) and a use count (default 1). The command digest is
-recorded at **creation**, not on first use: `/link grant <device> --command <cmd>` hashes the
-exact command string into `commandDigest`, and `checkAndConsumeExecGrant` verifies every
-execution against it, so a multi-use grant replays one command and nothing else.
+A grant carries a `workspaceId`, an expiry (`grantDefaultMs`, 10 min by default, overridden
+per grant by the approver) and a use count (default 1). The command digest is recorded at
+**creation**, not on first use: `/link grant <device> --command "npm test"` hashes the exact
+command string (`npm test`, trimmed, without the quotes) into `commandDigest`, and
+`checkAndConsumeExecGrant` verifies every execution against it, so a multi-use grant replays one
+command and nothing else. `/link` arguments are quote-aware, so a command with spaces goes in
+`"..."` or `'...'`.
 
 A grant created **without** `--command` has no digest, and the digest check cannot compare what
 does not exist — so such a grant authorises any command for its lifetime. That is why it must be
-requested explicitly with `--unbound`; `createExecGrant` throws rather than silently widening a
-grant. Unbound grants are visible in `/link shared` and in `link_status`'s grant listing.
+requested explicitly with `--unbound`; `/link grant` refuses when neither flag is given, and
+`createExecGrant` throws rather than silently widening a grant. An unbound grant's
+`grant_created` record carries `unbound: true`, and both `/link shared` and `omp-link shared`
+mark it `UNBOUND`. The status card and `link_status.details.activeGrants` only count live grants
+and do not tell the two kinds apart.
+
+The workspace is **optional** confinement. It defaults to `*`, which lets the peer name any
+registered workspace; `--workspace <id>` refuses a request that does not name that id. The command runs
+in the root of the workspace the request names, and a terminal registers only `default` (its
+launch directory), so in practice every command runs there.
 
 Grants are in-memory only and are destroyed by: expiry (`grant_expired`), exhaustion,
 `revokeGrantsForPrincipal` (`grant_revoked`), peer disconnect
@@ -219,11 +250,9 @@ Grants are in-memory only and are destroyed by: expiry (`grant_expired`), exhaus
 `LinkNode.stop()` (`revokeAllGrants("Link stopping")`) and `/link off`
 (`revokeAllGrants("Link deactivated")`). They never touch disk and never survive a restart.
 
-`/link grant` prints the advisory verbatim, and you should read it as written:
-
-```
-Full shell access granted. Mutation Guard is advisory and does not provide containment. Treat this peer as having local-user access.
-```
+`/link grant` prints one advisory sentence (`src/authorization.ts`) and you should read it as
+written: the peer now has local-user shell access for the grant's scope, and nothing inspects
+or contains the commands it runs.
 
 Live grants are shown on the status card and counted in `link_status.details.activeGrants`:
 
@@ -299,7 +328,7 @@ Every event type, and what it tells you:
 | `paired_store_reset` | `loadPairedDevices` | Schema upgrade wiped the store; everyone re-pairs |
 | `device_revoked` | `revokeDevice` | Unpaired. `target` names it |
 | `permissions_updated` | `updatePeerPermissions` | Capability change. `target` + `updates` |
-| `authorization_denied` | `gateInboundApplicationMessage` | A peer asked for something it does not have. The denial oracle |
+| `authorization_denied` | `gateInboundApplicationMessage`, and the client's relayed-origin check | A peer asked for something it does not have. On a client it also records a relayed request whose origin this machine has no record of, or cannot place in the roster. The denial oracle |
 | `hub_pin_mismatch` | `connectToHub` | **Investigate.** A host's SPKI did not match the pin |
 | `client_frame_rejected` | client dispatcher | Schema drift or a malformed frame from the hub |
 | `client_phase_violation` | client dispatcher | The hub sent something out of phase |
@@ -309,7 +338,7 @@ Every event type, and what it tells you:
 | `grant_created` / `grant_used` / `grant_revoked` / `grant_expired` | `src/authorization.ts` | Exec grant lifecycle |
 | `exec_blocked` | `handleLocalRpcRequest` | An exec attempt without a valid grant. `reason` says why |
 | `exec_executed` | `handleLocalRpcRequest` | A shell command **ran on this machine**. `command` is recorded |
-| `file_transfer_received` | `handleLocalApplicationMessage` | A file landed in quarantine. `finalPath` is where |
+| `file_transfer_received` | `handleLocalApplicationMessage` (hub) / `handleClientSocketMessage` (client) | A file landed in quarantine. `finalPath` is where |
 | `peer_disconnected` | `handleHubSocketClose` | Socket closed; that peer's grants were revoked |
 | `peer_liveness_timeout` | `sweepHubLiveness` | A peer went silent past `heartbeatIntervalMs * heartbeatMissesBeforeDrop` and was dropped (close `4408`). `silentMs` says how long ([concepts.md#liveness-and-ttl](concepts.md#liveness-and-ttl)) |
 | `hub_liveness_timeout` | `sweepClientLiveness` | This client gave up on its hub after `clientHubSilenceTimeoutMs` and went `disconnected` |
@@ -317,19 +346,19 @@ Every event type, and what it tells you:
 | `unexpected_handshake_frame` / `client_unexpected_handshake_frame` | Hub / client dispatcher | A handshake frame arrived on an authenticated connection |
 | `roster_update_rejected` | Client dispatcher | **Investigate.** A `status_update` carrying membership came from something other than this client's hub; membership is the hub's attestation alone |
 | `message_dispatch_failed` / `client_message_dispatch_failed` | Hub / client dispatcher | A frame threw while being handled; the connection survived, the message did not |
-| `pairing_rate_limited` | `initiatePairingForSocket` / `enforceInviteRateLimit` | Too many pairing attempts from one address in a minute. `path` is `"sas"` or `"invite"`. A burst means someone is working through a list of addresses |
-| `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host claimed an identity this machine knows but did not prove it: the SPKI presented in the session did not match the paired record or the pin you passed. Nothing was joined and no local hub succession was armed |
-| `hub_pin_not_tls_enforced` | `connectToHub` | **Investigate.** The pin check could not be enforced by the TLS layer on this runtime, so the app-level post-handshake verification is the only thing standing between you and a substituted key |
+| `pairing_rate_limited` | `initiatePairingForSocket` (`path: "sas"`, 10/min) / `enforceInviteRateLimit` (`path: "invite"`, 5/min) | Too many pairing attempts, or invite submissions, from one address in a minute; the socket was closed `4429`. A burst means someone is working through a list of addresses, or guessing invite secrets |
+| `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host answered `server_hello{requiresPairing:false}` — "I already know this device" — but the SPKI it presented in this session is not one this machine has paired, not the pin you passed, and not this device's own. Nothing was joined, no record was written and no local hub succession was armed. `client_hello` had already gone out (display name, hostname, working directory; see `SECURITY.md` §8) |
+| `hub_pin_not_tls_enforced` | `connectToHub` | Expected on a first join with a typed fingerprint. There is no stored certificate for that fingerprint yet, so `rejectUnauthorized` stays off and node never calls `checkServerIdentity`; the pin is enforced by the post-handshake check alone, which still refuses a substituted key (`hub_pin_mismatch`). Not written for a pin on this device's own certificate (sibling joins and succession). Seen on a *remembered* host, it means the stored certificate for that pin is missing |
 | `outbound_state_dir_refused` | `sendFile` | A send was refused because the source lives under the state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key). Nothing left this machine |
 | `message_too_long` | `sendMessage` | An outbound payload exceeded `MAX_PEER_MESSAGE_LENGTH`. Nothing was written to the socket, so the sender was not lied to |
 | `rpc_response_unresolvable_responder` / `compact_response_unresolvable_responder` / `file_ack_unresolvable_responder` | `originMatchesPending` | **Investigate.** A correlated response arrived and this machine could not resolve who was allowed to send it. Fails closed: the response is dropped rather than trusted |
-| `identity_claim_reclaimed` | `claimIdentityAtomically` (`src/identity.ts`) | First-run identity was claimed by winning an atomic `link()`; another starter raced and lost. Routine on concurrent starts |
+| `identity_claim_reclaimed` | `generateDeviceCertificate` (`src/identity.ts`) | A first-run identity claim was abandoned — its claimant is not running and never published a certificate — so this process removed the orphaned key and claimed the identity itself. `keyPath` and `reason` say which. Not the ordinary concurrent-start race, which leaves no line |
 | `identity_pair_archived` | `archiveBrokenIdentity` | A key/cert pair was unusable and was archived rather than left to fail every start. `reason` says why |
 | `identity_dir_foreign_owner` | `ensureIdentityDirIsPrivate` | **Investigate.** The identity directory is owned by another uid; omp-link refused to write to it |
 | `identity_dir_permissions_tightened` | `ensureIdentityDirIsPrivate` | The identity directory was group/world accessible and has been set back to `0700` |
 | `paired_store_lock_broken` | `withPairedStoreLock` | A stale `paired-devices.lock` was removed (its holder is gone). Routine after a crash; a burst means lock contention |
-| `paired_store_lock_timeout` | `withPairedStoreLock` | **Investigate.** The lock could not be acquired in time, so a paired-store write did not happen. Two terminals were fighting over the file |
-| `device_removal_refused` | `removePairedDevice` | An unpair was refused — the record was not found, or removal was not authorised. `target` names what was asked |
+| `paired_store_lock_timeout` | `withPairedStoreLock` | **Investigate.** The lock could not be acquired in time. The write **still went ahead, unserialised** — losing the lock must never lose a device — so a concurrent writer's change may have been overwritten. If a paired device vanished, look here first; `holderPid` names the other writer |
+| `device_removal_refused` | `removePairedDeviceResult` | An unpair removed nothing because the argument did not identify exactly one device: `reason` is `ambiguous` (it matched several — `matched` lists their principals) or `prefix-too-short`. `query` is what was asked. A device that simply is not paired is not audited |
 
 Useful queries:
 
@@ -347,15 +376,16 @@ grep '"exec_executed"' ~/.omp/audit.log
 grep '"file_transfer_received"' ~/.omp/audit.log | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const l of s.split("\n").filter(Boolean))console.log(JSON.parse(l).finalPath)})'
 ```
 
-Rotation: there is none. The file grows without bound; `readAuditLogs(limit)` only ever
-parses the last `limit` lines, so a large file costs a full read. Archive it yourself if it
-matters.
+Rotation: there is none. The file grows without bound. `readAuditLogs(limit)` reads it
+backwards in 64 KiB windows and stops once it has `limit` records (or has scanned 8 MiB), so the
+in-agent views stay cheap; `omp-link shared` still reads the whole file. Archive it yourself if
+it matters.
 
 ## /link shared
 
 The sharing receipt. Rendered from `audit.log`, not from memory, so it survives restarts.
 
-From a shell (the more complete of the two):
+From a shell:
 
 ```bash
 omp-link shared --limit 5
@@ -380,9 +410,11 @@ Sharing receipt — 5 of 5 security event(s) from /Users/you/.omp/audit.log
 Revoke a device and all of its grants from inside the agent: /link revoke <device>
 ```
 
-It selects 14 event types: the pairing decisions (approved, denied, both rejections), the
-four grant lifecycle events, `exec_executed`, `exec_blocked`, `file_transfer_received`,
-`permissions_updated`, `device_revoked`, `authorization_denied`. `--limit` clamps to
+It selects 16 event types: the pairing decisions (approved, denied, both rejections),
+`pairing_rate_limited`, the four grant lifecycle events, `exec_executed`, `exec_blocked`,
+`file_transfer_received`, `permissions_updated`, `device_revoked`, `authorization_denied` and
+`hub_claimed_known_identity_unverified`. A `grant_created` for an `--unbound` grant is marked
+`UNBOUND`. `--limit` clamps to
 1..500, default 20; `--json` emits `{auditLog, exists, total, shown, entries}`, except when `audit.log` does not exist, where the object is `{auditLog, exists: false, entries: []}` and `total`/`shown` are absent — branch on `exists`, not on the key count.
 
 Inside the agent:
@@ -403,10 +435,12 @@ Full record: /Users/you/.omp/audit.log
 Revoke every live command grant: /link revoke
 ```
 
-The agent-side filter is `RECEIPT_EVENT_TYPES` in `index.ts`: the same decisions as the
-CLI plus `local_sibling_admitted` and `hub_pin_mismatch`, minus `grant_expired`. Every name
-in it is an event `src/` really emits, `file_transfer_received` included, so a file
-transfer shows up on both surfaces. `--limit` clamps at 200 with a default of 15, and a value below 1 is rejected with a warning rather than silently clamped; oldest of the
+The agent-side filter is `RECEIPT_EVENT_TYPES` in `index.ts`: the CLI's list minus
+`grant_expired`, plus `local_sibling_admitted` and `hub_pin_mismatch`. Neither surface is a
+superset of the other, so a pin mismatch shows only inside the agent and an expiry only in the
+shell. Every name in either list is an event `src/` really emits, `file_transfer_received`
+included, so a file transfer shows up on both surfaces, and an unbound grant is marked
+`UNBOUND` on both. `--limit` clamps at 200 with a default of 15, and a value below 1 is rejected with a warning rather than silently clamped; oldest of the
 selected window first.
 
 One thing to know before you trust a receipt: the peer column is the first identifying
@@ -456,6 +490,11 @@ Before you host a room:
       `0.0.0.0`, `"network": "tailscale"` binds the `100.x` address, and `--bind <addr>`
       binds one address. Check what you chose with `omp-link doctor`.
 - [ ] For experiments, is `OMP_DIR` pointed at a scratch directory?
+
+Before you join a room for the first time:
+
+- [ ] Do you have the full line the host's `/link invite` printed, fingerprint included? A join
+      by address alone trusts whoever answers there.
 
 Before you approve a pairing:
 
