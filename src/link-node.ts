@@ -275,6 +275,12 @@ export class LinkNode {
    * pairings cannot mask (or be masked by) a flood against the secret.
    */
   private inviteRateMap = new Map<string, number[]>();
+  /**
+   * Bucket for the unauthenticated `/status` endpoint. It is public by design, which makes it a
+   * free enumeration primitive — one GET per host reveals a deployment, its long-lived device
+   * identity and its room id — so a sweep must not be free.
+   */
+  private statusRateMap = new Map<string, number[]>();
 
   /**
    * Liveness sweepers. Deliberately not `unref()`d: a leaked interval must keep the process
@@ -609,6 +615,24 @@ export class LinkNode {
       this.httpsServer = createHttpsServer(tlsOptions, (req, res) => {
         // Minimal, public status endpoint with strict security headers (no sensitive session name exposed)
         if (req.method === "GET" && (req.url === "/status" || req.url?.startsWith("/status?"))) {
+          // Unauthenticated by design, so it is rate limited: `omp-link scan` and `link_discover`
+          // sweep ranges, and the answer must not be free to enumerate.
+          if (!this.checkRateLimit(this.statusRateMap, req.socket?.remoteAddress, 30)) {
+            res.writeHead(429, {
+              "Content-Type": "text/plain",
+              "Cache-Control": "no-store",
+              "Retry-After": "60",
+            });
+            res.end("Too many status requests\n");
+            return;
+          }
+          // Measured, not asserted. `pairingAvailable: true` was a literal that advertised an
+          // availability independent of the pairing queue being full or this address's pairing
+          // budget being spent — a probe could not tell a hub that would answer from one that
+          // would refuse, and the field existed only to be read.
+          const pairingAvailable =
+            this.pendingPairRequests.size < 16
+            && this.rateLimitHasHeadroom(this.pairingRateMap, req.socket?.remoteAddress, 10);
           res.writeHead(200, {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
@@ -623,7 +647,7 @@ export class LinkNode {
               spkiFingerprint: this.identity.fingerprint,
               certificateFingerprint: this.identity.fingerprint,
               principalId: this.identity.principalId,
-              pairingAvailable: true,
+              pairingAvailable,
               transport: "wss",
             }),
           );
@@ -1159,6 +1183,21 @@ export class LinkNode {
 
     // Unpaired device -> enter pairing queue
     this.initiatePairingForSocket(socket, ctx, msg.clientNonce, ctx.displayName, undefined, req);
+  }
+
+  /**
+   * Non-destructive peek at a sliding-window limiter: would `key` still be admitted?
+   * `checkRateLimit` records a hit, so it cannot be used to answer a question.
+   */
+  private rateLimitHasHeadroom(
+    map: Map<string, number[]>,
+    key: string | undefined,
+    maxPerWindow: number,
+    windowMs = 60_000,
+  ): boolean {
+    const safeKey = key || "unknown";
+    const now = Date.now();
+    return (map.get(safeKey) || []).filter((t) => now - t < windowMs).length < maxPerWindow;
   }
 
   /**
