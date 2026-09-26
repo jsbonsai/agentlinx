@@ -100,7 +100,7 @@ Network       loopback · host 127.0.0.1:9900
 Verification  host SPKI pinned for this room
 
 Agent                Workspace        Identity
-mac-mini@a1b2c3      api              ed25519-sha256:AA:BB:C…
+mac-mini             api              ed25519-sha256:AA:BB:C…
 
 [verbose]
   device principal  ed25519-sha256:AA:BB:...:FF
@@ -114,12 +114,12 @@ Two things to read off that card:
 
 - `Workspace` is `path.basename(msg.cwd)` from `client_hello`, so the two terminals are
   distinguishable as `api` and `web`.
-- The display name was disambiguated to `mac-mini@a1b2c3` because both terminals default
-  `terminalName` to `os.hostname()`. `uniqueDisplayName`, called from
+- The joining terminal (`web`) is known to the room as `mac-mini@a1b2c3`, because both
+  terminals default `terminalName` to `os.hostname()`; its own card still shows its local name. `uniqueDisplayName`, called from
   `handleHubClientHello`, appends the `@<6 hex>` stub only when the *agent instance*
   differs — i.e. exactly when they are genuinely two terminals — and audits every
   collision as `display_name_collision`. The hub's own name counts as taken too, which is
-  why `web` (the client) gets the suffix here rather than `api` (the hub). These two are
+  why `web` (the joining client) gets the suffix and `api` (the hub) keeps `mac-mini`. These two are
   siblings with no paired record, so the name they send is used; for a device the hub has
   already paired, the locally stored `deviceName` is authoritative and the name on the wire
   is ignored. A third terminal of the same device collides with that stub in turn — siblings
