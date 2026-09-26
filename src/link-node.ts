@@ -1102,27 +1102,31 @@ export class LinkNode {
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
     const key = (name: string): string =>
       name.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
-    const wanted = key(preferred);
-
-    let taken = false;
-    for (const [s, c] of this.hubConnections) {
-      if (s !== socket && c.phase === "authenticated" && c.agentInstanceId !== agentInstanceId && key(c.displayName) === wanted) {
-        taken = true;
-        break;
-      }
-    }
-    if (!taken) {
-      const store = pairedDevices || loadPairedDevices(this.customOmpDir);
-      for (const [fp, device] of store) {
-        if (fp !== canonicalFp && key(device.deviceName) === wanted) {
-          taken = true;
-          break;
+    let store: Map<string, PairedDevice> | undefined = pairedDevices;
+    const isTaken = (name: string): boolean => {
+      const wanted = key(name);
+      // The hub is in the room under its own name, and routing reads that name as "the hub":
+      // a sibling terminal left with it (every terminal of a device defaults to the same name)
+      // had every reply addressed to it consumed by the hub.
+      if (key(this.terminalName) === wanted) return true;
+      for (const [s, c] of this.hubConnections) {
+        if (s !== socket && c.phase === "authenticated" && c.agentInstanceId !== agentInstanceId && key(c.displayName) === wanted) {
+          return true;
         }
       }
-    }
-    if (!taken) return preferred;
+      store ??= loadPairedDevices(this.customOmpDir);
+      for (const [fp, device] of store) {
+        if (fp !== canonicalFp && key(device.deviceName) === wanted) return true;
+      }
+      return false;
+    };
+    if (!isTaken(preferred)) return preferred;
 
-    const assigned = `${preferred}@${canonicalFp.replace(/:/g, "").slice(0, 6)}`;
+    // Siblings share the fingerprint, so the stub alone repeats for a third terminal of the
+    // same device; a counter keeps it unique among the names in use.
+    const stub = `${preferred}@${canonicalFp.replace(/:/g, "").slice(0, 6)}`;
+    let assigned = stub;
+    for (let n = 2; isTaken(assigned); n++) assigned = `${stub}-${n}`;
     appendAuditLog({
       type: "display_name_collision",
       timestamp: Date.now(),
