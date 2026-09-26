@@ -932,12 +932,16 @@ export class LinkNode {
     appMsg: ApplicationMessage,
     reason: string,
   ): void {
+    // On a client every inbound frame arrived relayed, so the refusal goes back to the frame's
+    // origin through the hub. Addressed to the hub, it lands there as an answer to nothing and
+    // the requester waits out its full timeout. A frame the hub itself sent names the hub.
+    const relayed = this.role === "client";
     const envelope = {
       version: PROTOCOL_VERSION,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
-      to: ctx.displayName,
-      toPrincipalId: ctx.principalId,
+      to: relayed ? (appMsg.from || ctx.displayName) : ctx.displayName,
+      toPrincipalId: relayed ? (appMsg.originPrincipalId || ctx.principalId) : ctx.principalId,
       ok: false,
       ts: Date.now(),
     };
@@ -2651,6 +2655,17 @@ export class LinkNode {
       : null;
     if (!bound) return;
 
+    // The gate above checked the HUB's capabilities, which say nothing about who sent a relayed
+    // frame. A request that acts on this machine is authorized as its real origin, the same way
+    // `handleLocalRpcRequest` does for RPC: otherwise any peer behind the hub borrows the hub's
+    // `compact` (its instructions reach this agent's compaction) or `fileInbox`.
+    if (
+      (bound.type === "compact_request" || bound.type === "file_offer" || bound.type === "file_chunk")
+      && !this.authorizeRelayedRequest(bound, ctx)
+    ) {
+      return;
+    }
+
     if (bound.type === "rpc_response") {
       const resp = bound as RpcResponseMsg;
       const pending = this.pendingRpcRequests.get(resp.id);
@@ -2796,10 +2811,42 @@ export class LinkNode {
       return;
     }
 
+    // Chat stays gated on the hub's `message` capability alone, by design: a room is a
+    // conversation the operator joined, and everyone in it speaks through the hub. Requests
+    // that act on this machine are authorized per origin above.
     if (bound.type === "chat" || bound.type === "direct_message") {
       this.onMessage?.(bound);
       return;
     }
+  }
+
+  /**
+   * The relayed-origin check for the requests that act on this machine without being RPCs:
+   * `compact_request` (`compact`) and `file_offer` / `file_chunk` (`fileInbox`). Same
+   * resolution as `handleLocalRpcRequest` — a placeable origin, this machine's own record of it,
+   * no record means nothing. A refusal is answered in the request's own protocol shape and
+   * audited against the origin, not against the hub that carried it.
+   */
+  private authorizeRelayedRequest(msg: ApplicationMessage, ctx: ConnectionContext): boolean {
+    const caller = this.resolveRelayedCaller(msg);
+    const permCheck = isActionPermitted(caller.permissions, msg);
+    if (caller.placeable && permCheck.permitted) return true;
+
+    const reason = caller.placeable
+      ? (permCheck.reason || "Access denied")
+      : "Relayed request refused: unplaceable origin principal";
+    appendAuditLog({
+      type: "authorization_denied",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      principalId: msg.originPrincipalId ?? null,
+      peer: msg.from ?? null,
+      action: msg.type,
+      required: permCheck.required,
+      reason,
+    });
+    if (this.clientWs) this.sendDenial(this.clientWs, ctx, msg, reason);
+    return false;
   }
 
   /**
