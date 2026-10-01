@@ -519,6 +519,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             workspace: t.workspaceLabel,
           })),
           activeGrants: getActiveGrants().length,
+          threads: node.getThreadCounters(),
+          journal: node.getThreadJournalStatus(),
           // The SAS code is deliberately NOT a structured field. `structuredContent` is
           // delivered to the model, and the code's whole security value comes from being
           // compared out-of-band between two screens a human controls: a structured field is
@@ -543,6 +545,10 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         // Never print a bare "Link is off." to a host with no /link command: say what to do.
         if (!usable()) lines.push(attach.detail);
         if (warning) lines.push(warning);
+        // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
+        for (const t of details.threads) {
+          lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke`);
+        }
         for (const m of delivered) lines.push(framePeerMessage(m.from, m.originPrincipalId, m.text));
         return textResult(lines.join("\n"), details);
       },

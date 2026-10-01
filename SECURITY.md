@@ -20,6 +20,10 @@ Instead, please report security vulnerabilities responsibly:
 1. **Hub Mediation & Wire Inspection**:
    - The hub mediates message routing and structured RPCs between terminals.
    - **The hub can read and route all traffic passing through it**. It is not a blind transport relay.
+   - A hub also **keeps** that traffic: every chat and direct message it routes, text included, is
+     appended to `OMP_DIR/journal/<room>.jsonl` (0600, directory 0700), so hosting a room means
+     holding its transcript on disk. The journal is written only by a hub, never by a client, and
+     a write failure never affects routing — it is reported by `link_status` (`journal.error`).
    - End-to-end security between client agents and the hub is enforced via TLS 1.3 mutual certificate pinning.
 
 2. **Symmetric Inbound Authorization**:

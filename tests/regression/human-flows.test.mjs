@@ -430,6 +430,8 @@ describe("HUMAN: /link answers the state the user is actually in", () => {
     const status = await h.tool("link_status");
     assert.strictEqual(status.details.usable, true);
     assert.strictEqual(status.details.peers.length, 1, "the approved agent must see the hub in its roster");
+    assert.deepStrictEqual(status.details.threads, [], "a client has no per-pair view");
+    assert.strictEqual(status.details.journal, null, "a client never writes the journal");
 
     const sent = await h.tool("link_send", { to: "hub-human", message: "hello" });
     assert.match(sent.text, /Message sent/, "an approved agent must be able to use its own tools");

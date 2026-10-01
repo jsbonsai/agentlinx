@@ -52,6 +52,14 @@ import {
 } from "./protocol-schema.js";
 
 import {
+  ThreadJournal,
+  journalFileName,
+  pairKey,
+  type JournalOutcome,
+  type JournalStatus,
+} from "./journal.js";
+
+import {
   getServerTlsOptions,
   getClientTlsOptions,
   extractPeerCertificate,
@@ -139,6 +147,18 @@ export interface TerminalDescriptor {
   isSelf?: boolean;
 }
 
+/**
+ * Per unordered pair of names, how many messages the hub has routed and how many since the
+ * hub terminal itself last spoke in that pair. Names are hub-owned and unique among live
+ * connections (invariant 22), so a job renamed or a terminal that reconnects keeps its counts.
+ */
+export interface ThreadCounters {
+  pair: [string, string];
+  count: number;
+  sinceOwner: number;
+  lastAt: number;
+}
+
 /** Result of waiting for a delivery receipt on a sent chat/direct message. */
 export interface SendOutcome {
   delivered: boolean;
@@ -162,6 +182,13 @@ const CLOSE_HANDSHAKE_GRACE_MS = 250;
 
 /** Upper bound on a hub-published roster. Membership feeds routing, so it is never unbounded. */
 const MAX_ROSTER_ENTRIES = 64;
+
+/**
+ * Upper bound on tracked thread pairs. The roster cap bounds live names, not names seen over a
+ * hub's lifetime; past this, the least-recently-touched pair is evicted. (S4 will exclude a
+ * pair with a held message or a stopped thread from eviction.)
+ */
+const MAX_THREADS = 4096;
 
 /** Transfers remembered as already refused (see `sendDenial`); the oldest is forgotten first. */
 const MAX_REFUSED_TRANSFER_IDS = 256;
@@ -331,6 +358,10 @@ export class LinkNode {
   private wss: WebSocketServer | null = null;
   private udpSocket: any = null;
   private hubConnections = new Map<any, ConnectionContext>(); // socket -> context
+  /** Per-pair thread counters, keyed `a + "\n" + b` (a `\n` cannot survive sanitizeDisplayName). */
+  private threads = new Map<string, ThreadCounters>();
+  /** Append-only hub journal; opened lazily on the first routed chat/direct message. */
+  private threadJournal: ThreadJournal | null = null;
   private nextPairingReqId = 1;
   private pendingPairRequests = new Map<number, {
     id: number;
@@ -1751,11 +1782,98 @@ export class LinkNode {
       return;
     }
 
+    // Count before dispatch and journal inside it, so S4 can put its hold decision between the
+    // two and can re-dispatch a released frame without counting it again. Frames the gate
+    // refused never reach this point, so a refused chat is neither counted nor journaled.
+    if (this.role === "hub" && (msg.type === "chat" || msg.type === "direct_message")) {
+      this.countThreadMessage(msg.from || senderCtx.displayName, msg.to || this.terminalName, false);
+    }
+    this.dispatchApplicationMessage(senderSocket, senderCtx, msg);
+  }
+
+  /** Get-or-create the counters for an unordered pair of names, enforcing MAX_THREADS. */
+  private threadFor(a: string, b: string): ThreadCounters {
+    const [pa, pb] = pairKey(a, b);
+    const key = `${pa}\n${pb}`;
+    let t = this.threads.get(key);
+    if (t) return t;
+    if (this.threads.size >= MAX_THREADS) {
+      // Names accumulate over a hub's lifetime, so evict the least-recently-touched pair.
+      // (S4 will exclude a pair with a held message or a stopped thread from eviction.)
+      let oldestKey: string | null = null;
+      let oldest: ThreadCounters | null = null;
+      for (const [k, v] of this.threads) {
+        if (!oldest || v.lastAt < oldest.lastAt) {
+          oldest = v;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey !== null) this.threads.delete(oldestKey);
+    }
+    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now() };
+    this.threads.set(key, t);
+    return t;
+  }
+
+  /**
+   * Count one routed chat/direct message on the pair (from, to). An owner word is a message the
+   * hub terminal itself sends into the pair (`deliverFromHub`); an inbound frame from a sibling
+   * terminal of this device (same principal, different agent instance) is NOT one: on a machine
+   * where every terminal shares the device key, the principal cannot identify the owner — only
+   * the hub terminal's own voice can, and in EMBER that voice is `ember-link send` through the
+   * serve's own key. (S4 adds `resumeThread` as the second owner word.)
+   */
+  private countThreadMessage(from: string, to: string, ownerWord: boolean): ThreadCounters {
+    const t = this.threadFor(from, to);
+    t.count += 1;
+    t.sinceOwner = ownerWord ? 0 : t.sinceOwner + 1;
+    t.lastAt = Date.now();
+    return t;
+  }
+
+  /** Append one journal line for a message the hub routed. Never throws, never blocks routing. */
+  private journalThreadMessage(msg: ApplicationMessage, outcome: JournalOutcome, reason?: string): void {
+    if (this.role !== "hub") return;
+    if (!this.threadJournal) {
+      const ompDir = this.customOmpDir ?? safeGetOmpDir();
+      if (ompDir === null) return; // a client never opens one; surfaced by getThreadJournalStatus
+      this.threadJournal = new ThreadJournal(path.join(ompDir, "journal", journalFileName(this.currentSessionId)));
+    }
+    // `from`/`originPrincipalId` are the ones the hub bound (bindMessageOrigin for inbound
+    // frames, buildMessageFrame for its own) — never the wire claim. Look up, never increment.
+    const t = this.threadFor(msg.from || this.terminalName, msg.to || this.terminalName);
+    this.threadJournal.append({
+      ts: msg.ts ?? Date.now(),
+      pair: t.pair,
+      id: msg.id ?? crypto.randomUUID(),
+      from: msg.from || this.terminalName,
+      fromPrincipal: msg.originPrincipalId ?? null,
+      to: msg.to || this.terminalName,
+      text: msg.text,
+      outcome,
+      count: t.count,
+      sinceOwner: t.sinceOwner,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
+  /**
+   * The routing half of a chat/direct/status message: the `*` fan-out, named-socket resolution,
+   * hub-addressed branch, routed branch and the receipt. The three chat/direct decision points
+   * each journal their outcome exactly once; `handleLocalApplicationMessage` is only reachable
+   * from here, so the broadcast's local hand-off is covered by the `*` line and writes nothing.
+   */
+  private dispatchApplicationMessage(
+    senderSocket: any,
+    senderCtx: ConnectionContext,
+    msg: ApplicationMessage,
+  ): void {
     // 1b. A client's `*` chat is a room-wide broadcast: every other peer, the hub terminal
     // included. The frame is already origin-bound by the gate, so each receiver sees the hub's
     // attestation and dedupes on `id`; never rebuild it. `direct_message` to `*` is not a
     // broadcast and falls through to the receipt below.
     if (msg.type === "chat" && msg.to === "*") {
+      this.journalThreadMessage(msg, "delivered");
       this.broadcastToOthers(senderSocket, msg);
       // Fire-and-forget from a socket callback: an unhandled rejection here kills the host.
       this.handleLocalApplicationMessage(msg, senderSocket, senderCtx).catch((err: unknown) => {
@@ -1795,6 +1913,9 @@ export class LinkNode {
       (!msg.toPrincipalId && (msg.to === this.terminalName || !msg.to)));
 
     if (isForHub) {
+      if (msg.type === "chat" || msg.type === "direct_message") {
+        this.journalThreadMessage(msg, "delivered");
+      }
       // Fire-and-forget from a socket callback: an unhandled rejection here kills the host.
       this.handleLocalApplicationMessage(msg, senderSocket, senderCtx).catch((err: unknown) => {
         appendAuditLog({
@@ -1828,6 +1949,9 @@ export class LinkNode {
     }
 
     if (targetSocket && targetCtx) {
+      if (msg.type === "chat" || msg.type === "direct_message") {
+        this.journalThreadMessage(msg, "delivered");
+      }
       this.sendApplicationFrame(targetSocket, targetCtx, msg);
     } else {
       // Recipient not found. A chat or direct message that cannot be routed is answered in its
@@ -1846,6 +1970,7 @@ export class LinkNode {
           ts: Date.now(),
         } as RpcResponseMsg);
       } else if (msg.type === "chat" || msg.type === "direct_message") {
+        this.journalThreadMessage(msg, "not-delivered", `${msg.to} is not here`);
         this.trySendApplicationFrame(senderSocket, senderCtx, {
           type: "direct_message",
           version: PROTOCOL_VERSION,
@@ -1860,6 +1985,32 @@ export class LinkNode {
         } as DirectMsg);
       }
     }
+  }
+
+  /**
+   * Hub-role counters, newest `lastAt` first; a client has no inbound view and returns [].
+   */
+  public getThreadCounters(): ThreadCounters[] {
+    if (this.role !== "hub") return [];
+    return [...this.threads.values()]
+      .map((t) => ({ ...t }))
+      .sort((x, y) => y.lastAt - x.lastAt);
+  }
+
+  /**
+   * Hub journal status, opened or not; a client never writes one and reports null. When the
+   * hub has no usable state directory the status names the failure instead of an empty file.
+   */
+  public getThreadJournalStatus(): JournalStatus | null {
+    if (this.role !== "hub") return null;
+    if (this.threadJournal) return this.threadJournal.status();
+    const ompDir = this.customOmpDir ?? safeGetOmpDir();
+    if (ompDir === null) return { path: "", written: 0, error: "no state directory" };
+    return {
+      path: path.join(ompDir, "journal", journalFileName(this.currentSessionId)),
+      written: 0,
+      error: null,
+    };
   }
 
   private async handleLocalApplicationMessage(
@@ -2142,6 +2293,7 @@ export class LinkNode {
           terminalName: this.terminalName,
           agentInstanceId: this.agentInstanceId,
           connectedPeers: this.getConnectedTerminalsList(),
+          threads: this.getThreadCounters(),
           caller: {
             principalId: callerPrincipalId,
             displayName: callerDisplayName,
@@ -3212,23 +3364,37 @@ export class LinkNode {
     return msg;
   }
 
+  /**
+   * A hub's own send: count the owner word, route, journal the outcome. The two public send
+   * methods used to duplicate this loop; the counters and the journal must see every
+   * hub-originated chat/direct message exactly once.
+   */
+  private deliverFromHub(msg: ApplicationMessage): boolean {
+    const to = msg.to || this.terminalName;
+    this.countThreadMessage(this.terminalName, to, true);
+    if (to === "*") {
+      this.broadcastToOthers(null, msg);
+      this.journalThreadMessage(msg, "delivered");
+      return true;
+    }
+    for (const [s, c] of this.hubConnections) {
+      if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
+        msg.toPrincipalId = c.principalId;
+        this.sendApplicationFrame(s, c, msg);
+        this.journalThreadMessage(msg, "delivered");
+        return true;
+      }
+    }
+    this.journalThreadMessage(msg, "not-delivered", `${to} is not here`);
+    return false;
+  }
+
   public sendMessage(to: string, text: string): boolean {
     const msg = this.buildMessageFrame(to, text);
     if (!msg) return false;
 
     if (this.role === "hub") {
-      if (to === "*") {
-        this.broadcastToOthers(null, msg);
-        return true;
-      }
-      for (const [s, c] of this.hubConnections) {
-        if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
-          msg.toPrincipalId = c.principalId;
-          this.sendApplicationFrame(s, c, msg);
-          return true;
-        }
-      }
-      return false;
+      return this.deliverFromHub(msg);
     } else if (this.role === "client" && this.clientWs && this.clientContext) {
       this.sendApplicationFrame(this.clientWs, this.clientContext, msg);
       return true;
@@ -3247,17 +3413,7 @@ export class LinkNode {
     if (!msg) return { delivered: false, reason: "not delivered: message too long" };
 
     if (this.role === "hub") {
-      if (to === "*") {
-        this.broadcastToOthers(null, msg);
-        return { delivered: true };
-      }
-      for (const [s, c] of this.hubConnections) {
-        if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
-          msg.toPrincipalId = c.principalId;
-          this.sendApplicationFrame(s, c, msg);
-          return { delivered: true };
-        }
-      }
+      if (this.deliverFromHub(msg)) return { delivered: true };
       return { delivered: false, reason: `not delivered: ${to} is not here` };
     }
 
@@ -3898,6 +4054,11 @@ export class LinkNode {
       cleanupConnectionContext(ctx);
     }
     this.hubConnections.clear();
+    // A hub restart starts at zero and the file is the record; rebuilding counters from the
+    // journal is not in scope.
+    this.threadJournal?.close();
+    this.threadJournal = null;
+    this.threads.clear();
     this.hubRoster = [];
     this.role = "disconnected";
   }

@@ -66,7 +66,9 @@ No parameters. Works with the link off — this is the tool to call first.
   "peers": [
     { "name": "mac-mini", "principalId": "ed25519-sha256:AA:BB:...", "agentInstanceId": "1f0b...", "workspace": "omp-link" }
   ],
-  "activeGrants": 0
+  "activeGrants": 0,
+  "threads": [{ "pair": ["linux-box", "mac-mini"], "count": 12, "sinceOwner": 12, "lastAt": 1757500000000 }],
+  "journal": { "path": "/Users/you/.omp/journal/backend.jsonl", "written": 12, "error": null }
 }
 ```
 
@@ -78,6 +80,8 @@ No parameters. Works with the link off — this is the tool to call first.
 | `role` | `hub`, `client`, `disconnected` |
 | `peers` | Excludes self. `workspace` is the peer's cwd basename |
 | `activeGrants` | Count of live exec grants issued **by this node** |
+| `threads` | Per unordered pair of names on a **hub**, `*` counts as a peer, `sinceOwner` is messages since the hosting terminal itself last spoke in that pair; always `[]` on a client |
+| `journal` | The hub's append-only record of every chat/direct message it routed (`OMP_DIR/journal/<room>.jsonl`, 0600); `null` on a client |
 
 Text form:
 

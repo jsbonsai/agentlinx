@@ -958,11 +958,18 @@ export default function (pi: ExtensionAPI) {
           workspace: t.workspaceLabel,
         })),
         activeGrants: getActiveGrants().length,
+        threads: linkNode?.getThreadCounters() ?? [],
+        journal: linkNode?.getThreadJournalStatus() ?? null,
       };
       const summary = state === "off"
         ? "Link is off."
         : `Link is ${state}${currentRoom ? ` in room "${currentRoom.label}"` : ""} with ${details.peers.length} other agent(s).`;
-      return textResult(summary, details);
+      const lines = [summary];
+      // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
+      for (const t of details.threads) {
+        lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke`);
+      }
+      return textResult(lines.join("\n"), details);
     },
   });
 

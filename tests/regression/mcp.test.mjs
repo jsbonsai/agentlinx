@@ -295,6 +295,8 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
     assert.strictEqual(details.room.roomId, hub.roomId);
     assert.strictEqual(details.attach.phase, "attached");
     assert.ok(details.peers.some((p) => p.name === HUB_NAME), `hub missing from the roster: ${JSON.stringify(details.peers)}`);
+    assert.deepStrictEqual(details.threads, [], "the MCP server is a client and has no per-pair view");
+    assert.strictEqual(details.journal, null, "a client never writes the journal");
     assert.match(res.result.content[0].text, /^Link is connected in room "mcp-room"/);
   });
 

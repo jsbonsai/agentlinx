@@ -40,7 +40,9 @@ Reports this agent's own link state as structured `details`: `state` (`off`,
 `starting`, `pairing`, `hosting`, `connected`, `reconnecting`, `blocked`),
 `usable` (true only for `hosting` and `connected`), `room`, `role`,
 `agentInstanceId`, `terminalName`, `peers` — each with `name`, `principalId`,
-`agentInstanceId` and `workspace` — and `activeGrants`. It works with the link
+`agentInstanceId` and `workspace` — and `activeGrants`, `threads` (per-pair
+message counts, hub only, `*` counts as a peer) and `journal` (the hub's
+append-only record, `null` on a client). It works with the link
 off; call it first and read state from here rather than parsing the status card.
 
 `state: "blocked"` means a pinned identity changed. Nothing retries automatically

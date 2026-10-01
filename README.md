@@ -194,11 +194,15 @@ Structured mesh state for the agent itself, so it never has to scrape the human 
   "agentInstanceId": "1f2c…",
   "terminalName": "macbook-pro",
   "peers": [{ "name": "linux-workstation", "principalId": "ed25519-sha256:40:E0:…", "agentInstanceId": "9ab4…", "workspace": "backend" }],
-  "activeGrants": 0
+  "activeGrants": 0,
+  "threads": [{ "pair": ["linux-workstation", "macbook-pro"], "count": 12, "sinceOwner": 12, "lastAt": 1757500000000 }],
+  "journal": { "path": "/Users/you/.omp/journal/team-swarm.jsonl", "written": 12, "error": null }
 }
 ```
 `usable` is the one field to branch on: it is false whenever this terminal is not authenticated, so an agent
-cannot mistake "socket open" for "allowed to talk".
+cannot mistake "socket open" for "allowed to talk". On a hub, `threads` carries per-pair message counts and
+`journal` names the append-only record of every chat/direct message the hub routed (`OMP_DIR/journal/<room>.jsonl`);
+both are `[]`/`null` on a client.
 
 ### 6. `link_compact`
 Request that a target terminal compact its context window before dispatching a large task to it.

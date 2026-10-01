@@ -59,6 +59,7 @@ Message handling order **is** the security model: parse → phase → dedupe →
 | `src/config.ts` | **Single source for configuration and tunables**: `LinkConfig` (`configVersion`), `LinkTimings` + `DEFAULT_TIMINGS` + per-key floors, `loadConfig()` (never throws), `saveConfig()`, `getTimings()` |
 | `src/mcp-server.ts` | MCP stdio server: JSON-RPC framing, six tools, attach/re-attach against `link.json` |
 | `src/serve.ts` | Headless hub (`omp-link serve`): pid file, event wiring, signal handling, watchdog, `startServe()` |
+| `src/journal.ts` | The hub's per-pair thread journal (`ThreadJournal`, `pairKey`, `journalFileName`) |
 | `src/command-registry.mjs` + `.d.mts` | **Single source of truth** for verbs, aliases, flags, arity, surfaces, exit codes and help. Plain ESM with hand-written types because there is no build step: `bin/*.mjs` imports it under bare `node`, `index.ts` imports it typed under NodeNext |
 | `bin/` | Plain-`.mjs` launchers (not the protocol runtime): `omp-link.mjs` + `pi-link.mjs` parse through the registry, never their own list; `omp-link-mcp.mjs` is the MCP entry point and `omp-link serve` is dispatched from `omp-link.mjs`. Both load `src/` TypeScript through `bin/ts-loader.mjs` |
 | `bin/ts-loader.mjs` | Shared loader (`loadTypeScript(moduleUrl, program)`): Node's type stripping plus a `.js`→`.ts` resolve hook, then `tsx`, then a re-exec with `--experimental-strip-types`. Writes to stderr only |
