@@ -922,17 +922,21 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>status</code></td><td>both</td><td><code>status [--verbose]</code></td><td>The card. Never renders an unauthenticated terminal as active</td></tr>
       <tr><td><code>on</code></td><td>agent</td><td><code>on</code></td><td>Rejoin the remembered room. Never creates one</td></tr>
       <tr><td><code>create</code></td><td>agent</td><td><code>create &lt;name&gt;</code></td><td>Always creates. Never silently joins</td></tr>
-      <tr><td><code>join</code></td><td>agent</td><td><code>join [endpoint|invite]</code></td><td>Never creates. No target: lists candidates, does not pick</td></tr>
+      <tr><td><code>join</code></td><td>both</td><td><code>join &lt;endpoint&gt; &lt;secret&gt; &lt;fingerprint&gt;</code></td><td>Never creates. In a terminal, <code>--omp-dir</code> pairs a fresh identity in that state dir and exits</td></tr>
       <tr><td><code>off</code></td><td>agent</td><td><code>off</code></td><td>Detach this agent only. Aliases <code>leave</code>, <code>link-leave</code></td></tr>
       <tr><td><code>end</code></td><td>agent</td><td><code>end</code></td><td>Stop hosting for everyone. Hub only; names who gets dropped</td></tr>
       <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded, within this terminal's network setting (loopback by default; the shell form probes everything). Labelled unverified</td></tr>
-      <tr><td><code>peers</code></td><td>agent</td><td><code>peers</code></td><td>Roster with what each peer may actually do</td></tr>
-      <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use invite, 2 minutes, printed as the full <code>/link join</code> line including the host's fingerprint. Hub only</td></tr>
-      <tr><td><code>accept</code></td><td>agent</td><td><code>accept &lt;id&gt; &lt;code&gt;</code></td><td>Code required. <code>--allow</code> sets initial capabilities</td></tr>
-      <tr><td><code>deny</code></td><td>agent</td><td><code>deny &lt;id&gt;</code></td><td>Refuse a pending request</td></tr>
+      <tr><td><code>peers</code></td><td>both</td><td><code>peers</code></td><td>Roster with what each peer may actually do</td></tr>
+      <tr><td><code>invite</code></td><td>both</td><td><code>invite</code></td><td>Single-use invite, 5 minutes, printed as the full join line including the host's fingerprint. Hub only; a joiner gets message-only rights. <code>--json</code> prints <code>{code, expires_at}</code></td></tr>
+      <tr><td><code>accept</code></td><td>both</td><td><code>accept &lt;id&gt; &lt;code&gt;</code></td><td>Code required. <code>--allow</code> sets initial capabilities</td></tr>
+      <tr><td><code>deny</code></td><td>both</td><td><code>deny &lt;id&gt;</code></td><td>Numeric id: refuse a pending pairing. Any other id: S4's held-message deny (stops the pair)</td></tr>
+      <tr><td><code>release</code></td><td>both</td><td><code>release &lt;id&gt;</code></td><td>The owner's approve: deliver a held message to its recipient</td></tr>
+      <tr><td><code>resume</code></td><td>both</td><td><code>resume &lt;pairA&gt; &lt;pairB&gt;</code></td><td>Un-stop a stopped thread; the owner's second word</td></tr>
+      <tr><td><code>send</code></td><td>both</td><td><code>send &lt;to&gt; &lt;text...&gt;</code></td><td>A message from the hub's own identity, counted as the owner's word</td></tr>
+      <tr><td><code>held</code></td><td>both</td><td><code>held</code></td><td>Ids and identities of held messages — never the body</td></tr>
       <tr><td><code>devices</code></td><td>agent</td><td><code>devices [list|show|allow|deny|workspace|remove]</code></td><td>Inspect and edit trust</td></tr>
       <tr><td><code>grant</code></td><td>agent</td><td><code>grant &lt;device&gt; --command "&lt;cmd&gt;" | --unbound</code></td><td>Single-use exec grant, bound to one agent instance and one exact command unless <code>--unbound</code></td></tr>
-      <tr><td><code>revoke</code></td><td>agent</td><td><code>revoke [device]</code></td><td>No argument: all grants. With one: grants plus unpair</td></tr>
+      <tr><td><code>revoke</code></td><td>both</td><td><code>revoke &lt;principal&gt;</code></td><td>No argument (agent only): all grants. With one: grants plus unpair</td></tr>
       <tr><td><code>shared</code></td><td>both</td><td><code>shared [--limit &lt;n&gt;]</code></td><td>Sharing receipt from the audit log</td></tr>
       <tr><td><code>doctor</code></td><td>both</td><td><code>doctor</code></td><td>Measured diagnostics, not adjectives</td></tr>
       <tr><td><code>cleanup</code></td><td>cli</td><td><code>cleanup [--apply]</code></td><td>Preview-only unless <code>--apply</code>; link-owned targets only</td></tr>

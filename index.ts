@@ -501,6 +501,29 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.setStatus("link", `Link: ${label} · ${state} · ${peers} peer${peers === 1 ? "" : "s"}`);
   }
 
+  /**
+   * The hub-owner decisions (release/deny/resume/send) act on a hub. When this terminal hosts,
+   * call the hub method directly; when a sibling on this machine hosts, ask it over RPC (S5b),
+   * exactly like `/link held`. Returns null for a caller that is not a terminal of the hub's
+   * own device, which cannot make these decisions anywhere.
+   */
+  async function ownerDecision(
+    action: string,
+    params: Record<string, unknown>,
+    hubCall: () => { ok: boolean; reason?: string },
+  ): Promise<{ ok: boolean; reason?: string } | null> {
+    if (linkNode?.role === "hub") return hubCall();
+    if (currentRoom && linkNode && currentRoom.hubPrincipalId === linkNode.identity.principalId) {
+      try {
+        const res = await linkNode.executeRemoteRpc(currentRoom.hubPrincipalId, action, params);
+        return { ok: res.ok === true, reason: res.ok ? undefined : res.error };
+      } catch (err: unknown) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    return null;
+  }
+
   /** Record a successful admission: clear pairing state and persist the room we just verified. */
   function completeJoin(node: LinkNode, endpoint: string, label?: string): void {
     awaitingPairing = null;
@@ -1353,6 +1376,12 @@ export default function (pi: ExtensionAPI) {
       }
 
       case "join": {
+        // The CLI's `--omp-dir` cannot be honoured here: this terminal's state dir was chosen
+        // at load and the node already holds the identity files. Say so instead of ignoring it.
+        if (typeof inv.flags.ompDir === "string" && inv.flags.ompDir) {
+          ctx.ui.notify("\"omp-link join --omp-dir DIR\" is a terminal-only flag; this agent joins with its own state dir.", "warning");
+          return;
+        }
         const target = inv.positionals[0];
         if (target) {
           const normalized = normalizeEndpoint(target);
@@ -1495,15 +1524,15 @@ export default function (pi: ExtensionAPI) {
         // The invite secret IS a pairing credential: possession of it stands in for the SAS
         // comparison, with no confirmation on the hub side. Keep the window short and say plainly
         // what leaking it costs, because it is printed into scrollback that outlives the invite.
-        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 120_000 });
+        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 300_000 });
         const hostIp = hubAdvertisedHost(linkNode);
         ctx.ui.notify(
-          `One-time invite, expires in 2 minutes. Single use.\n`
+          `One-time invite, expires in 5 minutes. Single use.\n`
           + (linkNode.loopbackOnly
             ? `  NOTE: this hub is loopback-only, so the address below only works on this machine. ${loopbackOnlyNotice(linkNode.bindHost, linkNode.port)}\n`
             : "")
           + `  WARNING: the secret below IS the credential. Anyone who reads it before it is used `
-          + `can join this room with default permissions, with no confirmation on your side. Do not `
+          + `can join this room message-only, with no confirmation on your side. Do not `
           + `paste it into a shared channel, a ticket, or anything that logs it.\n`
           + `  On the other machine run:\n`
           + `  /link join ${hostIp}:${linkNode.port} ${invite.secret} ${invite.hubFingerprint}`,
@@ -1562,27 +1591,113 @@ export default function (pi: ExtensionAPI) {
       }
 
       case "deny": {
-        const reqId = parseInt(inv.positionals[0] || "", 10);
-        if (!Number.isInteger(reqId) || reqId <= 0) {
+        const arg = inv.positionals[0];
+        if (!arg) {
+          ctx.ui.notify("Usage: /link deny <request-id | held-message-id>", "warning");
+          return;
+        }
+        // Pairing request ids are all-digits; a held-message uuid is anything else, even if it
+        // happens to START with a digit (parseInt would misroute it to the pairing branch).
+        const pairingArg = /^\d+$/.test(arg.trim()) ? parseInt(arg, 10) : NaN;
+        if (Number.isInteger(pairingArg) && pairingArg > 0) {
+          // Pairing request ids are integers (this terminal's pairing path, unchanged).
+          if (linkNode?.role !== "hub") {
+            ctx.ui.notify(
+              "This agent is not hosting a room, so it has no pairing requests to refuse.",
+              "warning",
+            );
+            return;
+          }
+          const denied = linkNode.denyPairing(pairingArg);
           ctx.ui.notify(
-            `"${inv.positionals[0]}" is not a pairing request id.\nUsage: /link deny <request-id>`,
+            denied
+              ? `Denied pairing request #${pairingArg}. The device was told and disconnected.`
+              : `Pairing request #${pairingArg} not found: it may have expired or already been answered.`,
+            denied ? "info" : "warning",
+          );
+          return;
+        }
+        // Any other id is a held message: the owner rejects it and the pair stops (S4).
+        const decision = await ownerDecision("thread_deny", { id: arg }, () => ({ ok: linkNode!.denyMessage(arg, "local") }));
+        if (decision === null) {
+          ctx.ui.notify(
+            "Held messages live on the hub and are decided by a terminal of the hub's own device. From a terminal: omp-link deny <id>.",
             "warning",
           );
           return;
         }
-        if (linkNode?.role !== "hub") {
-          ctx.ui.notify(
-            "This agent is not hosting a room, so it has no pairing requests to refuse.",
-            "warning",
-          );
-          return;
-        }
-        const denied = linkNode.denyPairing(reqId);
         ctx.ui.notify(
-          denied
-            ? `Denied pairing request #${reqId}. The device was told and disconnected.`
-            : `Pairing request #${reqId} not found: it may have expired or already been answered.`,
-          denied ? "info" : "warning",
+          decision.ok
+            ? `Denied held message ${arg}: the pair is stopped until resumed.`
+            : (decision.reason || `No held message with id "${arg}".`),
+          decision.ok ? "info" : "warning",
+        );
+        return;
+      }
+
+      case "release": {
+        const id = inv.positionals[0];
+        if (!id) {
+          ctx.ui.notify("Usage: /link release <held-message-id>", "warning");
+          return;
+        }
+        const decision = await ownerDecision("thread_release", { id }, () => ({ ok: linkNode!.approveMessage(id, "local") }));
+        if (decision === null) {
+          ctx.ui.notify(
+            "Held messages live on the hub and are decided by a terminal of the hub's own device. From a terminal: omp-link release <id>.",
+            "warning",
+          );
+          return;
+        }
+        ctx.ui.notify(
+          decision.ok
+            ? `Released held message ${id} to its recipient.`
+            : (decision.reason || `No held message with id "${id}".`),
+          decision.ok ? "info" : "warning",
+        );
+        return;
+      }
+
+      case "resume": {
+        const a = inv.positionals[0];
+        const b = inv.positionals[1];
+        if (!a || !b) {
+          ctx.ui.notify("Usage: /link resume <pairA> <pairB>", "warning");
+          return;
+        }
+        const decision = await ownerDecision("thread_resume", { pair: [a, b] }, () => ({ ok: linkNode!.resumeThread(a, b, "local") }));
+        if (decision === null) {
+          ctx.ui.notify(
+            "Threads live on the hub and are decided by a terminal of the hub's own device. From a terminal: omp-link resume <pairA> <pairB>.",
+            "warning",
+          );
+          return;
+        }
+        ctx.ui.notify(
+          decision.ok ? `Resumed thread ${a} ↔ ${b}.` : (decision.reason || "No such thread."),
+          decision.ok ? "info" : "warning",
+        );
+        return;
+      }
+
+      case "send": {
+        const to = inv.positionals[0];
+        const text = inv.positionals.slice(1).join(" ").trim();
+        if (!to || !text) {
+          ctx.ui.notify("Usage: /link send <to|*> <text...>", "warning");
+          return;
+        }
+        const decision = await ownerDecision("message_send", { to, text }, () => ({ ok: linkNode!.sendMessage(to, text) }));
+        if (decision === null) {
+          ctx.ui.notify(
+            "Only a terminal of the hub's own device sends as the owner. From a terminal: omp-link send <to> <text>.",
+            "warning",
+          );
+          return;
+        }
+        ctx.ui.notify(
+          decision.ok ? `Sent to ${to} as the owner.` : (decision.reason || `Could not deliver to "${to}".`),
+          decision.ok ? "info" : "warning",
         );
         return;
       }

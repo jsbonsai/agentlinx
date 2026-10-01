@@ -101,17 +101,20 @@ same job before `omp-link` sees the arguments.
 | `on` | agent | `on` | 0..0 | — | — |
 | `off` | agent | `off` | 0..0 | — | `leave`, `link-leave` |
 | `create` | agent | `create <name>` | 1..6 | — | — |
-| `join` | agent | `join [endpoint\|invite]` | 0..3 | — | `link-join` |
+| `join` | both | `join <endpoint> <secret> <fingerprint>` | 0..3 | `--omp-dir <dir>` | `link-join` |
 | `end` | agent | `end` | 0..0 | — | — |
 | `scan` | both | `scan` | 0..0 | — | — |
 | `peers` | both | `peers` | 0..0 | — | — |
-| `invite` | agent | `invite` | 0..0 | — | — |
-| `accept` | agent | `accept <id> <code>` | 2..2 | `--allow <perms>` | — |
-| `deny` | agent | `deny <id>` | 1..1 | — | — |
+| `invite` | both | `invite` | 0..0 | — | — |
+| `accept` | both | `accept <id> <code>` | 2..2 | `--allow <perms>` | — |
+| `deny` | both | `deny <id>` | 1..1 | — | — |
+| `release` | both | `release <id>` | 1..1 | — | — |
+| `resume` | both | `resume <pairA> <pairB>` | 2..2 | — | — |
+| `send` | both | `send <to> <text...>` | 2..100 | — | — |
 | `held` | both | `held` | 0..0 | — | — |
 | `devices` | both | `devices [list\|show\|allow\|deny\|workspace\|remove]` | 0..3 | — | — |
 | `grant` | agent | `grant <device> --command <cmd> \| --unbound` | 1..1 | `--command <cmd>` or `--unbound` (one is required), `--workspace <id>`, `--for <duration>`, `--uses <n>` | — |
-| `revoke` | agent | `revoke [device]` | 0..1 | — | — |
+| `revoke` | both | `revoke <principal>` | 0..1 | — | — |
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
 | `cleanup` | cli | `cleanup [--apply]` | 0..0 | `--apply` | — |
@@ -175,12 +178,17 @@ asks you to pick through `ctx.ui.select`, and if the UI cannot present a choice 
 the candidate list with copy-pasteable commands instead. **Discovery never chooses for
 you, not even when there is exactly one answer.**
 
+From a terminal, `omp-link join <endpoint> <secret> <fingerprint> --omp-dir DIR` (S5b)
+pairs a **fresh identity in DIR** by the invite, remembers the room in that directory's
+`link.json` (`rooms` + `currentRoomId`) and exits, so a job can provision a member without
+a terminal. The secret is sent only to the pinned key; any other state (the pairing SAS,
+permissions) is never printed.
+
 Refuses to create a room, ever. A failed join is a failed join — there is no fallback to
 hosting.
 
-> The usage string reads `join [endpoint|invite]`, but the handler always treats
-> positional 0 as an endpoint (`connectToHub("wss://" + endpoint)`). An invite is
-> `join <endpoint> <secret> <fingerprint>`, which is exactly what `/link invite` prints —
+> The handler always treats positional 0 as an endpoint (`connectToHub("wss://" + endpoint)`). An
+> invite is `join <endpoint> <secret> <fingerprint>`, which is exactly what `/link invite` prints —
 > paste that whole line. A secret without the fingerprint is refused before anything is
 > sent: the secret is the credential, and without a pin it would go to whoever answers at
 > that address.
@@ -248,27 +256,51 @@ Messages a hub with `--hold-every` is keeping for its owner's decision: sender, 
 length, held-at and id — never the message body. In the agent, `/link held` lists what this
 terminal's own hub holds (or asks a sibling-hosted local hub over RPC). From a terminal,
 `omp-link held [--json]` always asks the local hub (snapshot `omp-link.held`) and prints the
-same fields; the release/deny/resume verbs arrive in a later stage.
+same fields.
 
 ```
-Messages held for the owner (1); the release/deny/resume verbs come in a later stage:
+Messages held for the owner (1); decide with omp-link release <id> or omp-link deny <id>:
   [0fe275d3-…] joiner@38A873 → ember, 2 chars, held at 2026-10-01T19:47:40.504Z
 ```
 
 Refuses every caller that is not a terminal of the hub's own device; the refusal is audited
 `authorization_denied` with the action named.
 
+### release
+
+S4's owner approve: `omp-link release <held-id>` (or `/link release <id>`) tells the hub to
+deliver a held message to its recipient. The message is re-minted under a fresh id and
+dispatched exactly once; the pair keeps its count. With the hub up it is a sibling RPC
+(`thread_release`) and any other caller is refused and audited. `--json` prints
+`{ts, connected, ok, id, error}`. A write that cannot happen exits 3 (no hub) or 4
+(refused/unknown id).
+
+### resume
+
+S4's owner resume: `omp-link resume <pairA> <pairB>` (or `/link resume <pairA> <pairB>`)
+un-stops a thread stopped by a `deny` or by the 50-message stop, order-insensitive; a held
+message left in the pair is released first. Sibling RPC `thread_resume`, owner-gated like
+`release`.
+
 ### invite
 
-Mints a single-use pairing invite that expires after 2 minutes, held in the hosting
+Mints a single-use pairing invite that expires after 5 minutes, held in the hosting
 process's memory only, and prints the line to paste on the other machine:
 
 ```
-One-time invite, expires in 2 minutes. Single use.
-  WARNING: the secret below IS the credential. Anyone who reads it before it is used can join this room with default permissions, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
+One-time invite, expires in 5 minutes. Single use.
+  WARNING: the code below IS the credential. Anyone who reads it before it is used can join this room message-only, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
   On the other machine run:
-  /link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
+  omp-link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
 ```
+
+A joiner admitted by invite gets **message-only rights** (`NO_PERMISSIONS` + `message`), not
+`DEFAULT_PERMISSIONS`: possession of the secret stands in for the SAS comparison with no
+confirmation on the hub side, so the least privilege it can grant is the one granted.
+
+From a terminal the invite is a sibling RPC (`invite_create`) on the local hub; `--json`
+prints exactly `{code, expires_at}` for EMBER. The SAS words never leave the local terminal
+and never appear in any `--json` output.
 
 Invite submissions are rate limited to 5 per minute per address (`4429`, audited
 `pairing_rate_limited`).
@@ -296,8 +328,37 @@ default).
 
 ### deny
 
-Rejects a pending pairing request, sends `pair_response{approved:false}` with reason
-`Pairing request was denied by the host`, closes `4403`, audits `pairing_denied`.
+One verb, two targets, chosen by the id: a **numeric** id is a pending pairing
+**request id** — reject the pairing, send `pair_response{approved:false}` with reason
+`Pairing request was denied by the host`, close `4403`, audit `pairing_denied`. Any other
+id is a **held message id** (a uuid) — S4's owner deny: the hub stops the pair until
+`resume` and refuses further messages with `not delivered: the owner stopped this thread`,
+auditing `message_denied` and `thread_stopped`.
+
+From a terminal both halves are sibling RPCs (`pairing_deny` / `thread_deny`); `--json`
+adds `kind: "pairing" | "thread"`. Any caller that is not a terminal of the hub's own
+device is refused and audited.
+
+### send
+
+`omp-link send <to|*> <text...>` sends a message **from the hub's own identity** (a
+sibling RPC `message_send`; `/link send <to> <text...>` in the agent). The frame arrives
+on the receiving side as an ordinary message frame (S6: untrusted text, 8 000-char cap
+also enforced here) and counts as the owner's word for S4's `sinceOwner` — a held pair is
+not reset by it, but the owner-sent frame resets the pair's counter.
+
+Refuses on a non-owner terminal / non-sibling, refuses an unresolvable `to`, and exits 3
+(no hub) or 4 (refused) when the write cannot happen. `--json` prints
+`{ts, connected, ok, to, delivered, error}`.
+
+### revoke
+
+`omp-link revoke <principal>` (or `/link revoke <device>`) removes a paired device:
+drops its exec grants, disconnects a live connection (close `4403`), unlinks the record
+(`device_revoked` audited), and re-pairs only with a fresh SAS. From a terminal the action
+is a sibling RPC (`device_revoke`) on the local hub. In the agent, `revoke` with no
+argument still revokes every live grant and leaves pairings alone; the terminal verb needs
+one argument.
 
 ### devices
 
@@ -333,7 +394,8 @@ Usage: /link devices [list|show|allow|deny|workspace|remove]
 From a terminal, `omp-link devices [--json]` (S5a snapshot `omp-link.devices`) lists the
 paired store of the local hub's machine over the sibling RPC — read-only: the `allow`,
 `deny`, `workspace` and `remove` sub-verbs are refused from the terminal (exit 4, with a
-pointer to `/link devices …` in the agent), because the write verbs are a later stage.
+pointer to `/link devices …` in the agent); `omp-link revoke <principal>` is the terminal
+form for unpairing.
 
 ### grant
 

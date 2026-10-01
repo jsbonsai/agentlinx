@@ -14,7 +14,8 @@ import { findCommand, renderHelp } from "../../src/command-registry.mjs";
 //     (authorization.ts), so without --workspace the peer runs in any workspace it names.
 //   - peers: "with agent state and context usage". The mesh carries neither; the handler
 //     prints name, workspace and the capabilities this machine granted.
-//   - invite: "5-minute". The handler mints a 120_000 ms invite and says "2 minutes".
+//   - invite (fixed in S5b): the summary and the handler now agree on 5 minutes — both
+//     surfaces mint `expiresInMs: 300_000`, and the test derives the number from index.ts.
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const INDEX = fs.readFileSync(path.join(ROOT, "index.ts"), "utf8");

@@ -24,6 +24,7 @@ import {
   canonicalPrincipalId,
   verifyAndConsumeInvite,
   deriveLocalSas,
+  createInvite,
 } from "./identity.js";
 
 import {
@@ -105,7 +106,7 @@ import {
 import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog } from "./audit.js";
-import { startUdpDiscoveryResponder, getNetworkInfo, DEFAULT_PORT } from "./discovery.js";
+import { startUdpDiscoveryResponder, getNetworkInfo, DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
 import {
   getTimings,
   isLoopbackBind,
@@ -1296,13 +1297,16 @@ export class LinkNode {
       if (!this.enforceInviteRateLimit(socket, ctx)) return;
       const inviteRes = verifyAndConsumeInvite(msg.inviteSecret);
       if (inviteRes.valid) {
-        // Automatically pair and approve
+        // Automatically pair and approve. An invite is a no-confirmation credential, so the
+        // joiner does NOT get the caller's default rights (observe + message): it can send and
+        // receive messages only, and everything else (roster, files, exec) stays locked until
+        // the operator raises the device's permissions deliberately (S5b).
         const paired: PairedDevice = {
           principalId: peerCert.principalId,
           fingerprint: canonicalFp,
           certPem: peerCert.certPem,
           deviceName: ctx.displayName,
-          permissions: DEFAULT_PERMISSIONS,
+          permissions: { ...NO_PERMISSIONS, message: true },
           pairedAt: Date.now(),
           lastSeen: Date.now(),
           lastAddress: ctx.remoteAddress,
@@ -1946,10 +1950,16 @@ export class LinkNode {
     const removed = removePairedDevice(fingerprintOrPrincipal, this.customOmpDir);
     revokeGrantsForPrincipal(fingerprintOrPrincipal, undefined, "Device pairing revoked");
 
+    // `fingerprintOrPrincipal` is a display name, a principal id or a bare fingerprint.
+    // `normalizeFingerprint` throws on anything but a bare 64-hex fingerprint, and a principal
+    // (or name) reaching the comparison would take the whole revoke down after the device was
+    // already removed — so a non-fingerprint is a name/principal match only, never an error.
+    let canonicalTarget: string | null = null;
+    try { canonicalTarget = normalizeFingerprint(fingerprintOrPrincipal); } catch {}
     for (const [socket, ctx] of this.hubConnections) {
       const matchesFp = ctx.peerCert && (
-        ctx.peerCert.principalId === fingerprintOrPrincipal ||
-        normalizeFingerprint(ctx.peerCert.fingerprint) === normalizeFingerprint(fingerprintOrPrincipal)
+        ctx.peerCert.principalId === fingerprintOrPrincipal
+        || (canonicalTarget !== null && normalizeFingerprint(ctx.peerCert.fingerprint) === canonicalTarget)
       );
       const matchesName = ctx.displayName === fingerprintOrPrincipal;
       if (matchesFp || matchesName) {
@@ -2685,14 +2695,23 @@ export class LinkNode {
         return;
       }
 
-      // `link_exec`'s action list does not change on either surface: `thread_*` and
-      // `snapshot_*` are reachable only through `LinkNode.executeRemoteRpc`, which is how
-      // S5a/S5b's `omp-link held|release|deny|resume|peers|status|devices` connect as a sibling
-      // and ask. A terminal of the hub's own device — a sibling admitted with FULL_PERMISSIONS
-      // (invariant 10) — is the only caller allowed; the gate already refused every lesser
-      // capability above (`thread_held` and the snapshots need `observe`, the other three need
-      // `execRequest`).
-      if (req.action.startsWith("thread_") || req.action.startsWith("snapshot_")) {
+      // `link_exec`'s action list does not change on either surface: `thread_*`, `snapshot_*`
+      // and the S5b write actions are reachable only through `LinkNode.executeRemoteRpc`, which
+      // is how `omp-link held|release|deny|resume|peers|status|devices|send|invite|accept|revoke`
+      // and the agent's sibling asks connect as a sibling and ask. A terminal of the hub's own
+      // device — a sibling admitted with FULL_PERMISSIONS (invariant 10) — is the only caller
+      // allowed; the gate already refused every lesser capability above (`thread_held` and the
+      // snapshots need `observe`, the other thread ones, the pairing actions and revocation
+      // need `execRequest`, `message_send` needs `message`).
+      const ownerAction =
+        req.action.startsWith("thread_")
+        || req.action.startsWith("snapshot_")
+        || req.action === "invite_create"
+        || req.action === "pairing_accept"
+        || req.action === "pairing_deny"
+        || req.action === "device_revoke"
+        || req.action === "message_send";
+      if (ownerAction) {
         const ownerOnly = this.role === "hub"
           && !relayed
           && senderCtx?.principalId === this.identity.principalId
@@ -2785,6 +2804,107 @@ export class LinkNode {
             });
             return;
           }
+
+          if (req.action === "invite_create") {
+            // The secret is the credential and travels only inside this sibling reply, never in
+            // any `--json` snapshot or audit line (S5b); createInvite defaults to 5 minutes.
+            const invite = createInvite(this.identity);
+            const endpoint = `${hubAdvertisedHost(this)}:${this.port}`;
+            sendRes(true, {
+              code: invite.secret,
+              expiresAt: invite.expiresAt,
+              fingerprint: invite.hubFingerprint,
+              principalId: this.identity.principalId,
+              endpoint,
+            });
+            return;
+          }
+
+          if (req.action === "pairing_accept") {
+            const id = Number(req.params?.id);
+            const code = typeof req.params?.code === "string" ? req.params.code : "";
+            if (!Number.isInteger(id) || id <= 0 || !code || code.length > 256) {
+              sendRes(false, undefined, "pairing_accept params: {id, code}");
+              return;
+            }
+            // Same default and --allow handling as the agent's accept; approvals the CLI
+            // drives are human decisions, not invitations. A caller-supplied `perms` is a
+            // complete replacement list (observe stays granted unless explicitly false).
+            let perms: DevicePermissions = { ...DEFAULT_PERMISSIONS };
+            const allow = req.params?.perms;
+            if (allow && typeof allow === "object" && !Array.isArray(allow)) {
+              perms = { ...DEFAULT_PERMISSIONS };
+              for (const key of Object.keys(allow) as (keyof DevicePermissions)[]) {
+                if (key in perms && allow[key] === true) perms[key] = true;
+              }
+            }
+            const paired = this.approvePairing(id, perms, code);
+            if (paired) {
+              sendRes(true, {
+                approved: true,
+                deviceName: paired.deviceName,
+                principalId: paired.principalId,
+                permissions: paired.permissions,
+              });
+            } else {
+              // approvePairing already refused the device and audited the reason; never echo
+              // the SAS or guess at whether it was the id or the code that failed.
+              sendRes(false, undefined, "no pending pairing request answered this id with this code");
+            }
+            return;
+          }
+
+          if (req.action === "pairing_deny") {
+            const id = Number(req.params?.id);
+            if (!Number.isInteger(id) || id <= 0) {
+              sendRes(false, undefined, "pairing_deny params: {id}");
+              return;
+            }
+            if (this.denyPairing(id)) {
+              sendRes(true, { denied: true, id });
+            } else {
+              sendRes(false, undefined, `no pending pairing request with id "${sanitizePeerText(String(id))}"`);
+            }
+            return;
+          }
+
+          if (req.action === "device_revoke") {
+            const target = typeof req.params?.principal === "string" ? req.params.principal.trim() : "";
+            if (!target || target.length > 256) {
+              sendRes(false, undefined, "device_revoke params: {principal}");
+              return;
+            }
+            // revokeDevice is idempotent per device; a name or fingerprint resolves inside it.
+            if (this.revokeDevice(target)) {
+              sendRes(true, { revoked: true, principal: target });
+            } else {
+              sendRes(false, undefined, `no paired device "${sanitizePeerText(target)}"`);
+            }
+            return;
+          }
+
+          if (req.action === "message_send") {
+            const to = typeof req.params?.to === "string" ? req.params.to.trim() : "";
+            const text = typeof req.params?.text === "string" ? req.params.text : "";
+            if (!to || to.length > 128 || !text) {
+              sendRes(false, undefined, "message_send params: {to, text}");
+              return;
+            }
+            if (text.length > MAX_PEER_MESSAGE_LENGTH) {
+              sendRes(false, undefined, `message too long: ${text.length} characters (limit ${MAX_PEER_MESSAGE_LENGTH})`);
+              return;
+            }
+            // The hub's own send: counted as the owner's word (S4) and routed as an ordinary
+            // message frame, so the receiving side gates it like any other (S6).
+            const delivered = this.sendMessage(to, text);
+            if (delivered) {
+              sendRes(true, { delivered: true, to, from: this.terminalName });
+            } else {
+              sendRes(false, undefined, `could not deliver to "${sanitizePeerText(to)}": no such terminal`);
+            }
+            return;
+          }
+
           sendRes(false, undefined, `${req.action} is not an owner action`);
           return;
         }

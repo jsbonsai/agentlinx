@@ -80,7 +80,7 @@ Read the three preset sets as a policy ladder:
 | Set | Contents | Used for |
 |---|---|---|
 | `NO_PERMISSIONS` | everything `false` | A client's starting point for its hub, before the stored record is applied |
-| `DEFAULT_PERMISSIONS` | `observe`, `message` | Every fresh pairing, and every invite-based pairing |
+| `DEFAULT_PERMISSIONS` | `observe`, `message` | Every fresh pairing; an invite-based pairing gets only `message` (S5b) |
 | `FULL_PERMISSIONS` | everything `true` | **Local siblings only** — a peer presenting this device's own certificate |
 
 ## Granting and editing capabilities
@@ -214,8 +214,10 @@ pairing limits audit `pairing_rate_limited`, with `path` `"sas"` or `"invite"`.
 **Two paths skip the SAS, both deliberately:**
 
 1. A valid single-use **invite** secret. Possession of the secret substitutes for the
-   comparison; the record is still written with `DEFAULT_PERMISSIONS`. The invite lives two
-   minutes, in the hosting process only.
+   comparison; the record is written with message-only rights (`NO_PERMISSIONS` +
+   `message`, not `DEFAULT_PERMISSIONS` — S5b tightened the least privilege an
+   auto-approved join may hold). The invite lives five minutes, in the hosting process
+   only.
 2. A peer presenting **this device's own certificate** — a sibling terminal. Audited
    `local_sibling_admitted`, given `FULL_PERMISSIONS`. See
    [../SECURITY.md](../SECURITY.md) §7 and

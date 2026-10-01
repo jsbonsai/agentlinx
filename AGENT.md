@@ -73,8 +73,10 @@ it):
 | `/link end` | Hub only: stop hosting for everyone |
 | `/link scan` | Probe loopback, LAN and tailnet. Results are unverified candidates |
 | `/link peers` | Connected terminals, their workspace and what each may do here |
-| `/link invite` | Mint a single-use, 2-minute pairing invite |
-| `/link accept <id> <code>` / `deny <id>` | Approve (SAS code required, `--allow <perms>`) or reject a pairing request |
+| `/link invite` | Mint a single-use, 5-minute pairing invite |
+| `/link accept <id> <code>` / `deny <id>` | Approve (SAS code required, `--allow <perms>`) or reject a pairing request; `deny` also rejects a held message (uuid id), stopping the pair |
+| `/link release <id>` / `resume <pairA> <pairB>` | The owner's held-message decisions: deliver a held message to its recipient / un-stop a stopped thread |
+| `/link send <to> <text>` | Send a message as the room owner (from the hub's own identity) |
 | `/link devices [list\|show\|allow\|deny\|workspace\|remove]` | Inspect and edit paired-device trust |
 | `/link grant <device>` | Single-use remote exec, `--workspace`, `--for`, `--uses` |
 | `/link revoke [device]` | Revoke a device (drops grants and unpairs); with no argument, revokes live grants only |

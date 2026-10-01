@@ -1353,6 +1353,16 @@ function snapshotPeers(list, ownAgentInstanceId) {
  * Never throws: every failure is a `{connected, ok, error}` result.
  */
 async function requestLocalHubSnapshot(action) {
+  return requestLocalHubRpc(action, {});
+}
+
+/**
+ * One sibling ask to the local hub over RPC, for read snapshots and S5b's owner write
+ * actions alike. The hub answers only a terminal of its own device (the owner gate); every
+ * other caller is refused there and the refusal is audited, exactly like the `thread_*`
+ * actions. Never throws: every failure is a `{connected, ok, error}` result.
+ */
+async function requestLocalHubRpc(action, params) {
   let mod;
   let discoveryMod;
   try {
@@ -1408,7 +1418,7 @@ async function requestLocalHubSnapshot(action) {
     // request back to the caller's own connection.
     const to = probe.status?.principalId || node.identity.principalId;
     const res = await withTimeout(
-      node.executeRemoteRpc(to, action, {}),
+      node.executeRemoteRpc(to, action, params || {}),
       SNAPSHOT_RPC_TIMEOUT_MS,
       `${action} timed out after ${SNAPSHOT_RPC_TIMEOUT_MS / 1000}s`,
     );
@@ -1595,6 +1605,313 @@ async function runDevices(flags, positionals) {
   return EXIT.OK;
 }
 
+// ── S5b write verbs (EMBER driver) ───────────────────────────────────────────
+
+/**
+ * A failed write is not a report: the CLI exits 3 when no local hub answered (nothing could
+ * even be attempted), 4 when the hub or the store refused, 0 only when the write happened.
+ */
+function writeRpcCode(snap) {
+  if (snap.ok) return EXIT.OK;
+  return snap.connected ? EXIT.REFUSED : EXIT.UNAVAILABLE;
+}
+
+function writeRpcJson(snap, fields) {
+  const doc = { ts: Date.now(), connected: snap.connected, ok: snap.ok === true, error: snap.ok ? null : snap.error };
+  emitJson({ ...doc, ...fields });
+}
+
+/** `accept --allow` and nothing else; a name that matches nothing is a caller error. */
+const ACCEPT_CAPABILITIES = new Map([
+  ["message", "message"],
+  ["compact", "compact"],
+  ["observe", "observe"],
+  ["metadata", "inspectMetadata"],
+  ["inspectmetadata", "inspectMetadata"],
+  ["content", "readContent"],
+  ["readcontent", "readContent"],
+  ["diff", "readDiff"],
+  ["readdiff", "readDiff"],
+  ["file", "fileInbox"],
+  ["fileinbox", "fileInbox"],
+  ["exec", "execRequest"],
+  ["execrequest", "execRequest"],
+  ["inspect", "inspect"],
+]);
+
+async function runRelease(flags, positionals) {
+  const id = positionals[0];
+  if (!id) {
+    console.error("Usage: omp-link release <held-id>");
+    return EXIT.USAGE;
+  }
+  const snap = await requestLocalHubRpc("thread_release", { id });
+  if (flags.json === true) {
+    writeRpcJson(snap, { id });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`Released held message ${plainLine(id, 64)} to its recipient.`);
+  return EXIT.OK;
+}
+
+async function runDeny(flags, positionals) {
+  const id = String(positionals[0] || "").trim();
+  if (!id) {
+    console.error("Usage: omp-link deny <pairing-id | held-message-id>");
+    return EXIT.USAGE;
+  }
+  // Pairing request ids are integers; held-message ids are uuids. One verb, two targets, both
+  // owner-gated and audited on the hub.
+  const pairing = /^\d+$/.test(id);
+  const snap = pairing
+    ? await requestLocalHubRpc("pairing_deny", { id: Number(id) })
+    : await requestLocalHubRpc("thread_deny", { id });
+  if (flags.json === true) {
+    writeRpcJson(snap, { id, kind: pairing ? "pairing" : "thread" });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  if (pairing) {
+    emit(`Denied pairing request #${plainLine(id, 32)}. The device was told and disconnected.`);
+  } else {
+    emit(`Denied held message ${plainLine(id, 64)}: the pair is stopped until resumed.`);
+  }
+  return EXIT.OK;
+}
+
+async function runResume(flags, positionals) {
+  const a = positionals[0];
+  const b = positionals[1];
+  if (!a || !b) {
+    console.error("Usage: omp-link resume <pairA> <pairB>");
+    return EXIT.USAGE;
+  }
+  const snap = await requestLocalHubRpc("thread_resume", { pair: [a, b] });
+  if (flags.json === true) {
+    writeRpcJson(snap, { pair: [a, b] });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`Resumed thread ${plainLine(a, 64)} ↔ ${plainLine(b, 64)}.`);
+  return EXIT.OK;
+}
+
+async function runInvite(flags) {
+  const snap = await requestLocalHubRpc("invite_create", {});
+  if (!snap.ok) {
+    if (flags.json === true) writeRpcJson(snap, {});
+    else console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  const invite = snap.result || {};
+  // The task contract for EMBER: a join code and its expiry. The SAS words never leave the
+  // local terminal, and the secret is a credential, so it appears in no audit line either.
+  if (flags.json === true) {
+    emitJson({ code: invite.code, expires_at: invite.expiresAt });
+    return EXIT.OK;
+  }
+  const endpoint = plainLine(String(invite.endpoint || ""), 128);
+  emit(`One-time invite, expires in 5 minutes. Single use.\n`);
+  emit(`  WARNING: the code below IS the credential. Anyone who reads it before it is used `);
+  emit(`  can join this room message-only, with no confirmation on your side.\n`);
+  emit(`  On the other machine run:\n`);
+  emit(`  omp-link join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
+  return EXIT.OK;
+}
+
+async function runAccept(flags, positionals) {
+  const id = String(positionals[0] || "").trim();
+  const code = positionals[1];
+  if (!/^\d+$/.test(id) || !code) {
+    console.error("Usage: omp-link accept <request-id> <4-word-code> [--allow caps]");
+    console.error("The code is required: it proves you compared the words on both screens.");
+    return EXIT.USAGE;
+  }
+  const params = { id: Number(id), code };
+  if (typeof flags.allow === "string" && flags.allow.trim()) {
+    // Same intent as the agent's `accept --allow`: observe stays granted, the named capabilities
+    // are added on top. No `--allow` means the hub's DEFAULT_PERMISSIONS (observe + message).
+    const perms = { observe: true };
+    for (const raw of flags.allow.split(",")) {
+      const field = ACCEPT_CAPABILITIES.get(raw.trim().toLowerCase());
+      if (!field) {
+        console.error(`Unknown capability \"${raw.trim()}\". One of: ${[...ACCEPT_CAPABILITIES.keys()].join(", ")}. Nothing was approved.`);
+        return EXIT.USAGE;
+      }
+      perms[field] = true;
+    }
+    params.perms = perms;
+  }
+  const snap = await requestLocalHubRpc("pairing_accept", params);
+  const result = snap.ok ? snap.result : null;
+  if (flags.json === true) {
+    writeRpcJson(snap, {
+      id: Number(id),
+      deviceName: result?.deviceName ?? null,
+      principalId: result?.principalId ?? null,
+      permissions: result?.permissions ?? null,
+    });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  // The SAS never appears here either; the JSON above stops at the device's name and rights.
+  emit(`Approved \"${plainLine(String(result.deviceName || "?"), 64)}\".`);
+  emit(`  They can: ${permissionSummary(result.permissions)}`);
+  return EXIT.OK;
+}
+
+async function runRevoke(flags, positionals) {
+  const principal = String(positionals[0] || "").trim();
+  if (!principal) {
+    console.error("Usage: omp-link revoke <device-name | fingerprint | principal>");
+    return EXIT.USAGE;
+  }
+  const snap = await requestLocalHubRpc("device_revoke", { principal });
+  if (flags.json === true) {
+    writeRpcJson(snap, { principal, revoked: snap.ok === true });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`Revoked ${plainLine(principal, 128)}: grants dropped, device must re-pair.`);
+  return EXIT.OK;
+}
+
+/** Send a message frame from the hub's own identity; the frame itself is an ordinary one. */
+async function runSend(flags, positionals) {
+  const to = String(positionals[0] || "").trim();
+  const text = positionals.slice(1).join(" ").trim();
+  if (!to || !text) {
+    console.error("Usage: omp-link send <to|*> <text...>");
+    return EXIT.USAGE;
+  }
+  // The hub re-checks against MAX_PEER_MESSAGE_LENGTH and refuses there; fail fast here too
+  // so the caller sees its own typo, not the hub's truncation.
+  if (text.length > 8000) {
+    console.error(`Message is ${text.length} characters; the limit is 8000.`);
+    return EXIT.USAGE;
+  }
+  const snap = await requestLocalHubRpc("message_send", { to, text });
+  if (flags.json === true) {
+    writeRpcJson(snap, { to, delivered: snap.ok === true && snap.result?.delivered === true });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`Sent to ${plainLine(to, 64)} as the owner: \"${plainLine(text, 120)}\"`);
+  return EXIT.OK;
+}
+
+/**
+ * `omp-link join <endpoint> <secret> <fingerprint> --omp-dir DIR`: pair a FRESH identity in
+ * DIR by invite, remember the room in that directory's link.json, exit. This is the one write
+ * verb that is not a sibling ask — it connects as the future member, exactly like `/link join`.
+ */
+async function runJoin(flags, positionals) {
+  const endpoint = String(positionals[0] || "").trim();
+  const secret = String(positionals[1] || "").trim();
+  const fingerprint = String(positionals[2] || "").trim();
+  // join always pairs a FRESH identity in its own directory (a job's, never this machine's own
+  // key): --omp-dir is required and a directory that already holds an identity is refused.
+  const ompDir = typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : "";
+  if (!endpoint || !secret || !fingerprint || !ompDir) {
+    console.error("Usage: omp-link join <endpoint> <invite-secret> <fingerprint> --omp-dir DIR");
+    return EXIT.USAGE;
+  }
+  if (!/^([0-9A-Fa-f]{2}[:-]?){31}[0-9A-Fa-f]{2}$/.test(fingerprint)) {
+    console.error(`"${fingerprint}" is not an SPKI fingerprint. The third argument is the host's 32-byte `);
+    console.error("SHA-256 fingerprint in colon hex, as printed by omp-link invite.");
+    return EXIT.USAGE;
+  }
+  const target = endpoint.replace(/^wss?:\/\//, "");
+  if (!/^[\x21-\x7E]+$/.test(target)) {
+    console.error("The endpoint must be a plain host:port.");
+    return EXIT.USAGE;
+  }
+  if (existsSync(join(ompDir, "identity"))) {
+    console.error(`${ompDir} already holds an identity; join pairs a fresh one. Use an empty --omp-dir.`);
+    return EXIT.USAGE;
+  }
+
+  let linkMod;
+  let configMod;
+  try {
+    const { loadTypeScript } = await import("./ts-loader.mjs");
+    linkMod = await loadTypeScript(new URL("../src/link-node.ts", import.meta.url).href, "omp-link");
+    configMod = await loadTypeScript(new URL("../src/config.ts", import.meta.url).href, "omp-link");
+  } catch (err) {
+    console.error(`cannot load omp-link sources: ${err?.message || String(err)}`);
+    return EXIT.ERROR;
+  }
+
+  let node;
+  try {
+    node = new linkMod.LinkNode({ port: 0, customOmpDir: ompDir, terminalName: `omp-link-join-${process.pid}` });
+  } catch (err) {
+    console.error(`cannot create a link node in ${ompDir}: ${err?.message || String(err)}`);
+    return EXIT.ERROR;
+  }
+
+  try {
+    // The secret is sent only to the pinned key the caller named, never to whoever answers.
+    const outcome = await node.connectToHub(`wss://${target}`, fingerprint, secret);
+    if (outcome.state !== "authenticated") {
+      console.error(
+        `The host at ${plainLine(target, 128)} did not admit a fresh identity by this invite `
+        + `(outcome: ${outcome.state}). The secret is single-use and expires 5 minutes after `
+        + `it was minted; ask for a new one and re-run.`,
+      );
+      return EXIT.REFUSED;
+    }
+    const cert = node.getHubIdentity();
+    if (!cert) {
+      console.error("Joined but the hub's identity is not readable; nothing was recorded.");
+      return EXIT.ERROR;
+    }
+    // Remember the room the way /link create and serve do, so a later /link on or the MCP
+    // attach resumes it from DIR.
+    const loaded = configMod.loadConfig(ompDir);
+    const rooms = (loaded.config.rooms || []).filter((r) => r.roomId !== node.roomId);
+    rooms.push({
+      roomId: node.roomId,
+      label: "link",
+      hubPrincipalId: cert.principalId,
+      hubFingerprint: cert.fingerprint,
+      endpoint: target,
+      lastJoinedAt: Date.now(),
+    });
+    configMod.saveConfig({ rooms, currentRoomId: node.roomId }, ompDir);
+    if (flags.json === true) {
+      emitJson({ ok: true, roomId: node.roomId, endpoint: target, ompDir });
+    } else {
+      emit(`Joined ${plainLine(target, 128)}. State and pinned host recorded in ${ompDir}.`);
+    }
+    return EXIT.OK;
+  } catch (err) {
+    console.error(`Join failed: ${err?.message || String(err)}`);
+    return EXIT.ERROR;
+  } finally {
+    try { await node.stop(); } catch {}
+  }
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
@@ -1655,6 +1972,30 @@ if (!known && !removed) {
       break;
     case "devices":
       code = await runDevices(flags, positionals);
+      break;
+    case "release":
+      code = await runRelease(flags, positionals);
+      break;
+    case "deny":
+      code = await runDeny(flags, positionals);
+      break;
+    case "resume":
+      code = await runResume(flags, positionals);
+      break;
+    case "invite":
+      code = await runInvite(flags);
+      break;
+    case "accept":
+      code = await runAccept(flags, positionals);
+      break;
+    case "revoke":
+      code = await runRevoke(flags, positionals);
+      break;
+    case "send":
+      code = await runSend(flags, positionals);
+      break;
+    case "join":
+      code = await runJoin(flags, positionals);
       break;
     case "scan":
       code = await runScan(flags);

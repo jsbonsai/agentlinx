@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 // - AGENT.md (a near-duplicate of AGENTS.md) still claimed `/link peers` and `link_list` show
 //   "agent state and context usage" and that `/link invite` mints a 5-minute invite. The mesh
 //   carries neither state nor usage — the handler prints name, workspace and capabilities — and
-//   the invite is 2 minutes (`createInvite({ expiresInMs: 120_000 })`). `r2-cli-registry-text.
+//   the invite was 2 minutes (`createInvite({ expiresInMs: 120_000 })`) until S5b aligned both
+//   surfaces on the 5-minute default. `r2-cli-registry-text.
 //   test.mjs` already pinned this for the registry copy `/link help` renders; nothing pinned the
 //   hand-written AGENT.md table or its "Context hygiene" paragraph, or docs/tools.md's identical
 //   claim in the `link_exec` walkthrough.
@@ -21,7 +22,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 
 describe("REGRESSION r3-DOCS: AGENT.md and docs/tools.md do not repeat the peers/context-usage claim r2 already retracted", () => {
-  test("AGENT.md does not claim peers/link_list show agent state or context usage, and invite is 2 minutes", () => {
+  test("AGENT.md does not claim peers/link_list show agent state or context usage, and invite is 5 minutes", () => {
     const agent = read("AGENT.md");
     assert.doesNotMatch(
       agent,
@@ -35,13 +36,13 @@ describe("REGRESSION r3-DOCS: AGENT.md and docs/tools.md do not repeat the peers
     );
     assert.doesNotMatch(
       agent,
-      /5-minute pairing invite/,
-      "AGENT.md still says the invite lasts 5 minutes; createInvite mints a 2-minute one",
+      /2-minute pairing invite/,
+      "AGENT.md still says the invite lasts 2 minutes; both surfaces mint a 5-minute one (S5b)",
     );
     assert.match(
       agent,
-      /2-minute pairing invite/,
-      "AGENT.md should state the real 2-minute invite lifetime",
+      /5-minute pairing invite/,
+      "AGENT.md should state the real 5-minute invite lifetime",
     );
   });
 

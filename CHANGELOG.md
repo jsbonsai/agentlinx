@@ -8,6 +8,23 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **S5b write verbs (EMBER driver).** `release <id>`, `deny <id>`, `resume <pairA> <pairB>`,
+  `invite`, `accept <id> <code>`, `revoke <principal>`, `send <to> <text>` and
+  `join <endpoint> <secret> <fingerprint>` each become `surface: "both"` with `--json` from a
+  terminal. Every one is a sibling RPC (`thread_release` / `thread_deny` / `thread_resume` /
+  `invite_create` / `pairing_accept` / `pairing_deny` / `device_revoke` / `message_send`)
+  on the local hub, gated by the same owner gate as S4's `thread_*` and S5a's snapshots: a
+  non-sibling or a NO_PERMISSIONS caller is refused and audited `authorization_denied`.
+  `deny` takes both targets by id shape (integer = pairing request, uuid = held message);
+  `release`/`deny`/`resume` are the held-message decisions; `send` dispatches from the hub's
+  own identity (counts as the owner's word for `sinceOwner`, arrives as an ordinary untrusted
+  frame on the receiving side); `invite --json` prints exactly `{code, expires_at}` and the
+  SAS words never leave the local terminal. `omp-link join … --omp-dir DIR` pairs a **fresh**
+  identity in DIR by invite, writes its `link.json` (`rooms` + `currentRoomId`) and exits.
+  Invites are now **5 minutes** on both surfaces (aligned on `createInvite`'s default), and an
+  invite-admitted joiner gets **message-only rights** (`NO_PERMISSIONS` + `message`) instead
+  of `DEFAULT_PERMISSIONS`: an auto-approved join holds the least privilege it can.
+
 - The CLI verbs `status`, `peers`, `held` and `devices` become `surface: "both"`, and each now asks the **local** hub (the headless `omp-link serve`, or any sibling-hosted hub on this machine) over the existing RPC path as a sibling terminal — same certificate, admitted without pairing. `omp-link status|peers|held|devices --json` print stable snapshots (schemas `omp-link.status` / `omp-link.peers` / `omp-link.held` / `omp-link.devices`, each with a `schemaVersion`, `ts`, `connected` and `error`) that EMBER reads: `status` reports the hub's role, room, peers count, thread counters and held count; `peers` the roster (caller and hub filtered out); `held` the held messages' sender, recipient, chars, held-at and id — never the body; `devices` the paired store with permissions. The verbs are read-only from the terminal: `devices allow|deny|workspace|remove` are refused (they arrive in a later stage). Underneath, four sibling-gated RPC actions (`snapshot_status` / `snapshot_peers` / `snapshot_held` / `snapshot_devices`) run through the same owner gate as S4's `thread_*`: a non-sibling or a NO_PERMISSIONS caller is refused and the refusal is audited `authorization_denied`. `/link held` in the agent lists what its own hub holds. With no local hub the verbs print `{connected:false, error}` and exit 0, exactly like `status` has always done.
 
 - `omp-link serve`: a headless hub run from a shell — pid file, signal handling (SIGINT/SIGTERM/SIGHUP), JSON events with `--json`, and a pairing request whose four SAS words are printed on stderr only. It binds loopback unless told otherwise and still approves nothing.
