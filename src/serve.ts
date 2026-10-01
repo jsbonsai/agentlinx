@@ -7,7 +7,9 @@
  * handling, JSON events with `--json`, and a pairing request whose four SAS words are printed
  * on stderr and nothing else.
  *
- * It deliberately does NOT remember the room in `link.json` (a later change does), does NOT
+ * The served room is remembered in `link.json` exactly like `/link create` (rooms +
+ * `currentRoomId`), so its id is stable across restarts and a sibling terminal's `/link on` or
+ * the MCP attach resume it — a hub a room nobody can find again is no hub at all. It does NOT
  * surface its pid in `status`/`doctor`, and ships no service unit. It approves, denies and
  * invites nothing (invariant 31): a pairing request prints its code and expires unanswered, so
  * nothing in this file calls `approvePairing`, `denyPairing` or `createInvite`.
@@ -18,9 +20,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { EXIT, getVersion } from "./command-registry.mjs";
-import { getTimings, loadConfig, type NetworkMode } from "./config.js";
-import { DEFAULT_PORT } from "./discovery.js";
-import { atomicWriteSecureFile, getOmpDir } from "./identity.js";
+import { getTimings, loadConfig, saveConfig, type NetworkMode } from "./config.js";
+import { DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
+import { atomicWriteSecureFile, getOmpDir, getOrCreateDeviceIdentity } from "./identity.js";
 import { closeAuditLog, setAuditAgentInstanceId } from "./audit.js";
 import { LinkNode } from "./link-node.js";
 
@@ -119,11 +121,21 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     ? options.terminalName
     : `${baseName.slice(0, MAX_NAME_BASE_LENGTH)}-hub`;
 
+  // A room is (roomId, hub principalId): this device's own "lab" on record is the same room
+  // and keeps its id (stable across restarts — the whole point of running it headless), while
+  // another machine's "lab" is a different room and is never reused. The constructor reads the
+  // same identity files again (invariant 25 keeps both reads in agreement).
+  const identity = getOrCreateDeviceIdentity(options.customOmpDir);
+  const remembered = (loaded.config.rooms || []).find(
+    (r) => r.label === room && r.hubPrincipalId === identity.principalId,
+  );
+
   const node = new LinkNode({
     networkMode: options.networkMode,
     port,
     terminalName,
     sessionId: room,
+    roomId: remembered?.roomId,
     // Never true here and there is no flag for it (invariant 15): exec is a local-user grant,
     // not something a headless, un-watchable process may hand out.
     allowRemoteExec: false,
@@ -251,6 +263,27 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   // Only after the bind resolved: a failed bind must leave no pid file behind.
   atomicWriteSecureFile(pidFile, `${process.pid}\n`);
 
+  // Like `/link create`, the served room becomes the machine's remembered current room: both
+  // local attach paths (`/link on`, the MCP attach) resume it, and the next `serve --room`
+  // with the same label reuses its id. Best-effort: failing to remember must not take a
+  // listening hub down, and reloading inside the lock-free write avoids racing a sibling.
+  const hostIp = hubAdvertisedHost(node);
+  try {
+    const reloaded = loadConfig(options.customOmpDir);
+    const rooms = (reloaded.config.rooms || []).filter((r) => r.roomId !== node.roomId);
+    rooms.push({
+      roomId: node.roomId,
+      label: room,
+      hubPrincipalId: node.identity.principalId,
+      hubFingerprint: node.identity.fingerprint,
+      endpoint: `${hostIp}:${node.port}`,
+      lastJoinedAt: Date.now(),
+    });
+    saveConfig({ rooms, currentRoomId: node.roomId }, options.customOmpDir);
+  } catch (err) {
+    note(`could not remember the room in link.json: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
   let settledDone = false;
   let fulfillDone: (code: number) => void = () => {};
   const done = new Promise<number>((resolve) => { fulfillDone = resolve; });
@@ -330,6 +363,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       name: node.terminalName,
       principalId: node.identity.principalId,
       fingerprint: node.identity.fingerprint,
+      endpoint: `${hostIp}:${node.port}`,
       holdEvery,
     });
   } else {

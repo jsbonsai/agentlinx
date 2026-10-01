@@ -2,6 +2,7 @@ import * as dgram from "node:dgram";
 import * as os from "node:os";
 import * as https from "node:https";
 import { execSync } from "node:child_process";
+import { isLoopbackBind, type NetworkMode } from "./config.js";
 import { PROTOCOL_VERSION } from "./protocol-schema.js";
 
 export const DEFAULT_PORT = 9900;
@@ -27,6 +28,46 @@ export interface DiscoveredHub {
   roomId?: string;
   source: "tailscale" | "lan" | "local";
   endpoints?: string[];
+}
+
+/**
+ * The address a peer can actually dial for a hub, derived from what the node really bound to
+ * rather than from the mode alone. A loopback-only hub advertised at its LAN address hands out
+ * an endpoint that only times out, and the operator learns that from a stranger.
+ */
+export function hubAdvertisedHost(node: { bindHost: string; networkMode: NetworkMode }): string {
+  const net = getNetworkInfo();
+  const bound = node.bindHost;
+  if (isLoopbackBind(bound)) return bound;
+  if (bound && bound !== "0.0.0.0" && bound !== "::") return bound;
+  if (node.networkMode === "tailscale") return net.tailscaleIp || "tailscale";
+  return net.lanIps[0] || "127.0.0.1";
+}
+
+/**
+ * Which loopback port a machine's own attach probes (`/link on`, the MCP attach) should ask
+ * first. A room this device hosts binds whatever port `serve` or `/link create` named; probing
+ * only 9900 would miss it and report "nobody is hosting" while the hub is up. The endpoint is
+ * honoured only for this device's own room on loopback, and only for the port it really
+ * carries: a foreign room's endpoint is answered by its own hub, and discovery is candidates,
+ * never trust, so anything else stays at DEFAULT_PORT.
+ */
+export function localHubProbePort(
+  room: { hubPrincipalId: string; endpoint: string },
+  ownPrincipalId: string,
+): number {
+  if (room.hubPrincipalId === ownPrincipalId) {
+    const sep = room.endpoint.lastIndexOf(":");
+    if (sep > 0) {
+      let host = room.endpoint.slice(0, sep);
+      if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+      if (isLoopbackBind(host)) {
+        const port = Number(room.endpoint.slice(sep + 1));
+        if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
+      }
+    }
+  }
+  return DEFAULT_PORT;
 }
 
 export function getNetworkInfo(): NetworkInfo {

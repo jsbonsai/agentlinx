@@ -38,7 +38,7 @@ import {
   type NetworkMode,
   type RoomRecord,
 } from "./config.js";
-import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus } from "./discovery.js";
+import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus, localHubProbePort } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
 import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 
@@ -297,11 +297,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   // ── Attach ─────────────────────────────────────────────────────────────────
 
   /** Probe for a hub already running on this machine, hosted by a sibling terminal. */
-  async function findLocalHub(): Promise<{ roomId?: string; fingerprint?: string } | null> {
+  async function findLocalHub(port: number = DEFAULT_PORT): Promise<{ roomId?: string; fingerprint?: string; port: number } | null> {
     try {
-      const status = await fetchPublicHubStatus("127.0.0.1", DEFAULT_PORT, LOCAL_HUB_PROBE_MS);
+      const status = await fetchPublicHubStatus("127.0.0.1", port, LOCAL_HUB_PROBE_MS);
       if (!status) return null;
-      return { roomId: status.roomId, fingerprint: status.spkiFingerprint };
+      return { roomId: status.roomId, fingerprint: status.spkiFingerprint, port };
     } catch {
       return null;
     }
@@ -379,10 +379,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
     attach = { phase: "attaching", detail: `Attaching to room "${room.label}".` };
 
-    // A sibling terminal on this machine may already be hosting this exact room.
-    const local = await findLocalHub();
+    // A sibling terminal on this machine may already be hosting this exact room. `serve` (and
+    // `/link create`) can hold any port, so probe the one the room record really names.
+    const local = await findLocalHub(localHubProbePort(room, node.identity.principalId));
     if (local && local.roomId === room.roomId) {
-      await joinEndpoint(`127.0.0.1:${DEFAULT_PORT}`, node.identity.fingerprint, room);
+      await joinEndpoint(`127.0.0.1:${local.port}`, node.identity.fingerprint, room);
       return;
     }
 
@@ -392,7 +393,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       // operator made. Say exactly that, and name the command that does host it.
       attach = {
         phase: "unavailable",
-        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it by running \`/link on\` in an omp or pi terminal on this machine, then call any link tool again. This MCP server never opens a listening port by itself.`,
+        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it by running \`/link on\` in an omp or pi terminal on this machine, or \`omp-link serve --room ${room.label}\` in a shell, then call any link tool again. This MCP server never opens a listening port by itself.`,
       };
       return;
     }

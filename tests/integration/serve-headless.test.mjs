@@ -9,7 +9,7 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 import { LinkNode } from "../../src/link-node.js";
-import { FULL_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
+import { DEFAULT_PERMISSIONS, FULL_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
 import { revokeAllGrants } from "../../src/authorization.js";
 import { closeAuditLog, setCustomAuditLogPath } from "../../src/audit.js";
 import { parseInvocation } from "../../src/command-registry.mjs";
@@ -428,5 +428,92 @@ describe("serve: a headless hub run from a shell", () => {
     assert.strictEqual(info.networkMode, "lan");
     assert.strictEqual(info.modeSource, "env");
     assert.strictEqual(info.bindHost, "0.0.0.0");
+  });
+
+  test("the served room survives a restart: same roomId, currentRoomId follows it, endpoint re-recorded", async () => {
+    const restartDir = mkTmp("serve-restart-");
+    const s1 = spawnServe(restartDir, ["--room", "lab"]);
+    children.push(s1.child);
+    const info1 = await s1.info;
+
+    // serve remembers the room it hosts, exactly like /link create, with the real bound port.
+    const readConfig = () => JSON.parse(fs.readFileSync(path.join(restartDir, "link.json"), "utf8"));
+    const cfg1 = readConfig();
+    assert.strictEqual(cfg1.currentRoomId, info1.roomId);
+    const lab1 = cfg1.rooms.filter((r) => r.label === "lab");
+    assert.strictEqual(lab1.length, 1, `expected one lab record after first start: ${JSON.stringify(cfg1.rooms)}`);
+    assert.strictEqual(lab1[0].hubPrincipalId, info1.principalId);
+    assert.strictEqual(lab1[0].hubFingerprint, info1.fingerprint);
+    assert.strictEqual(lab1[0].endpoint, `127.0.0.1:${info1.port}`);
+    const mode = fs.statSync(path.join(restartDir, "link.json")).mode & 0o777;
+    assert.strictEqual(mode, 0o600, `link.json mode is ${mode.toString(8)}, expected 600`);
+
+    s1.child.kill("SIGTERM");
+    assert.strictEqual(await closeCode(s1.child), 0);
+
+    // Same label, same device: the same room, remembered roomId and all.
+    const s2 = spawnServe(restartDir, ["--room", "lab"]);
+    children.push(s2.child);
+    const info2 = await s2.info;
+    assert.strictEqual(info2.roomId, info1.roomId, "the restart minted a fresh roomId");
+    const cfg2 = readConfig();
+    assert.strictEqual(cfg2.currentRoomId, info1.roomId);
+    const lab2 = cfg2.rooms.filter((r) => r.label === "lab");
+    assert.strictEqual(lab2.length, 1, `expected one lab record after restart: ${JSON.stringify(cfg2.rooms)}`);
+    assert.strictEqual(lab2[0].endpoint, `127.0.0.1:${info2.port}`, "endpoint did not follow the new port");
+    assert.strictEqual(lab2[0].hubFingerprint, info2.fingerprint);
+
+    s2.child.kill("SIGTERM");
+    assert.strictEqual(await closeCode(s2.child), 0);
+
+    // A different label is a different room and the current room follows it; lab stays a record.
+    const s3 = spawnServe(restartDir, ["--room", "other"]);
+    children.push(s3.child);
+    const info3 = await s3.info;
+    assert.notStrictEqual(info3.roomId, info1.roomId, "--room other reused the lab roomId");
+    const cfg3 = readConfig();
+    assert.strictEqual(cfg3.currentRoomId, info3.roomId);
+    assert.strictEqual(cfg3.rooms.filter((r) => r.label === "lab").length, 1, "the lab record was lost");
+    assert.strictEqual(cfg3.rooms.filter((r) => r.label === "other").length, 1);
+    s3.child.kill("SIGTERM");
+    assert.strictEqual(await closeCode(s3.child), 0);
+  });
+
+  test("two paired devices talk through the hub while no agent is attached", async () => {
+    const aDir = mkTmp("serve-two-a-");
+    const bDir = mkTmp("serve-two-b-");
+    const aIdentity = getOrCreateDeviceIdentity(aDir);
+    const bIdentity = getOrCreateDeviceIdentity(bDir);
+    savePairedDevice(deviceRecord(aIdentity, "device-a", DEFAULT_PERMISSIONS), serveDir);
+    savePairedDevice(deviceRecord(bIdentity, "device-b", DEFAULT_PERMISSIONS), serveDir);
+
+    const a = new LinkNode({ port: 0, customOmpDir: aDir, terminalName: "device-a" });
+    const b = new LinkNode({ port: 0, customOmpDir: bDir, terminalName: "device-b" });
+    const bInbox = [];
+    b.onMessage = (msg) => { bInbox.push(msg); };
+    const outA = await a.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
+    const outB = await b.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
+    assert.strictEqual(outA.state, "authenticated");
+    assert.strictEqual(outB.state, "authenticated");
+
+    const text = `two-devices-${Date.now()}`;
+    assert.ok(a.sendMessage("device-b", text), "sendMessage reported failure");
+    assert.ok(
+      await pollUntil(() => bInbox.some((m) => m.text === text)),
+      `device b never received the message; inbox: ${JSON.stringify(bInbox)}`,
+    );
+    const msg = bInbox.find((m) => m.text === text);
+    assert.strictEqual(msg.from, "device-a", "the routed message lost its origin name");
+    assert.strictEqual(msg.originPrincipalId, aIdentity.principalId);
+
+    // The hub routed it: no message event of its own, and the text stays off its streams.
+    assert.ok(!serving.stdout().includes(text), "message text leaked to the hub's stdout");
+    assert.ok(!serving.stderr().includes(text), "message text leaked to the hub's stderr");
+    assert.ok(
+      !eventLines(serving).some((e) => e.event === "message" && e.from === "device-a"),
+      "the hub logged a message event for a peer-to-peer frame it only routed",
+    );
+    await a.stop();
+    await b.stop();
   });
 });

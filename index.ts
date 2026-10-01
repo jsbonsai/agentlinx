@@ -49,6 +49,8 @@ import {
   discoverAllHubs,
   fetchPublicHubStatus,
   getNetworkInfo,
+  hubAdvertisedHost,
+  localHubProbePort,
   DEFAULT_PORT,
   type DiscoveredHub,
 } from "./src/discovery.js";
@@ -69,7 +71,6 @@ import {
   resolveCurrentRoom,
   getTimings,
   resolveBindPlan,
-  isLoopbackBind,
   loopbackOnlyNotice,
   BIND_HOST_FLAG,
   type NetworkMode,
@@ -604,11 +605,11 @@ export default function (pi: ExtensionAPI) {
   }
 
   /** Probe for a hub already running on this machine, hosted by a sibling terminal. */
-  async function findLocalHub(): Promise<{ roomId?: string; fingerprint?: string } | null> {
+  async function findLocalHub(port: number = DEFAULT_PORT): Promise<{ roomId?: string; fingerprint?: string; port: number } | null> {
     try {
-      const status = await fetchPublicHubStatus("127.0.0.1", DEFAULT_PORT, 400);
+      const status = await fetchPublicHubStatus("127.0.0.1", port, 400);
       if (!status) return null;
-      return { roomId: status.roomId, fingerprint: status.spkiFingerprint };
+      return { roomId: status.roomId, fingerprint: status.spkiFingerprint, port };
     } catch {
       return null;
     }
@@ -687,10 +688,11 @@ export default function (pi: ExtensionAPI) {
 
     const node = initNode(currentRoom.roomId);
 
-    // A sibling terminal on this machine may already be hosting this exact room.
-    const local = await findLocalHub();
+    // A sibling terminal on this machine may already be hosting this exact room. `serve` (and
+    // `/link create`) can hold any port, so probe the one the room record really names.
+    const local = await findLocalHub(localHubProbePort(currentRoom, node.identity.principalId));
     if (local && local.roomId === currentRoom.roomId) {
-      const err = await joinEndpoint(`127.0.0.1:${DEFAULT_PORT}`, {
+      const err = await joinEndpoint(`127.0.0.1:${local.port}`, {
         pinnedFingerprint: node.identity.fingerprint,
         label: currentRoom.label,
       }, ctx);
@@ -715,20 +717,6 @@ export default function (pi: ExtensionAPI) {
     } else if (usable()) {
       ctx?.ui.notify(`Rejoined room "${currentRoom.label}".`, "info");
     }
-  }
-
-  /**
-   * The address a peer can actually dial for this hub, derived from what the node really bound
-   * to rather than from the mode alone. A loopback-only hub advertised at its LAN address hands
-   * out an endpoint that only times out, and the operator learns that from a stranger.
-   */
-  function hubAdvertisedHost(node: LinkNode): string {
-    const net = getNetworkInfo();
-    const bound = node.bindHost;
-    if (isLoopbackBind(bound)) return bound;
-    if (bound && bound !== "0.0.0.0" && bound !== "::") return bound;
-    if (node.networkMode === "tailscale") return net.tailscaleIp || "tailscale";
-    return net.lanIps[0] || "127.0.0.1";
   }
 
   /**
