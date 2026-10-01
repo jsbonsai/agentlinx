@@ -192,12 +192,14 @@ Message sent to "mac-mini".
 ```
 
 ```
-Failed to deliver message to "mac-mini". Peer not found or offline.
+not delivered: mac-mini is not here
 ```
 
-The return value is `LinkNode.sendMessage`'s boolean: on a hub it is `false` when no
-authenticated connection matches `to`; on a **client** it is `true` as soon as the frame is
-handed to the hub. So a `true` here means "sent to the hub for routing", not "delivered".
+The return value is `LinkNode.sendMessageWithReceipt`'s outcome: `delivered: true` when a hub
+routed the frame to a live connection (or a client handed it to its hub), and the receipt text
+verbatim — `not delivered: <name> is not here` — when no authenticated connection matched
+`to`. On a **client**, `delivered: true` means the hub took the frame for routing, not that
+anyone read it. `LinkNode.sendMessage` keeps its plain boolean for programmatic callers.
 An OMP/Pi receiver gets the message as it arrives; an MCP receiver holds it until its agent
 next calls `link_status` (up to 100 buffered, oldest dropped — [mcp.md](mcp.md)).
 

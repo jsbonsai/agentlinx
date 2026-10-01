@@ -95,6 +95,8 @@ export interface DirectMsg extends BaseMessage {
   to: string;
   text: string;
   ts: number;
+  /** Hub-authored delivery receipt; names the direct_message it answers. */
+  inReplyTo?: string;
 }
 
 export interface StatusUpdateMsg extends BaseMessage {

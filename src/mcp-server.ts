@@ -588,9 +588,10 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
           );
         }
-        return node.sendMessage(to, message)
+        const outcome = await node.sendMessageWithReceipt(to, message);
+        return outcome.delivered
           ? textResult(`Message sent to "${to}".`)
-          : errorResult(`Failed to deliver message to "${to}". Peer not found or offline. Run link_list to see who is reachable.`);
+          : errorResult(outcome.reason ?? "not delivered");
       },
     },
     {

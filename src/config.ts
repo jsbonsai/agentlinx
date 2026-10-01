@@ -324,6 +324,8 @@ export interface LinkTimings {
   fileAckTimeoutMs: number;
   /** Ceiling on one remote `exec` child before it is killed. */
   execTimeoutMs: number;
+  /** Client-side: how long a sent chat/direct message waits for a receipt before reporting success. */
+  messageReceiptMs: number;
 }
 
 export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
@@ -340,6 +342,7 @@ export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
   compactTimeoutMs: 180_000,
   fileAckTimeoutMs: 60_000,
   execTimeoutMs: 15_000,
+  messageReceiptMs: 500,
 });
 
 /** Lowest accepted value per key: a typo must degrade to "slow", never to "unusable". */
@@ -357,6 +360,7 @@ const TIMING_FLOORS: Readonly<Record<keyof LinkTimings, number>> = Object.freeze
   compactTimeoutMs: 1_000,
   fileAckTimeoutMs: 1_000,
   execTimeoutMs: 1_000,
+  messageReceiptMs: 50,
 });
 
 export interface LinkConfig {

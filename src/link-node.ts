@@ -43,6 +43,7 @@ import {
   type FileAckMsg,
   type RpcRequestMsg,
   type RpcResponseMsg,
+  type DirectMsg,
   parseWireMessage,
   sanitizePeerText,
   sanitizeDisplayName,
@@ -136,6 +137,12 @@ export interface TerminalDescriptor {
   name: string;
   workspaceLabel?: string;
   isSelf?: boolean;
+}
+
+/** Result of waiting for a delivery receipt on a sent chat/direct message. */
+export interface SendOutcome {
+  delivered: boolean;
+  reason?: string;
 }
 
 /**
@@ -393,6 +400,13 @@ export class LinkNode {
     reject: (err: Error) => void;
     /** Armed after the last chunk: `fileAckTimeoutMs` is the wait for the final ack. */
     timeout?: NodeJS.Timeout;
+  }>();
+
+  // Client role only: sent chat/direct_message frames waiting for a hub receipt. The frame's
+  // own `id` keys the entry so a receipt's `inReplyTo` matches exactly the send it answers.
+  private pendingReceipts = new Map<string, {
+    resolve: (outcome: SendOutcome) => void;
+    timeout: NodeJS.Timeout;
   }>();
 
   // Event handlers
@@ -1737,6 +1751,26 @@ export class LinkNode {
       return;
     }
 
+    // 1b. A client's `*` chat is a room-wide broadcast: every other peer, the hub terminal
+    // included. The frame is already origin-bound by the gate, so each receiver sees the hub's
+    // attestation and dedupes on `id`; never rebuild it. `direct_message` to `*` is not a
+    // broadcast and falls through to the receipt below.
+    if (msg.type === "chat" && msg.to === "*") {
+      this.broadcastToOthers(senderSocket, msg);
+      // Fire-and-forget from a socket callback: an unhandled rejection here kills the host.
+      this.handleLocalApplicationMessage(msg, senderSocket, senderCtx).catch((err: unknown) => {
+        appendAuditLog({
+          type: "message_dispatch_failed",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          principalId: senderCtx.principalId,
+          messageType: msg.type,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
+
     // Terminals of one device share its principal, so `toPrincipalId` alone cannot tell this hub
     // from a sibling client of the same device, or two terminals of one device apart: a request
     // one sibling addressed to another was answered by the hub, and the reply was then consumed
@@ -1796,7 +1830,9 @@ export class LinkNode {
     if (targetSocket && targetCtx) {
       this.sendApplicationFrame(targetSocket, targetCtx, msg);
     } else {
-      // Recipient not found
+      // Recipient not found. A chat or direct message that cannot be routed is answered in its
+      // own shape so the sender's wait fails fast instead of reporting "Message sent". New id
+      // on purpose: the sender's dedupe would be the only thing between it and a replay.
       if (msg.type === "rpc_request") {
         this.sendApplicationFrame(senderSocket, senderCtx, {
           type: "rpc_response",
@@ -1809,6 +1845,19 @@ export class LinkNode {
           error: `Target peer "${msg.toPrincipalId || msg.to}" is not online`,
           ts: Date.now(),
         } as RpcResponseMsg);
+      } else if (msg.type === "chat" || msg.type === "direct_message") {
+        this.trySendApplicationFrame(senderSocket, senderCtx, {
+          type: "direct_message",
+          version: PROTOCOL_VERSION,
+          id: crypto.randomUUID(),
+          from: this.terminalName,
+          originPrincipalId: this.identity.principalId,
+          to: senderCtx.displayName,
+          toPrincipalId: senderCtx.principalId,
+          text: `not delivered: ${msg.to} is not here`,
+          inReplyTo: msg.id,
+          ts: Date.now(),
+        } as DirectMsg);
       }
     }
   }
@@ -2565,6 +2614,7 @@ export class LinkNode {
     this.helloCarriedInviteSecret = false;
     this.hubRoster = [];
     this.rejectPendingRequests(reason);
+    this.resolvePendingReceipts("not delivered: lost the hub");
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
     this.clientConnectSettle?.(undefined, settleError ?? new Error(reason));
     if (wasEstablished) {
@@ -2934,6 +2984,21 @@ export class LinkNode {
     // conversation the operator joined, and everyone in it speaks through the hub. Requests
     // that act on this machine are authorized per origin above.
     if (bound.type === "chat" || bound.type === "direct_message") {
+      // A receipt answers the one send whose id it names, and only the verified hub may author
+      // it: another peer that saw the broadcast's id must not be able to forge one. Anything
+      // else — including a late receipt whose wait already ended — is an ordinary message.
+      if (
+        bound.type === "direct_message"
+        && typeof bound.inReplyTo === "string"
+        && bound.originPrincipalId === ctx.principalId
+        && this.pendingReceipts.has(bound.inReplyTo)
+      ) {
+        const pending = this.pendingReceipts.get(bound.inReplyTo)!;
+        this.pendingReceipts.delete(bound.inReplyTo);
+        clearTimeout(pending.timeout);
+        pending.resolve({ delivered: false, reason: bound.text });
+        return;
+      }
       this.onMessage?.(bound);
       return;
     }
@@ -3110,7 +3175,12 @@ export class LinkNode {
 
   // ── Operations & Helper Methods ───────────────────────────────────────────
 
-  public sendMessage(to: string, text: string): boolean {
+  /**
+   * Build the outbound chat/direct_message frame, refusing an oversized payload. The audit and
+   * the refusal live here so `sendMessage` and `sendMessageWithReceipt` share them; the frame's
+   * `id` stays visible to the caller of `buildMessageFrame` because the receipt wait keys on it.
+   */
+  private buildMessageFrame(to: string, text: string): ApplicationMessage | null {
     // Refuse an oversized payload here rather than writing it to the socket to be truncated on
     // the way through, or dropped by the peer's frame cap while this side reports success.
     if (typeof text !== "string" || text.length > MAX_PEER_MESSAGE_LENGTH) {
@@ -3122,7 +3192,7 @@ export class LinkNode {
         length: typeof text === "string" ? text.length : 0,
         limit: MAX_PEER_MESSAGE_LENGTH,
       });
-      return false;
+      return null;
     }
     const isBroadcast = to === "*";
     // Resolve the name to a principal here, so the frame carries the identity the caller meant
@@ -3139,9 +3209,15 @@ export class LinkNode {
       text,
       ts: Date.now(),
     };
+    return msg;
+  }
+
+  public sendMessage(to: string, text: string): boolean {
+    const msg = this.buildMessageFrame(to, text);
+    if (!msg) return false;
 
     if (this.role === "hub") {
-      if (isBroadcast) {
+      if (to === "*") {
         this.broadcastToOthers(null, msg);
         return true;
       }
@@ -3158,6 +3234,45 @@ export class LinkNode {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Send, then wait for the outcome: a hub answers from its live connections and never waits;
+   * a client waits `messageReceiptMs` for the hub's receipt, resolving `delivered: true` when
+   * none comes (the hub took the frame — not proof anyone read it). If the client's own record
+   * of the hub denies `message`, the gate drops the receipt and the wait still ends true.
+   */
+  public async sendMessageWithReceipt(to: string, text: string): Promise<SendOutcome> {
+    const msg = this.buildMessageFrame(to, text);
+    if (!msg) return { delivered: false, reason: "not delivered: message too long" };
+
+    if (this.role === "hub") {
+      if (to === "*") {
+        this.broadcastToOthers(null, msg);
+        return { delivered: true };
+      }
+      for (const [s, c] of this.hubConnections) {
+        if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
+          msg.toPrincipalId = c.principalId;
+          this.sendApplicationFrame(s, c, msg);
+          return { delivered: true };
+        }
+      }
+      return { delivered: false, reason: `not delivered: ${to} is not here` };
+    }
+
+    const ws = this.clientWs, ctx = this.clientContext;   // narrowed once: the callback below cannot re-narrow fields
+    if (this.role === "client" && ws && ctx) {
+      return await new Promise<SendOutcome>((resolve) => {
+        const timer = setTimeout(() => {
+          this.pendingReceipts.delete(msg.id);
+          resolve({ delivered: true });
+        }, this.timings.messageReceiptMs);
+        this.pendingReceipts.set(msg.id, { resolve, timeout: timer });
+        this.sendApplicationFrame(ws, ctx, msg);
+      });
+    }
+    return { delivered: false, reason: "not delivered: not connected" };
   }
 
   public async executeRemoteRpc(
@@ -3696,6 +3811,15 @@ export class LinkNode {
     drop(this.pendingFileAcks);
   }
 
+  /** Fail every receipt wait on a dead link; the hub is gone and no receipt can follow it. */
+  private resolvePendingReceipts(reason: string): void {
+    for (const [, pending] of this.pendingReceipts) {
+      clearTimeout(pending.timeout);
+      pending.resolve({ delivered: false, reason });
+    }
+    this.pendingReceipts.clear();
+  }
+
   public async stop(): Promise<void> {
     // First, before anything can re-arm them: an interval that outlives stop() keeps the whole
     // agent process alive, so `/link off` or quitting a terminal would simply hang.
@@ -3754,6 +3878,8 @@ export class LinkNode {
       const ws = this.clientWs;
       this.clientWs = null;
       this.clientContext = null;
+      // Nothing may wait on a socket that is gone; a receipt could never arrive on it.
+      this.resolvePendingReceipts("not delivered: lost the hub");
       try {
         ws.removeAllListeners();
         // Closing a socket that is still in its opening handshake aborts it and emits `error` on

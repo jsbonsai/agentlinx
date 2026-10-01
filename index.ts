@@ -1029,12 +1029,14 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
-      const success = linkNode!.sendMessage(params.to, params.message);
+      const outcome = await linkNode!.sendMessageWithReceipt(params.to, params.message);
       return textResult(
-        success
+        outcome.delivered
           ? `Message sent to "${params.to}".`
-          : `Failed to deliver message to "${params.to}". Peer not found or offline.`,
-        { to: params.to, delivered: success },
+          : outcome.reason ?? "not delivered",
+        outcome.delivered
+          ? { to: params.to, delivered: true }
+          : { to: params.to, delivered: false, error: "not_delivered", reason: outcome.reason },
       );
     },
   });

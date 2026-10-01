@@ -91,6 +91,13 @@ defaults and commands changed: **read the breaking changes before upgrading.**
 
 #### Fixed
 
+- A client's `link_send("*")` is no longer dropped by the hub: the hub fans a broadcast out
+  to every other peer, the hosting terminal included, and answers an undeliverable chat or
+  direct message with `not delivered: <name> is not here` (a new optional `inReplyTo` field,
+  so protocol v5 is unchanged).
+- New `timings` key `messageReceiptMs` (500 ms default, floor 50): a sender's receipt wait
+  resolves success when no refusal comes back, and `link_send` on the Pi and MCP surfaces
+  returns the receipt text instead of "Message sent" when the target is not there.
 - A host claiming to already know this device, without presenting a key this machine has
   paired or pinned, is refused (`hub_claimed_known_identity_unverified`) (F1).
 - A pin with no stored certificate is enforced after the handshake, where node's TLS layer
