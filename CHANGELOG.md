@@ -8,8 +8,9 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
-- `omp-link serve`: a headless hub run from a shell — pid file, signal handling (SIGINT/SIGTERM/SIGHUP), JSON events with `--json`, and a pairing request whose four SAS words are printed on stderr only. It binds loopback unless told otherwise, still approves nothing, and does not yet remember the room in `link.json`.
+- `omp-link serve`: a headless hub run from a shell — pid file, signal handling (SIGINT/SIGTERM/SIGHUP), JSON events with `--json`, and a pairing request whose four SAS words are printed on stderr only. It binds loopback unless told otherwise and still approves nothing.
 - `serve` now records the hosted room in `link.json` (`rooms` + `currentRoomId`, exactly like `/link create`), so `serve --room <label>` restarts reuse the same `roomId` and a sibling terminal's `/link on` (or the MCP attach) finds the hub on whatever port it bound — including a non-default port from `--port 0` or `--port <n>`.
+- `omp-link status` and `omp-link doctor` now report the serving pid (`serve.pid`, running / stale / none) in the card and the `--json` object, and the repo ships `contrib/ember-link.service`, a `systemd --user` unit that runs `serve` on loopback and restarts it on a crash; the `serve` verb is documented in `docs/commands.md` and the README. Nothing in `src/serve.ts`, `src/link-node.ts` or the registry changed: the pid file, the room record and the probe-port rule all existed already.
 
 ### Security hardening
 

@@ -404,12 +404,15 @@ Outside OMP, these CLI commands are available:
 | `omp-link doctor` | Measured diagnostics: node version, identity file modes, install symlinks, effective network mode and port ownership. |
 | `omp-link shared` | Sharing receipt rendered from `audit.log`. |
 | `omp-link cleanup [--apply]` | Preview link-owned leftovers; changes nothing without `--apply`. A listening hub is only stopped when ownership is proven over `/status` **and** you confirm. |
+| `omp-link serve` | Host a room from a shell with no agent attached: loopback by default, a pid file in the state dir that `status`/`doctor` report, nothing auto-approved. |
 | `omp-link update` | `git pull --rebase --autostash`, reinstall dependencies, re-run `setup.sh`. |
 | `omp-link help [command]` | The single source of command help, shared with `/link help`. |
 | `omp-link --version` | Print installed version (read from `package.json`). |
 | `omp-link-mcp` | MCP stdio server for Claude Code, Codex CLI and other MCP hosts. Launched by the host, not by hand; `--name` sets the mesh display name, `--omp-dir` the state root ([docs/mcp.md](docs/mcp.md)). |
 
 Global flags: `--json` for machine-readable output, `--no-input` to refuse instead of prompting, `--yes` to pre-approve a confirmation.
+
+**Run a hub as a service.** `contrib/ember-link.service` is a `systemd --user` unit that drives `omp-link serve` (loopback only, room `lab`, name `ember`) and restarts it on a crash while leaving a refused start alone. Install with `cp contrib/ember-link.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now ember-link` (+ `loginctl enable-linger <user>` so it starts at boot), and read its journal — where a pairing request's four SAS words appear — with `journalctl --user -u ember-link -f`.
 
 Launch flags read by the extension itself: `--link` (resume the remembered room at startup),
 `--link-name <name>` (this terminal's display name) and `--unsafe-remote-exec` (per-launch,

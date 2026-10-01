@@ -427,6 +427,20 @@ function pidAlive(pid) {
   }
 }
 
+/** `<ompDir>/serve.pid` as written by `omp-link serve`: `<pid>\n`. No file or a non-integer is none. */
+function readServePid(ompDir) {
+  const pidFile = join(ompDir, "serve.pid");
+  let pid = null;
+  try {
+    const contents = readFileSync(pidFile, "utf8").trim();
+    if (contents !== "") {
+      const n = Number(contents);
+      if (Number.isInteger(n) && n > 0) pid = n;
+    }
+  } catch {}
+  return { pidFile, pid, alive: pid !== null && pidAlive(pid) };
+}
+
 // ── Output helpers ───────────────────────────────────────────────────────────
 
 let jsonMode = false;
@@ -472,6 +486,7 @@ async function runStatus(flags) {
       localHub: local.reachable
         ? { ...local.status, tlsFingerprint: local.tlsFingerprint, tlsVersion: local.tlsVersion, verified: false }
         : { reachable: false, error: local.error },
+      serve: readServePid(ompDir),
     });
     return EXIT.OK;
   }
@@ -483,6 +498,8 @@ async function runStatus(flags) {
   emit(`  State dir : ${ompDir}${existsSync(ompDir) ? "" : "  (missing)"}`);
   emit(`  Room      : ${current ? `"${current.label}" at ${current.endpoint}` : "(none remembered)"}`);
   emit(`  Known     : ${rooms.length} remembered room(s)`);
+  const serve = readServePid(ompDir);
+  emit(`  Serve     : ${serve.pid === null ? "none" : serve.alive ? `pid ${serve.pid} (running)` : `pid ${serve.pid} (stale pid file)`}`);
   if (local.reachable) {
     emit(`  Local hub : listening on 127.0.0.1:${HUB_PORT}`);
     emit(`    room            ${local.status.roomId || "(unnamed)"}`);
@@ -730,6 +747,7 @@ async function runDoctor(flags) {
         }
       : { reachable: false, error: local.error },
     tcpPort: { port: HUB_PORT, ...tcpOwner },
+    serve: readServePid(ompDir),
   };
 
   if (flags.json === true) {
@@ -776,6 +794,14 @@ async function runDoctor(flags) {
   } else {
     emit(`    /status did not answer (${local.error})`);
   }
+  emit("");
+  emit(`  serve:`);
+  if (report.serve.pid === null) {
+    emit("    none");
+  } else {
+    emit(`    pid ${report.serve.pid} (${report.serve.alive ? "running" : "stale pid file"})`);
+  }
+  emit(`    pid file ${report.serve.pidFile}`);
   emit("");
   emit("  Note: the hub terminates TLS and routes every message. There is no client-to-client");
   emit("  end-to-end encryption; see SECURITY.md section 1.");

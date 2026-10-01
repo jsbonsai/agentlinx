@@ -59,7 +59,7 @@ prompt is an unknown-flag error rather than a silent no-op.
 
 | Flag | Kind | Surface | Summary | Actually honoured by |
 |---|---|---|---|---|
-| `--json` | boolean | `cli` | Emit machine-readable JSON instead of a rendered card | `omp-link status/scan/shared/doctor/cleanup/help/version` |
+| `--json` | boolean | `cli` | Emit machine-readable JSON instead of a rendered card | `omp-link status/scan/shared/doctor/cleanup/serve/help/version` |
 | `--no-input` | boolean | `cli` | Never prompt; refuse instead of waiting for a human | `omp-link cleanup`, `omp-link update` (via `confirm()`) |
 | `--yes` | boolean | `both` | Pre-approve the confirmation a command would otherwise ask for | `/link end`, `omp-link cleanup`, `omp-link update` |
 
@@ -114,6 +114,7 @@ same job before `omp-link` sees the arguments.
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
 | `cleanup` | cli | `cleanup [--apply]` | 0..0 | `--apply` | — |
+| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>` | — |
 | `help` | both | `help [command]` | 0..1 | — | `--help`, `-h` |
 | `update` | cli | `update` | 0..0 | — | — |
 | `version` | cli | `version` | 0..0 | — | `--version`, `-v` |
@@ -129,7 +130,7 @@ active** — the card is a projection of `linkState()`, which returns `off`, `st
 
 `--verbose` adds the raw device principal, device SPKI, agent instance uuid, room id and
 the config path. `--json` is CLI-only and is rejected at the `/link` prompt; on the CLI it
-emits `{version, ompDir, config, localHub}`.
+emits `{version, ompDir, config, localHub, serve}`.
 
 Refuses nothing. Works with the link off.
 
@@ -387,6 +388,11 @@ clamps to 1..500 (default 20) on the CLI and to 1..200 (default 15) in the agent
 Measured diagnostics: observed values, never adjectives. Line-by-line reading:
 [troubleshooting.md#reading-doctor](troubleshooting.md#reading-doctor).
 
+The `--json` report and the card both carry a `serve` block: the pid read from
+`serve.pid`, whether that process is alive, and the pid file's path — a served room's
+reach is measured, never claimed: the `tcp 9900` probe and `/status` answer say whether
+9900 is a hub, and `serve --port 0` may be listening elsewhere.
+
 ### cleanup
 
 CLI only. Preview by default; `--apply` acts. Targets are limited to state this tool owns:
@@ -406,6 +412,50 @@ then asks:
 
 With `--apply` and no `--yes` under `--no-input`, it exits `4` (`REFUSED`):
 `Skipped stopping the hub: --no-input was given and --yes was not.`
+
+### serve
+
+CLI only. Hosts a room from a shell with no agent attached: the hub answers `/status`,
+peers can join and pair against it, and messages are counted but never echoed
+(`--json` emits `{event: "message", from, chars}`; the text stays off both streams). It binds `loopback` unless told otherwise (`--network`
+`lan`/`tailscale`, or any reach from the ordinary ladder — [the README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
+
+Flags (defaults from the registry):
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--network <mode>` | `loopback` (`lan`/`tailscale` opt in off-loopback) | Bound reach, stated where a supervisor can read it |
+| `--room <label>` | `link` | Human label of the hosted room |
+| `--name <name>` | `<hostname>-hub` | This hub's display name |
+| `--hold-every <n>` | `10` | Recorded and reported; enforced by a later release (50 is the hard thread stop) |
+| `--port <n>` | `9900` (`0` binds a free port) | TCP port to listen on |
+
+**Approves nothing.** A pairing request prints its 4-word code on stderr and expires
+unanswered (`pairingWindowMs`); there is no approve, deny or invite verb. The code is
+never on stdout, never in a file and never in a `--json` line: `--json` emits one event
+object per line, and a `pairing_request` event carries the id, display name, host and
+fingerprint but not the SAS.
+
+**The pid file.** `<ompDir>/serve.pid` holds the daemon's pid (`0600`, removed on stop).
+`omp-link status` and `omp-link doctor` read it: the card/report say `pid N (running)`,
+`pid N (stale pid file)` when the process is gone, or `none`. They only report the pid
+and the state-dir file — neither claims the pid owns port 9900, and neither signals,
+deletes or otherwise touches the file. Another `serve` on the same state dir is refused
+with that pid named, so a dead pid file is the normal state after a crash.
+
+**The room record.** Like `/link create`, the served room becomes the machine's current
+room: `serve` writes `rooms` + `currentRoomId` to `link.json` (best-effort — a failed
+remember never takes a listening hub down). A restart with the same `--room` reuses the
+same `roomId`, and the record's `endpoint` port is exactly what this machine's `/link on`
+and `omp-link-mcp` probe — including a non-default port from `--port 0` or `--port <n>`.
+A different label is a different room and replaces the current room id; the old record
+stays.
+
+**Exit codes** (what a supervisor sees): `2` (`USAGE` — a bad flag or arity, refused
+before any TypeScript loads), `3` (`UNAVAILABLE` — the port is already in use or a
+required runtime is missing), `4` (`REFUSED` — another serve holds the pid file). Each
+is permanent for that invocation, so a service unit's `RestartPreventExitStatus` should
+exclude all three; a crash (`1`) and the watchdog's `hub_lost` exit (`1`) are restarts.
 
 ### help
 

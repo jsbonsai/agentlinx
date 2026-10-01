@@ -1,0 +1,36 @@
+# ember-link — run `omp-link serve` as a `systemd --user` service.
+#
+# The daemon hosts the remembered "lab" room on loopback, approves nothing and prints
+# a pairing request's four SAS words to its journal (invariant 31: stderr only, never a
+# file). The room id it writes to link.json survives restarts, so `/link on` and
+# omp-link-mcp on this machine resume it.
+#
+# Install (the symlink is created by the repo's setup.sh):
+#   mkdir -p ~/.config/systemd/user
+#   cp contrib/ember-link.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ember-link
+#   loginctl enable-linger <user>     # start at boot, without logging in
+#   journalctl --user -u ember-link -f   # read the logs (and pairing codes)
+#
+# Exit codes that mean "do not restart me" (usage 2, port busy 3, another serve holds
+# the pid file 4) are excluded from Restart; a crash (1) restarts, and so does the
+# watchdog's hub_lost exit (1).
+
+[Unit]
+Description=EMBER link hub (omp-link serve, loopback)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/omp-link serve --network loopback --room lab --name ember --hold-every 10
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=2 3 4
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -516,4 +516,55 @@ describe("serve: a headless hub run from a shell", () => {
     await a.stop();
     await b.stop();
   });
+
+  test("status and doctor see the serve pid, running and gone", async () => {
+    // With the serve running, both verbs read <OMP_DIR>/serve.pid and say the pid is alive.
+    const running = await runCli(serveDir, ["status", "--json"]);
+    assert.strictEqual(running.code, 0, running.stderr);
+    const status = JSON.parse(running.stdout);
+    assert.strictEqual(status.serve.pid, serving.child.pid);
+    assert.strictEqual(status.serve.alive, true);
+    assert.strictEqual(status.serve.pidFile, path.join(serveDir, "serve.pid"));
+
+    const doctor = await runCli(serveDir, ["doctor", "--json"]);
+    assert.strictEqual(doctor.code, 0, doctor.stderr);
+    assert.deepStrictEqual(JSON.parse(doctor.stdout).serve, status.serve);
+
+    const card = await runCli(serveDir, ["status"]);
+    assert.strictEqual(card.code, 0, card.stderr);
+    assert.ok(card.stdout.includes(`Serve     : pid ${serving.child.pid} (running)`), card.stdout);
+
+    // A stopped serve removes its pid file: the same verbs report none, exit code unchanged.
+    serving.child.kill("SIGTERM");
+    assert.strictEqual(await closeCode(serving.child), 0);
+    const gone = await runCli(serveDir, ["status", "--json"]);
+    assert.strictEqual(gone.code, 0, gone.stderr);
+    assert.strictEqual(JSON.parse(gone.stdout).serve.pid, null);
+    assert.strictEqual(JSON.parse(gone.stdout).serve.alive, false);
+  });
+
+  test("a stale serve.pid is reported stale, never signalled or deleted", async () => {
+    const staleDir = mkTmp("serve-status-stale-");
+    // A real, already-exited node pid: dead at check time, and certainly not this process's.
+    const dummy = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
+    await new Promise((resolve) => dummy.on("close", resolve));
+    fs.writeFileSync(path.join(staleDir, "serve.pid"), `${dummy.pid}\n`);
+
+    const stale = await runCli(staleDir, ["status", "--json"]);
+    assert.strictEqual(stale.code, 0, stale.stderr);
+    assert.strictEqual(JSON.parse(stale.stdout).serve.pid, dummy.pid);
+    assert.strictEqual(JSON.parse(stale.stdout).serve.alive, false);
+
+    const staleCard = await runCli(staleDir, ["status"]);
+    assert.strictEqual(staleCard.code, 0, staleCard.stderr);
+    assert.ok(staleCard.stdout.includes(`Serve     : pid ${dummy.pid} (stale pid file)`), staleCard.stdout);
+
+    const doctor = await runCli(staleDir, ["doctor", "--json"]);
+    assert.strictEqual(doctor.code, 0, doctor.stderr);
+    assert.strictEqual(JSON.parse(doctor.stdout).serve.pid, dummy.pid);
+    assert.strictEqual(JSON.parse(doctor.stdout).serve.alive, false);
+
+    // Reporting is read-only: the file survives for a later `serve` to overwrite.
+    assert.ok(fs.existsSync(path.join(staleDir, "serve.pid")), "status deleted the stale pid file");
+  });
 });
