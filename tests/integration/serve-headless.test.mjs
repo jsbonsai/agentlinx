@@ -252,6 +252,35 @@ describe("serve: a headless hub run from a shell", () => {
     const planted = "hello-planted-7f3a";
     assert.ok(!serving.stdout().includes(planted), "message text leaked to stdout");
     assert.ok(!serving.stderr().includes(planted), "message text leaked to stderr");
+
+    // `--hold-every 7`: the seventh message of the (ember, joiner) pair since the owner spoke
+    // is held for the owner, and serve reports it as a `thread` event without the text.
+    let heldRes = null;
+    const bodies = [];
+    for (let i = 2; i <= 7; i++) {
+      const body = `planted-${i}-${Date.now()}`;
+      bodies.push(body);
+      const res = await joiner.sendMessageWithReceipt("ember", body);
+      if (i === 7) heldRes = res;
+    }
+    assert.ok(heldRes, "the 7th message never returned a receipt");
+    assert.strictEqual(heldRes.delivered, false);
+    assert.strictEqual(heldRes.reason, "held for the owner");
+
+    const thread = await pollUntil(() => {
+      const lines = eventLines(serving).filter((e) => e.event === "thread");
+      return lines.find((e) => e.kind === "held") || null;
+    });
+    assert.ok(thread, "no thread held event arrived");
+    assert.deepStrictEqual(thread.pair, ["ember", "joiner-plant-7f3a"]);
+    assert.strictEqual(thread.from, "joiner-plant-7f3a");
+    assert.strictEqual(thread.to, "ember");
+    assert.strictEqual(thread.chars, bodies[5].length);
+    assert.strictEqual(thread.hasOwnProperty("text"), false, "the thread event must not carry the body");
+    for (const body of bodies) {
+      assert.ok(!serving.stdout().includes(body), "a held body leaked to stdout");
+      assert.ok(!serving.stderr().includes(body), "a held body leaked to stderr");
+    }
     await joiner.stop();
   });
 

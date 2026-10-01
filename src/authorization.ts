@@ -81,6 +81,12 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
           return "execRequest";
         case "system_status":
           return "observe";
+        case "thread_held":
+          return "observe";
+        case "thread_release":
+        case "thread_deny":
+        case "thread_resume":
+          return "execRequest";
         case "git_status":
         case "git_log":
         case "list_dir":

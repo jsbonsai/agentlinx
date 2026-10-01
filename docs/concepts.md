@@ -348,6 +348,7 @@ raised to the floor; a typo must degrade to "slow", never to "unusable".
 | `fileAckTimeoutMs` | 60 000 | 1 000 | Wait for a sent file's final `file_ack` |
 | `execTimeoutMs` | 15 000 | 1 000 | Ceiling on one remote `exec` child before it is killed |
 | `messageReceiptMs` | 500 | 50 | How long a sent chat/direct message waits for a hub receipt before reporting success |
+| `holdExpiryMs` | 3 600 000 | 100 | How long a held message waits for the owner before it is denied as expired |
 
 Every key is consumed at its call site: nothing in `src/` keeps a private copy of a value
 that also lives here. The user-visible strings follow the setting, so a shortened handshake

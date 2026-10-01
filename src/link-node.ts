@@ -134,6 +134,11 @@ export interface LinkNodeOptions {
   roomId?: string;
   allowRemoteExec?: boolean;
   workspaceRoot?: string;
+  /**
+   * Hub only: hold every N-th message of a thread since the owner last spoke for the owner;
+   * 0 or absent holds nothing. A hub built without it behaves exactly as before.
+   */
+  holdEvery?: number;
 }
 
 export type NodeRole = "hub" | "client" | "disconnected";
@@ -157,6 +162,22 @@ export interface ThreadCounters {
   count: number;
   sinceOwner: number;
   lastAt: number;
+  /** 0 or 1: a pair holds at most one message for the owner (see threadGate). */
+  held: number;
+  /** Stop reasons; null means the pair routes normally. */
+  stopped: "limit" | "owner" | null;
+}
+
+/** One chat/direct message a hub with `holdEvery` kept for the owner instead of dispatching. */
+interface HeldMessage {
+  id: string;
+  pair: [string, string];
+  msg: ApplicationMessage;
+  senderSocket: any;
+  senderCtx: ConnectionContext;
+  heldAt: number;
+  expiresAt: number;
+  timer: NodeJS.Timeout;
 }
 
 /** Result of waiting for a delivery receipt on a sent chat/direct message. */
@@ -184,9 +205,16 @@ const CLOSE_HANDSHAKE_GRACE_MS = 250;
 const MAX_ROSTER_ENTRIES = 64;
 
 /**
+ * A safety limit on how far two agents can run with no word from a human, deliberately not a
+ * `LinkTimings` key or an option (invariant 27): `--hold-every` sets how often the owner is
+ * asked, never how long the run may be.
+ */
+const THREAD_STOP_AT = 50;
+
+/**
  * Upper bound on tracked thread pairs. The roster cap bounds live names, not names seen over a
- * hub's lifetime; past this, the least-recently-touched pair is evicted. (S4 will exclude a
- * pair with a held message or a stopped thread from eviction.)
+ * hub's lifetime; past this, the least-recently-touched pair is evicted — a pair with a held
+ * message or a stopped thread is never evicted (see `threadFor`).
  */
 const MAX_THREADS = 4096;
 
@@ -235,6 +263,18 @@ const CLOSE_CODE_SUPERSEDED = 4409;
 function peerCommandForLog(command: unknown): string | undefined {
   if (command === undefined || command === null) return undefined;
   return sanitizePeerText(String(command));
+}
+
+/**
+ * Every key of `FULL_PERMISSIONS` except the legacy `inspect` alias is true. The thread owner
+ * is the hub's own device, so only a sibling admitted with full capabilities (invariant 10)
+ * may drive the owner's decisions.
+ */
+function isFullPermissions(perms: DevicePermissions | undefined): boolean {
+  if (!perms) return false;
+  return (Object.keys(FULL_PERMISSIONS) as (keyof DevicePermissions)[])
+    .filter((k) => k !== "inspect")
+    .every((k) => perms[k] === true);
 }
 
 function safeGetOmpDir(): string | null {
@@ -320,6 +360,8 @@ export class LinkNode {
   public customOmpDir?: string;
   public allowRemoteExec: boolean;
   public workspaceRoot: string;
+  /** Hub hold frequency: every N-th message of a thread since the owner spoke is held; 0 = never. */
+  public readonly holdEvery: number;
 
   /**
    * Operational timings, read once from `link.json` at construction. Every value is already
@@ -360,6 +402,8 @@ export class LinkNode {
   private hubConnections = new Map<any, ConnectionContext>(); // socket -> context
   /** Per-pair thread counters, keyed `a + "\n" + b` (a `\n` cannot survive sanitizeDisplayName). */
   private threads = new Map<string, ThreadCounters>();
+  /** Messages held for the owner, in hold order (the map's insertion order). */
+  private heldMessages = new Map<string, HeldMessage>();
   /** Append-only hub journal; opened lazily on the first routed chat/direct message. */
   private threadJournal: ThreadJournal | null = null;
   private nextPairingReqId = 1;
@@ -446,6 +490,18 @@ export class LinkNode {
   public onPairingRequested?: (req: { id: number; displayName: string; fingerprint: string; sasCode: string; host: string }) => void;
   public onPairingApproved?: (device: PairedDevice) => void;
   public onPairingDenied?: (id: number) => void;
+  /**
+   * Owner-gate events: counts and names only, never text, so `serve` can print them (invariant
+   * 31). `kind` names the decision; `id` is the held message's id where there is one.
+   */
+  public onThreadEvent?: (ev: {
+    kind: "held" | "released" | "denied" | "expired" | "stopped" | "resumed";
+    pair: [string, string];
+    id?: string;
+    from?: string;
+    to?: string;
+    chars?: number;
+  }) => void;
   public onTerminalsChanged?: (terminals: string[]) => void;
   /**
    * Fired when the hub connection of a client node goes away, after local state is cleared.
@@ -482,6 +538,11 @@ export class LinkNode {
     // still reach the hub's wire-boundary refusal rather than a fallback nobody asked for.
     const requestedName = options.terminalName || this.identity.deviceName;
     this.terminalName = sanitizeDisplayName(requestedName || "") || requestedName;
+    // 0 or absent: a hub built without the option holds nothing (S3 behaviour). Only an integer
+    // 1..THREAD_STOP_AT-1 qualifies; serve validates 1..49 at the CLI already.
+    this.holdEvery = Number.isInteger(options.holdEvery) && (options.holdEvery ?? 0) >= 1 && (options.holdEvery ?? 0) < THREAD_STOP_AT
+      ? (options.holdEvery as number)
+      : 0;
     this.currentSessionId = options.sessionId || "team-link";
     this.roomId = options.roomId || crypto.randomUUID();
     this.allowRemoteExec = options.allowRemoteExec ?? false;
@@ -1676,6 +1737,211 @@ export class LinkNode {
     return true;
   }
 
+  /**
+   * Every held message, in hold order, with the text (the caller is the owner's own device —
+   * the same user who holds the 0600 journal, so text may cross this API and `thread_held`).
+   */
+  public getHeldMessages(): Array<{
+    id: string;
+    pair: [string, string];
+    from: string;
+    fromPrincipal: string | null;
+    to: string;
+    chars: number;
+    text: string;
+    heldAt: number;
+    expiresAt: number;
+  }> {
+    return [...this.heldMessages.values()].map((h) => ({
+      id: h.id,
+      pair: h.pair,
+      from: h.msg.from || "",
+      fromPrincipal: h.msg.originPrincipalId ?? null,
+      to: h.msg.to || "",
+      chars: typeof h.msg.text === "string" ? h.msg.text.length : 0,
+      text: h.msg.text,
+      heldAt: h.heldAt,
+      expiresAt: h.expiresAt,
+    }));
+  }
+
+  /**
+   * "Deliver": re-send the held message under a fresh id — the sender's connection consumed
+   * the old one in its dedupe and its receipt wait ended on it. `from`/`originPrincipalId`/
+   * `originAgentId` stay as the hub bound them: the hub re-sends on the sender's behalf, which
+   * is what a hub's attestation is for (invariant 2). Not an owner word: `sinceOwner` is
+   * untouched, so with `holdEvery` N the owner is asked again N messages later.
+   */
+  public approveMessage(id: string, by: string = "local"): boolean {
+    const held = this.heldMessages.get(id);
+    if (!held) return false;
+    clearTimeout(held.timer);
+    this.heldMessages.delete(id);
+
+    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    thread.held = 0;
+    const released: ApplicationMessage = { ...held.msg, id: crypto.randomUUID() };
+    this.journalThreadMessage(released, "released", undefined, held.id);
+    appendAuditLog({
+      type: "message_released",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      heldId: held.id,
+      messageId: released.id,
+      principalId: released.originPrincipalId ?? null,
+      peer: released.from ?? null,
+      to: released.to ?? null,
+      by,
+    });
+
+    // The stored socket if its context is still authenticated, else the sender's live
+    // connection, else the stored one (a broadcast release still excludes the sender and a
+    // late receipt is simply dropped by trySendApplicationFrame).
+    let socket = held.senderSocket;
+    let ctx = held.senderCtx;
+    if (!ctx || ctx.phase !== "authenticated" || ctx.agentInstanceId !== released.originAgentId) {
+      for (const [s, c] of this.hubConnections) {
+        if (c.phase === "authenticated" && c.agentInstanceId === released.originAgentId) {
+          socket = s;
+          ctx = c;
+          break;
+        }
+      }
+    }
+    // S3's dispatch journals the new id's delivered/not-delivered as a second line and sends
+    // the "is not here" receipt if the target left; it does not count (the count happened
+    // when the message was held).
+    this.dispatchApplicationMessage(socket, ctx, released);
+    this.fireThreadEvent({
+      kind: "released",
+      pair: thread.pair,
+      id: held.id,
+      from: released.from,
+      to: released.to,
+      chars: typeof released.text === "string" ? released.text.length : 0,
+    });
+    return true;
+  }
+
+  /**
+   * "Stop thread": deny the held message and stop the pair until `resumeThread`. The receipt
+   * to the sender tells the agent not to retry (it arrives as an ordinary hub-authored message
+   * when the sender's wait ended long ago — S1's late-receipt rule).
+   */
+  public denyMessage(id: string, by: string = "local"): boolean {
+    const held = this.heldMessages.get(id);
+    if (!held) return false;
+    clearTimeout(held.timer);
+    this.heldMessages.delete(id);
+
+    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    thread.held = 0;
+    thread.stopped = "owner";
+    this.journalThreadMessage(held.msg, "denied", "owner");
+    this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: the owner stopped this thread");
+    appendAuditLog({
+      type: "message_denied",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      messageId: held.msg.id,
+      principalId: held.msg.originPrincipalId ?? null,
+      peer: held.msg.from ?? null,
+      to: held.msg.to ?? null,
+      by,
+    });
+    appendAuditLog({
+      type: "thread_stopped",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      reason: "owner",
+      count: thread.count,
+      by,
+    });
+    this.fireThreadEvent({
+      kind: "denied",
+      pair: thread.pair,
+      id: held.msg.id,
+      from: held.msg.from,
+      to: held.msg.to,
+      chars: typeof held.msg.text === "string" ? held.msg.text.length : 0,
+    });
+    this.fireThreadEvent({ kind: "stopped", pair: thread.pair, id: held.msg.id });
+    return true;
+  }
+
+  /**
+   * "Resume": un-stop a pair and reset `sinceOwner` (the resume is the owner's second word).
+   * Order-insensitive; resuming a thread that is not stopped just resets the count — the owner
+   * saying "go on". A held message left in the pair is released with `approveMessage`.
+   */
+  public resumeThread(a: string, b: string, by: string = "local"): boolean {
+    const [pa, pb] = pairKey(a, b);
+    const thread = this.threads.get(`${pa}\n${pb}`);
+    if (!thread) return false;
+    thread.stopped = null;
+    thread.sinceOwner = 0;
+    if (thread.held > 0) {
+      for (const held of this.heldMessages.values()) {
+        if (held.pair[0] === pa && held.pair[1] === pb) {
+          this.approveMessage(held.id, by);
+          break;
+        }
+      }
+    }
+    appendAuditLog({
+      type: "thread_resumed",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      by,
+    });
+    this.fireThreadEvent({ kind: "resumed", pair: thread.pair });
+    return true;
+  }
+
+  /** The held message's expiry timer: denied as expired, thread NOT stopped, count untouched. */
+  private expireHeldMessage(id: string): void {
+    const held = this.heldMessages.get(id);
+    if (!held) return;
+    this.heldMessages.delete(id);
+    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    thread.held = 0;
+    this.journalThreadMessage(held.msg, "denied", "expired");
+    this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: held message expired");
+    appendAuditLog({
+      type: "message_hold_expired",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      messageId: held.msg.id,
+      principalId: held.msg.originPrincipalId ?? null,
+      peer: held.msg.from ?? null,
+      to: held.msg.to ?? null,
+    });
+    this.fireThreadEvent({
+      kind: "expired",
+      pair: thread.pair,
+      id: held.msg.id,
+      from: held.msg.from,
+      to: held.msg.to,
+      chars: typeof held.msg.text === "string" ? held.msg.text.length : 0,
+    });
+  }
+
+  /**
+   * Owner-gate event out of a socket callback: a throw from an observer must not take the hub
+   * down, exactly like `onHubDisconnected`.
+   */
+  private fireThreadEvent(ev: Parameters<NonNullable<LinkNode["onThreadEvent"]>>[0]): void {
+    if (!this.onThreadEvent) return;
+    try {
+      this.onThreadEvent(ev);
+    } catch {}
+  }
+
   public revokeDevice(fingerprintOrPrincipal: string): boolean {
     const removed = removePairedDevice(fingerprintOrPrincipal, this.customOmpDir);
     revokeGrantsForPrincipal(fingerprintOrPrincipal, undefined, "Device pairing revoked");
@@ -1786,9 +2052,122 @@ export class LinkNode {
     // two and can re-dispatch a released frame without counting it again. Frames the gate
     // refused never reach this point, so a refused chat is neither counted nor journaled.
     if (this.role === "hub" && (msg.type === "chat" || msg.type === "direct_message")) {
-      this.countThreadMessage(msg.from || senderCtx.displayName, msg.to || this.terminalName, false);
+      this.threadGate(senderSocket, senderCtx, msg);
+      return;
     }
     this.dispatchApplicationMessage(senderSocket, senderCtx, msg);
+  }
+
+  /**
+   * The hold line between counting and dispatch. A hub with `holdEvery > 0` keeps every N-th
+   * message of a pair since the owner last spoke for the owner and refuses further messages in
+   * that pair until the owner acts; at `THREAD_STOP_AT` messages since the owner spoke the
+   * pair stops. A hub with `holdEvery === 0` takes only the dispatch branch (S3 behaviour).
+   * `from`/`to` are the bound origin, never the wire claim.
+   */
+  private threadGate(
+    senderSocket: any,
+    senderCtx: ConnectionContext,
+    msg: ApplicationMessage,
+  ): void {
+    const from = msg.from || senderCtx.displayName;
+    const to = msg.to || this.terminalName;
+    const thread = this.threadFor(from, to);
+    const pair = thread.pair;
+    const chars = typeof msg.text === "string" ? msg.text.length : 0;
+
+    // 1. Stopped: refuse without counting, whatever the owner's reason was.
+    if (thread.stopped !== null) {
+      const reason = thread.stopped === "limit"
+        ? "thread stopped at 50 messages"
+        : "the owner stopped this thread";
+      this.journalThreadMessage(msg, "not-delivered", reason);
+      this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${reason}`);
+      return;
+    }
+
+    // 2. One held message per pair is the rule: queuing the rest behind it would deliver a
+    // reply to a message the receiver never saw, and refusing with a sentence loses nothing.
+    if (thread.held > 0) {
+      this.journalThreadMessage(msg, "not-delivered", "held");
+      this.sendReceipt(senderSocket, senderCtx, msg, "not delivered: thread held for the owner");
+      return;
+    }
+
+    this.countThreadMessage(from, to, false);
+
+    if (this.holdEvery > 0 && thread.sinceOwner >= THREAD_STOP_AT) {
+      // The 50th is the one refused: "Stopped at 50 messages".
+      thread.stopped = "limit";
+      this.journalThreadMessage(msg, "not-delivered", "thread stopped at 50 messages");
+      this.sendReceipt(senderSocket, senderCtx, msg, "not delivered: thread stopped at 50 messages");
+      appendAuditLog({
+        type: "thread_stopped",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        pair,
+        reason: "limit",
+        count: thread.count,
+      });
+      this.fireThreadEvent({ kind: "stopped", pair, id: msg.id, from, to, chars });
+      return;
+    }
+
+    if (this.holdEvery > 0 && thread.sinceOwner % this.holdEvery === 0) {
+      // Not `unref()`d, like the liveness sweepers: a leaked timer must keep the process alive
+      // so a lifecycle test can see it. `stop()` clears them all.
+      const timer = setTimeout(() => {
+        this.expireHeldMessage(msg.id);
+      }, this.timings.holdExpiryMs);
+      thread.held = 1;
+      this.heldMessages.set(msg.id, {
+        id: msg.id,
+        pair,
+        msg,
+        senderSocket,
+        senderCtx,
+        heldAt: Date.now(),
+        expiresAt: Date.now() + this.timings.holdExpiryMs,
+        timer,
+      });
+      this.journalThreadMessage(msg, "held");
+      this.sendReceipt(senderSocket, senderCtx, msg, "held for the owner");
+      appendAuditLog({
+        type: "message_held",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        pair,
+        messageId: msg.id,
+        principalId: msg.originPrincipalId ?? null,
+        peer: msg.from ?? null,
+        to: msg.to ?? null,
+      });
+      this.fireThreadEvent({ kind: "held", pair, id: msg.id, from, to, chars });
+      return;
+    }
+
+    this.dispatchApplicationMessage(senderSocket, senderCtx, msg);
+  }
+
+  /** A hub-authored direct_message receipt answering one held/refused frame (S1's shape). */
+  private sendReceipt(
+    senderSocket: any,
+    senderCtx: ConnectionContext,
+    inReplyTo: ApplicationMessage,
+    text: string,
+  ): void {
+    this.trySendApplicationFrame(senderSocket, senderCtx, {
+      type: "direct_message",
+      version: PROTOCOL_VERSION,
+      id: crypto.randomUUID(),
+      from: this.terminalName,
+      originPrincipalId: this.identity.principalId,
+      to: senderCtx.displayName,
+      toPrincipalId: senderCtx.principalId,
+      text,
+      inReplyTo: inReplyTo.id,
+      ts: Date.now(),
+    } as DirectMsg);
   }
 
   /** Get-or-create the counters for an unordered pair of names, enforcing MAX_THREADS. */
@@ -1798,11 +2177,13 @@ export class LinkNode {
     let t = this.threads.get(key);
     if (t) return t;
     if (this.threads.size >= MAX_THREADS) {
-      // Names accumulate over a hub's lifetime, so evict the least-recently-touched pair.
-      // (S4 will exclude a pair with a held message or a stopped thread from eviction.)
+      // Names accumulate over a hub's lifetime, so evict the least-recently-touched pair. A
+      // pair with a held message or a stopped thread is never evicted: the owner's decision
+      // (or the held message's expiry) must stay reachable.
       let oldestKey: string | null = null;
       let oldest: ThreadCounters | null = null;
       for (const [k, v] of this.threads) {
+        if (v.held > 0 || v.stopped !== null) continue;
         if (!oldest || v.lastAt < oldest.lastAt) {
           oldest = v;
           oldestKey = k;
@@ -1810,7 +2191,7 @@ export class LinkNode {
       }
       if (oldestKey !== null) this.threads.delete(oldestKey);
     }
-    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now() };
+    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now(), held: 0, stopped: null };
     this.threads.set(key, t);
     return t;
   }
@@ -1821,7 +2202,7 @@ export class LinkNode {
    * terminal of this device (same principal, different agent instance) is NOT one: on a machine
    * where every terminal shares the device key, the principal cannot identify the owner — only
    * the hub terminal's own voice can, and in EMBER that voice is `ember-link send` through the
-   * serve's own key. (S4 adds `resumeThread` as the second owner word.)
+   * serve's own key. (`resumeThread` is the second owner word.)
    */
   private countThreadMessage(from: string, to: string, ownerWord: boolean): ThreadCounters {
     const t = this.threadFor(from, to);
@@ -1832,7 +2213,7 @@ export class LinkNode {
   }
 
   /** Append one journal line for a message the hub routed. Never throws, never blocks routing. */
-  private journalThreadMessage(msg: ApplicationMessage, outcome: JournalOutcome, reason?: string): void {
+  private journalThreadMessage(msg: ApplicationMessage, outcome: JournalOutcome, reason?: string, heldId?: string): void {
     if (this.role !== "hub") return;
     if (!this.threadJournal) {
       const ompDir = this.customOmpDir ?? safeGetOmpDir();
@@ -1854,6 +2235,7 @@ export class LinkNode {
       count: t.count,
       sinceOwner: t.sinceOwner,
       ...(reason !== undefined ? { reason } : {}),
+      ...(heldId !== undefined ? { heldId } : {}),
     });
   }
 
@@ -1971,18 +2353,7 @@ export class LinkNode {
         } as RpcResponseMsg);
       } else if (msg.type === "chat" || msg.type === "direct_message") {
         this.journalThreadMessage(msg, "not-delivered", `${msg.to} is not here`);
-        this.trySendApplicationFrame(senderSocket, senderCtx, {
-          type: "direct_message",
-          version: PROTOCOL_VERSION,
-          id: crypto.randomUUID(),
-          from: this.terminalName,
-          originPrincipalId: this.identity.principalId,
-          to: senderCtx.displayName,
-          toPrincipalId: senderCtx.principalId,
-          text: `not delivered: ${msg.to} is not here`,
-          inReplyTo: msg.id,
-          ts: Date.now(),
-        } as DirectMsg);
+        this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${msg.to} is not here`);
       }
     }
   }
@@ -2311,6 +2682,70 @@ export class LinkNode {
           })),
         };
         sendRes(true, statusData);
+        return;
+      }
+
+      // `link_exec`'s action list does not change on either surface: `thread_*` is reachable
+      // only through `LinkNode.executeRemoteRpc`, which is how S5a/S5b's `omp-link held|release|
+      // deny|resume` will connect as a sibling and ask. A terminal of the hub's own device — a
+      // sibling admitted with FULL_PERMISSIONS (invariant 10) — is the only caller allowed; the
+      // gate already refused every lesser capability above (`thread_held` needs `observe`, the
+      // other three need `execRequest`).
+      if (req.action.startsWith("thread_")) {
+        const ownerOnly = this.role === "hub"
+          && !relayed
+          && senderCtx?.principalId === this.identity.principalId
+          && isFullPermissions(callerPermissions);
+        if (ownerOnly) {
+          if (req.action === "thread_held") {
+            // `text` is included: the caller holds the 0600 journal and S5a's `held --json`
+            // must show the owner what they are deciding on without a second file read. The
+            // audit line and onThreadEvent still carry no text.
+            sendRes(true, { held: this.getHeldMessages(), threads: this.getThreadCounters() });
+            return;
+          }
+          if (req.action === "thread_release" || req.action === "thread_deny") {
+            const id = req.params?.id;
+            if (typeof id !== "string" || id.length > 128) {
+              sendRes(false, undefined, "thread_* params: {id} or {pair:[a,b]}");
+              return;
+            }
+            const done = req.action === "thread_release"
+              ? this.approveMessage(id, callerAgentInstanceId || "local")
+              : this.denyMessage(id, callerAgentInstanceId || "local");
+            if (done) {
+              sendRes(true, { done: true });
+            } else {
+              // `id` is peer text inside an error string.
+              sendRes(false, undefined, `no held message with id "${sanitizePeerText(id)}"`);
+            }
+            return;
+          }
+          const pair = req.params?.pair;
+          const okPair = Array.isArray(pair) && pair.length === 2
+            && pair.every((p: unknown) => typeof p === "string" && p.length <= 64);
+          if (!okPair) {
+            sendRes(false, undefined, "thread_* params: {id} or {pair:[a,b]}");
+            return;
+          }
+          if (this.resumeThread(pair[0], pair[1], callerAgentInstanceId || "local")) {
+            sendRes(true, { done: true });
+          } else {
+            sendRes(false, undefined, "no such thread");
+          }
+          return;
+        }
+        const deniedReason = "thread actions are for a terminal of the hub's own device";
+        appendAuditLog({
+          type: "authorization_denied",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          action: req.action,
+          principalId: callerPrincipalId ?? null,
+          peer: callerDisplayName ?? null,
+          reason: deniedReason,
+        });
+        sendRes(false, undefined, relayed ? `${deniedReason}; answer only on a hub` : deniedReason);
         return;
       }
 
@@ -3995,6 +4430,10 @@ export class LinkNode {
       clearTimeout(req.timer);
     }
     this.pendingPairRequests.clear();
+    for (const [, held] of this.heldMessages) {
+      clearTimeout(held.timer);
+    }
+    this.heldMessages.clear();
 
     if (this.udpSocket) {
       try { this.udpSocket.close(); } catch {}

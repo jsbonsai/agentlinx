@@ -130,6 +130,13 @@ hub or a client behind one — comes back to you as `not delivered: <name> is no
 **client**, success still only means the frame was handed to your hub for routing, not
 that anyone read it.
 
+On a hub started with `--hold-every N`, every N-th message of a thread since the owner last
+spoke comes back as `held for the owner` — the message is kept, not lost; do not resend it —
+and until the owner acts further messages in that thread answer `not delivered: thread held
+for the owner`; `not delivered: the owner stopped this thread` and `not delivered: thread
+stopped at 50 messages` mean stop and wait for a human; `not delivered: held message
+expired` means the owner did not answer in time and you may say it again.
+
 Whether your message interrupts a run in progress or starts a new turn is the
 receiving terminal's own decision, and you are told neither. Nothing correlates a
 reply with the message that asked for it, and no protocol timeout exists: a reply

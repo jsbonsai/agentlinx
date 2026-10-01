@@ -24,6 +24,11 @@ Instead, please report security vulnerabilities responsibly:
      appended to `OMP_DIR/journal/<room>.jsonl` (0600, directory 0700), so hosting a room means
      holding its transcript on disk. The journal is written only by a hub, never by a client, and
      a write failure never affects routing — it is reported by `link_status` (`journal.error`).
+   - A hub started with `--hold-every N` holds every N-th message of a pair since the owner last
+     spoke instead of dispatching it, stops the pair at a constant 50, and enforces the rule on
+     **inbound** frames only — the hub terminal's own sends are the owner's word and are never
+     held. The three decisions (deliver, stop, resume) are taken by a terminal of the hub's own
+     device, never by a paired peer, whatever its capabilities.
    - End-to-end security between client agents and the hub is enforced via TLS 1.3 mutual certificate pinning.
 
 2. **Symmetric Inbound Authorization**:

@@ -33,7 +33,7 @@ export interface ServeOptions {
   room?: string;
   /** This hub's display name; a sibling terminal on the same machine must not share it. */
   terminalName?: string;
-  /** Recorded and reported; a later release enforces it. 50 is the hard thread stop. */
+  /** Hub policy: hold every n-th message of a thread for the owner; 50 is the hard stop. */
   holdEvery?: number;
   /** 0 binds a free port (tests, a second hub on one box). */
   port?: number;
@@ -141,6 +141,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     allowRemoteExec: false,
     workspaceRoot,
     customOmpDir: options.customOmpDir,
+    holdEvery,
   });
 
   // Sibling terminals on one machine share audit.log; stamp this daemon's lines (invariant 28).
@@ -196,6 +197,27 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     // The count, never the text: the body belongs to a 0600 journal, not to a journald line.
     if (json) emitJson({ event: "message", from, chars });
     else note(`message from ${from} (${chars} chars)`);
+  };
+
+  // Kind, names and character counts only — never the text (invariant 31), same as onMessage.
+  node.onThreadEvent = (ev) => {
+    if (!emitting()) return;
+    const a = bound(String(ev.pair[0]), 64);
+    const b = bound(String(ev.pair[1]), 64);
+    const chars = ev.chars ?? 0;
+    if (json) {
+      emitJson({
+        event: "thread",
+        kind: ev.kind,
+        pair: [a, b],
+        id: ev.id ? bound(String(ev.id), 64) : undefined,
+        from: ev.from ? bound(String(ev.from), 64) : undefined,
+        to: ev.to ? bound(String(ev.to), 64) : undefined,
+        chars,
+      });
+    } else {
+      note(`thread ${ev.kind}: ${a} ↔ ${b} (${chars} chars)`);
+    }
   };
 
   // Req ids so `pairing_closed` can name the request the approval/denial answers. Neither
@@ -375,7 +397,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
           bannerLine("listening", `${node.bindHost}:${node.port}  (${node.networkMode}, ${modePhrase})`),
           bannerLine("name", node.terminalName),
           bannerLine("identity", node.identity.principalId),
-          bannerLine("hold every", `${holdEvery}  (recorded; enforced by a later release)`),
+          bannerLine("hold every", `${holdEvery}  (the 50th message since the owner spoke stops the thread)`),
           bannerLine("pid file", pidFile),
           "",
         ].join("\n"),

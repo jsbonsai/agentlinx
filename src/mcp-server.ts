@@ -520,6 +520,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
           })),
           activeGrants: getActiveGrants().length,
           threads: node.getThreadCounters(),
+          holdEvery: node.holdEvery,
           journal: node.getThreadJournalStatus(),
           // The SAS code is deliberately NOT a structured field. `structuredContent` is
           // delivered to the model, and the code's whole security value comes from being
@@ -547,7 +548,10 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         if (warning) lines.push(warning);
         // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
         for (const t of details.threads) {
-          lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke`);
+          const paused = t.held > 0
+            ? ", 1 held"
+            : t.stopped !== null ? ", stopped" : "";
+          lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke${paused}`);
         }
         for (const m of delivered) lines.push(framePeerMessage(m.from, m.originPrincipalId, m.text));
         return textResult(lines.join("\n"), details);

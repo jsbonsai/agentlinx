@@ -111,7 +111,16 @@ export type AuditEventType =
   | "peer_connection_superseded"
   | "hub_liveness_timeout"
   | "message_dispatch_failed"
-  | "client_message_dispatch_failed";
+  | "client_message_dispatch_failed"
+  // Threads: the hub holds/refuses owner-gated messages, and the owner decides. Every event
+  // carries roomId/pair; message ones name the sender's bound origin. Never the text — the
+  // journal has it, and the audit log is rendered by `/link shared` and `doctor`.
+  | "message_held"
+  | "message_released"
+  | "message_denied"
+  | "message_hold_expired"
+  | "thread_stopped"
+  | "thread_resumed";
 
 export interface AuditRecord {
   type: AuditEventType | (string & {});

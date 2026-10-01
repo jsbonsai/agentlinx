@@ -298,7 +298,7 @@ export const COMMANDS = Object.freeze([
       flag("--network", "value", "Reach: loopback (default), lan or tailscale", "mode"),
       flag("--room", "value", "Human label for the room (default link)", "label"),
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
-      flag("--hold-every", "value", "Recorded for a later release; 50 is the hard thread stop (default 10)", "n"),
+      flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10)", "n"),
       flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
     ],
   }),

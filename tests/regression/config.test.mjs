@@ -849,26 +849,29 @@ test("compact / file-ack / exec timeouts have defaults, floors and per-key overr
   assert.strictEqual(DEFAULT_TIMINGS.compactTimeoutMs, 180_000);
   assert.strictEqual(DEFAULT_TIMINGS.fileAckTimeoutMs, 60_000);
   assert.strictEqual(DEFAULT_TIMINGS.execTimeoutMs, 15_000);
+  assert.strictEqual(DEFAULT_TIMINGS.holdExpiryMs, 3_600_000);
 
   // Each has a floor, and a typo degrades to slow rather than unusable.
   writeConfig(dir, JSON.stringify({
-    timings: { compactTimeoutMs: 1, fileAckTimeoutMs: 1, execTimeoutMs: 1 },
+    timings: { compactTimeoutMs: 1, fileAckTimeoutMs: 1, execTimeoutMs: 1, holdExpiryMs: 1 },
   }));
   clearTimingsCache();
   const t = getTimings(dir);
   assert.ok(t.compactTimeoutMs >= 1_000, `compact floor ${t.compactTimeoutMs}`);
   assert.ok(t.fileAckTimeoutMs >= 1_000, `file ack floor ${t.fileAckTimeoutMs}`);
   assert.ok(t.execTimeoutMs >= 1_000, `exec floor ${t.execTimeoutMs}`);
+  assert.ok(t.holdExpiryMs >= 100, `hold floor ${t.holdExpiryMs}`);
 
   // And an explicit value is honoured per key.
   writeConfig(dir, JSON.stringify({
-    timings: { compactTimeoutMs: 4_500, fileAckTimeoutMs: 2_500, execTimeoutMs: 900 },
+    timings: { compactTimeoutMs: 4_500, fileAckTimeoutMs: 2_500, execTimeoutMs: 900, holdExpiryMs: 5_000 },
   }));
   clearTimingsCache();
   const u = getTimings(dir);
   assert.strictEqual(u.compactTimeoutMs, 4_500);
   assert.strictEqual(u.fileAckTimeoutMs, 2_500);
   assert.strictEqual(u.execTimeoutMs, 1_000, "floored, not rejected");
+  assert.strictEqual(u.holdExpiryMs, 5_000);
 });
 
 test("no bare timeout literals survive at the call sites", () => {
@@ -885,6 +888,8 @@ test("no bare timeout literals survive at the call sites", () => {
   assert.match(src, /timeout: this\.timings\.execTimeoutMs/);
   assert.match(src, /\}, this\.timings\.compactTimeoutMs\)/);
   assert.match(src, /\}, this\.timings\.fileAckTimeoutMs\)/);
+  // The only setTimeout the hold expiration adds reads the tunable, never a bare literal.
+  assert.match(src, /\}, this\.timings\.holdExpiryMs\)/);
 
   // The user-facing strings interpolate the seconds rather than quoting them.
   assert.ok(

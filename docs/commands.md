@@ -427,7 +427,7 @@ Flags (defaults from the registry):
 | `--network <mode>` | `loopback` (`lan`/`tailscale` opt in off-loopback) | Bound reach, stated where a supervisor can read it |
 | `--room <label>` | `link` | Human label of the hosted room |
 | `--name <name>` | `<hostname>-hub` | This hub's display name |
-| `--hold-every <n>` | `10` | Recorded and reported; enforced by a later release (50 is the hard thread stop) |
+| `--hold-every <n>` | `10` | Hold every n-th message of a thread for the owner; the 50th since the owner spoke stops the thread. A held message waits `holdExpiryMs` for the owner before it is denied as expired; `--json` reports each decision as `{event: "thread", kind, pair, id, from, to, chars}` — never the text |
 | `--port <n>` | `9900` (`0` binds a free port) | TCP port to listen on |
 
 **Approves nothing.** A pairing request prints its 4-word code on stderr and expires

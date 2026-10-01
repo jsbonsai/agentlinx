@@ -207,6 +207,13 @@ anyone read it. `LinkNode.sendMessage` keeps its plain boolean for programmatic 
 An OMP/Pi receiver gets the message as it arrives; an MCP receiver holds it until its agent
 next calls `link_status` (up to 100 buffered, oldest dropped — [mcp.md](mcp.md)).
 
+On a hub started with `--hold-every N`, every N-th message of a thread since the owner last
+spoke comes back as `held for the owner` — the message is kept, not lost; do not resend it —
+and until the owner acts further messages in that thread answer `not delivered: thread held
+for the owner`; `not delivered: the owner stopped this thread` and `not delivered: thread
+stopped at 50 messages` mean stop and wait for a human; `not delivered: held message
+expired` means the owner did not answer in time and you may say it again.
+
 A `message` longer than 64 000 characters is refused before anything is sent, not truncated:
 
 ```

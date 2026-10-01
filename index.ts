@@ -959,6 +959,7 @@ export default function (pi: ExtensionAPI) {
         })),
         activeGrants: getActiveGrants().length,
         threads: linkNode?.getThreadCounters() ?? [],
+        holdEvery: linkNode?.holdEvery ?? 0,
         journal: linkNode?.getThreadJournalStatus() ?? null,
       };
       const summary = state === "off"
@@ -967,7 +968,10 @@ export default function (pi: ExtensionAPI) {
       const lines = [summary];
       // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
       for (const t of details.threads) {
-        lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke`);
+        const paused = t.held > 0
+          ? ", 1 held"
+          : t.stopped !== null ? ", stopped" : "";
+        lines.push(`  ${t.pair[0]} ↔ ${t.pair[1]}: ${t.count} message(s), ${t.sinceOwner} since the owner spoke${paused}`);
       }
       return textResult(lines.join("\n"), details);
     },
