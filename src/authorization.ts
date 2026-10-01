@@ -82,6 +82,13 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
         case "system_status":
           return "observe";
         case "thread_held":
+        // EMBER's read snapshots (S5a): sibling-only at the owner gate, but a paired peer must
+        // still clear a base capability first so a NO_PERMISSIONS caller is refused here and
+        // the refusal is audited before the owner gate ever runs.
+        case "snapshot_status":
+        case "snapshot_peers":
+        case "snapshot_held":
+        case "snapshot_devices":
           return "observe";
         case "thread_release":
         case "thread_deny":

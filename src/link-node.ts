@@ -2685,22 +2685,23 @@ export class LinkNode {
         return;
       }
 
-      // `link_exec`'s action list does not change on either surface: `thread_*` is reachable
-      // only through `LinkNode.executeRemoteRpc`, which is how S5a/S5b's `omp-link held|release|
-      // deny|resume` will connect as a sibling and ask. A terminal of the hub's own device — a
-      // sibling admitted with FULL_PERMISSIONS (invariant 10) — is the only caller allowed; the
-      // gate already refused every lesser capability above (`thread_held` needs `observe`, the
-      // other three need `execRequest`).
-      if (req.action.startsWith("thread_")) {
+      // `link_exec`'s action list does not change on either surface: `thread_*` and
+      // `snapshot_*` are reachable only through `LinkNode.executeRemoteRpc`, which is how
+      // S5a/S5b's `omp-link held|release|deny|resume|peers|status|devices` connect as a sibling
+      // and ask. A terminal of the hub's own device — a sibling admitted with FULL_PERMISSIONS
+      // (invariant 10) — is the only caller allowed; the gate already refused every lesser
+      // capability above (`thread_held` and the snapshots need `observe`, the other three need
+      // `execRequest`).
+      if (req.action.startsWith("thread_") || req.action.startsWith("snapshot_")) {
         const ownerOnly = this.role === "hub"
           && !relayed
           && senderCtx?.principalId === this.identity.principalId
           && isFullPermissions(callerPermissions);
         if (ownerOnly) {
           if (req.action === "thread_held") {
-            // `text` is included: the caller holds the 0600 journal and S5a's `held --json`
-            // must show the owner what they are deciding on without a second file read. The
-            // audit line and onThreadEvent still carry no text.
+            // `text` is included: the caller holds the 0600 journal, and the owner deciding on
+            // a hold may need the body. EMBER's `held --json` reads `snapshot_held`, which
+            // deliberately carries no text; the audit line and onThreadEvent never do either.
             sendRes(true, { held: this.getHeldMessages(), threads: this.getThreadCounters() });
             return;
           }
@@ -2721,21 +2722,73 @@ export class LinkNode {
             }
             return;
           }
-          const pair = req.params?.pair;
-          const okPair = Array.isArray(pair) && pair.length === 2
-            && pair.every((p: unknown) => typeof p === "string" && p.length <= 64);
-          if (!okPair) {
-            sendRes(false, undefined, "thread_* params: {id} or {pair:[a,b]}");
+          if (req.action === "thread_resume") {
+            const pair = req.params?.pair;
+            const okPair = Array.isArray(pair) && pair.length === 2
+              && pair.every((p: unknown) => typeof p === "string" && p.length <= 64);
+            if (!okPair) {
+              sendRes(false, undefined, "thread_* params: {id} or {pair:[a,b]}");
+              return;
+            }
+            if (this.resumeThread(pair[0], pair[1], callerAgentInstanceId || "local")) {
+              sendRes(true, { done: true });
+            } else {
+              sendRes(false, undefined, "no such thread");
+            }
             return;
           }
-          if (this.resumeThread(pair[0], pair[1], callerAgentInstanceId || "local")) {
-            sendRes(true, { done: true });
-          } else {
-            sendRes(false, undefined, "no such thread");
+          if (req.action === "snapshot_status") {
+            sendRes(true, {
+              role: this.role,
+              roomId: this.roomId,
+              terminalName: this.terminalName,
+              principalId: this.identity.principalId,
+              fingerprint: this.identity.fingerprint,
+              holdEvery: this.holdEvery,
+              peers: this.getConnectedTerminalsList(),
+              threads: this.getThreadCounters(),
+              heldCount: this.heldMessages.size,
+            });
+            return;
           }
+          if (req.action === "snapshot_peers") {
+            sendRes(true, { peers: this.getConnectedTerminalsList() });
+            return;
+          }
+          if (req.action === "snapshot_held") {
+            // Identities and counts only: the body stays on the hub's 0600 journal, so the
+            // API EMBER reads cannot leak it off this machine either (invariant 31).
+            sendRes(true, {
+              held: this.getHeldMessages().map((h) => ({
+                id: h.id,
+                pair: h.pair,
+                from: h.from,
+                to: h.to,
+                chars: h.chars,
+                heldAt: h.heldAt,
+                expiresAt: h.expiresAt,
+              })),
+            });
+            return;
+          }
+          if (req.action === "snapshot_devices") {
+            sendRes(true, {
+              devices: [...loadPairedDevices(this.customOmpDir).values()].map((d) => ({
+                principalId: d.principalId,
+                fingerprint: d.fingerprint,
+                deviceName: d.deviceName,
+                permissions: d.permissions,
+                pairedAt: d.pairedAt,
+                workspaces: d.workspaces || [],
+                lastSeen: d.lastSeen ?? null,
+              })),
+            });
+            return;
+          }
+          sendRes(false, undefined, `${req.action} is not an owner action`);
           return;
         }
-        const deniedReason = "thread actions are for a terminal of the hub's own device";
+        const deniedReason = "owner actions are for a terminal of the hub's own device";
         appendAuditLog({
           type: "authorization_denied",
           timestamp: Date.now(),

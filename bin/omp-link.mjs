@@ -37,6 +37,8 @@ const UDP_DISCOVERY_PORT = 9901;
 const LOOPBACK_PROBE_TIMEOUT_MS = 800;
 const REMOTE_PROBE_TIMEOUT_MS = 1200;
 const UDP_SCAN_WINDOW_MS = 900;
+/** Upper bound on a local snapshot RPC: the default rpcTimeoutMs (30 s) is for inspection over a slow link. */
+const SNAPSHOT_RPC_TIMEOUT_MS = 10_000;
 const TAILSCALE_STATUS_TIMEOUT_MS = 3000;
 /** Mirrors ABSOLUTE_TIMEOUT_MS in src/transfer-receiver.ts: a staging dir idle past it cannot be live. */
 const ORPHAN_STAGING_IDLE_MS = 120_000;
@@ -476,17 +478,45 @@ async function runStatus(flags) {
     if (existsSync(configPath)) config = JSON.parse(readFileSync(configPath, "utf-8"));
   } catch {}
 
-  const local = await probeHubStatus("127.0.0.1", HUB_PORT, LOOPBACK_PROBE_TIMEOUT_MS);
+  // The live snapshot (S5a): a sibling ask to the hub that answered the probe. Best-effort —
+  // when the hub is gone or refuses, the card and the JSON still report what is true locally.
+  // The probe here is room-aware (the remembered room's port, else 9900), so a `serve --port 0`
+  // hub is still found, exactly as `/link on` finds it.
+  const snapshot = await requestLocalHubSnapshot("snapshot_status");
+  const probe = snapshot.probe || { reachable: false, error: snapshot.error || "no local hub" };
+  const local = probe.reachable
+    ? { reachable: true, ...probe.status, tlsFingerprint: probe.tlsFingerprint, tlsVersion: probe.tlsVersion, verified: false }
+    : { reachable: false, error: probe.error };
+  const hub = snapshot.ok ? snapshot.result : null;
+  const peers = hub ? snapshotPeers(hub.peers, snapshot.ownAgentInstanceId) : [];
+  const threads = hub ? hub.threads : null;
+  const heldCount = hub ? hub.heldCount : null;
 
   if (flags.json === true) {
     emitJson({
+      schema: SNAPSHOT_SCHEMAS.status.schema,
+      schemaVersion: SNAPSHOT_SCHEMAS.status.schemaVersion,
+      ts: Date.now(),
       version: VERSION,
       ompDir,
       config,
-      localHub: local.reachable
-        ? { ...local.status, tlsFingerprint: local.tlsFingerprint, tlsVersion: local.tlsVersion, verified: false }
-        : { reachable: false, error: local.error },
+      localHub: local,
       serve: readServePid(ompDir),
+      connected: snapshot.connected,
+      hub: hub
+        ? {
+            role: hub.role,
+            roomId: hub.roomId,
+            terminalName: hub.terminalName,
+            principalId: hub.principalId,
+            fingerprint: hub.fingerprint,
+            holdEvery: hub.holdEvery,
+          }
+        : null,
+      peersCount: hub ? peers.length : null,
+      threads,
+      heldCount,
+      error: snapshot.ok ? null : snapshot.error,
     });
     return EXIT.OK;
   }
@@ -501,13 +531,20 @@ async function runStatus(flags) {
   const serve = readServePid(ompDir);
   emit(`  Serve     : ${serve.pid === null ? "none" : serve.alive ? `pid ${serve.pid} (running)` : `pid ${serve.pid} (stale pid file)`}`);
   if (local.reachable) {
-    emit(`  Local hub : listening on 127.0.0.1:${HUB_PORT}`);
-    emit(`    room            ${local.status.roomId || "(unnamed)"}`);
-    emit(`    protocol        v${local.status.protocolVersion}`);
+    emit(`  Local hub : listening on 127.0.0.1:${snapshot.port ?? HUB_PORT}`);
+    emit(`    room            ${local.roomId || "(unnamed)"}`);
+    emit(`    protocol        v${local.protocolVersion}`);
     emit(`    TLS             ${local.tlsVersion || "unknown"}`);
-    emit(`    SPKI            ${local.status.spkiFingerprint || "(absent)"} (unverified)`);
+    emit(`    SPKI            ${local.spkiFingerprint || "(absent)"} (unverified)`);
   } else {
     emit(`  Local hub : none (${local.error})`);
+  }
+  if (hub) {
+    emit(`  Live      : role ${plainLine(String(hub.role), 24)}, room ${plainLine(String(hub.roomId), 16)}, ${peers.length} peer(s), ${heldCount} held`);
+    for (const t of threads || []) {
+      const paused = t.held > 0 ? ", 1 held" : t.stopped !== null ? ", stopped" : "";
+      emit(`    ${plainLine(String(t.pair?.[0]), 40)} ↔ ${plainLine(String(t.pair?.[1]), 40)}: ${t.count} message(s), ${t.sinceOwner} since owner spoke${paused}`);
+    }
   }
   if (flags.verbose === true) {
     emit("");
@@ -522,7 +559,8 @@ async function runStatus(flags) {
     }
   }
   emit("");
-  emit("This is the terminal view. Live roster, peers and pairing live inside the agent: /link status");
+  emit("This card is the local view. From the terminal: omp-link peers, omp-link held, omp-link devices;");
+  emit("pairing and every write verb stay in the agent (/link create, /link accept, /link devices allow).");
   return EXIT.OK;
 }
 
@@ -1285,6 +1323,278 @@ async function runServe(flags) {
   return await handle.done;
 }
 
+// ── Local hub snapshots (EMBER read API, S5a) ────────────────────────────────
+
+/**
+ * Schema names EMBER reads. A schemaVersion is bumped only when an existing field changes
+ * meaning or disappears; adding fields keeps the same version.
+ */
+const SNAPSHOT_SCHEMAS = Object.freeze({
+  status: Object.freeze({ schema: "omp-link.status", schemaVersion: 1 }),
+  peers: Object.freeze({ schema: "omp-link.peers", schemaVersion: 1 }),
+  held: Object.freeze({ schema: "omp-link.held", schemaVersion: 1 }),
+  devices: Object.freeze({ schema: "omp-link.devices", schemaVersion: 1 }),
+});
+
+/**
+ * The hub's own descriptor (`isSelf`) and the snapshot's own transient connection are not
+ * peers; the list a caller sees is the room minus those two.
+ */
+function snapshotPeers(list, ownAgentInstanceId) {
+  return (Array.isArray(list) ? list : []).filter(
+    (t) => t && t.isSelf !== true && t.agentInstanceId !== ownAgentInstanceId,
+  );
+}
+
+/**
+ * Ask the local hub for one snapshot over the sibling RPC path. The CLI runs under this
+ * machine's own identity, so the hub admits it without pairing (invariant 10) and the
+ * `snapshot_*` owner gate (S5a) serves it; any other caller is refused there and audited.
+ * Never throws: every failure is a `{connected, ok, error}` result.
+ */
+async function requestLocalHubSnapshot(action) {
+  let mod;
+  let discoveryMod;
+  try {
+    const { loadTypeScript } = await import("./ts-loader.mjs");
+    mod = await loadTypeScript(new URL("../src/link-node.ts", import.meta.url).href, "omp-link");
+    discoveryMod = await loadTypeScript(new URL("../src/discovery.ts", import.meta.url).href, "omp-link");
+  } catch (err) {
+    return { connected: false, ok: false, error: `cannot load omp-link sources: ${err?.message || String(err)}` };
+  }
+  const ompDir = resolveOmpDir();
+  let node;
+  try {
+    // `terminalName` must not collide with a live sibling's name; the pid guarantees a new one.
+    node = new mod.LinkNode({ port: 0, customOmpDir: ompDir, terminalName: `omp-link-cli-${process.pid}` });
+  } catch (err) {
+    return { connected: false, ok: false, error: `cannot create a link node: ${err?.message || String(err)}` };
+  }
+
+  const ownAgentInstanceId = node.agentInstanceId;
+  let probeInfo = null;
+  try {
+    const config = readLinkConfig();
+    const current = Array.isArray(config?.rooms)
+      ? (config.rooms.find((r) => r && r.roomId === config.currentRoomId) || null)
+      : null;
+    const safeRoom = current && current.hubPrincipalId && current.endpoint
+      ? current
+      : { hubPrincipalId: "", endpoint: "" };
+    const port = discoveryMod.localHubProbePort(safeRoom, node.identity.principalId);
+    const probe = await probeHubStatus("127.0.0.1", port, LOOPBACK_PROBE_TIMEOUT_MS);
+    if (!probe.reachable) {
+      return {
+        connected: false,
+        ok: false,
+        error: `no local hub answered /status on 127.0.0.1:${port} (${probe.error}); start one with "omp-link serve" or in the agent`,
+        port,
+        probe: { reachable: false, error: probe.error },
+      };
+    }
+    probeInfo = {
+      reachable: true,
+      status: probe.status,
+      tlsFingerprint: probe.tlsFingerprint,
+      tlsVersion: probe.tlsVersion,
+    };
+    const outcome = await node.connectToHub(`wss://127.0.0.1:${port}`, node.identity.fingerprint);
+    if (outcome.state !== "authenticated") {
+      return { connected: true, ok: false, error: "the local hub did not admit this terminal as a sibling", port, probe: probeInfo };
+    }
+    // Address the hub itself, by the principal it published: for a sibling terminal that is
+    // this device's own principal, and for any other authenticated device it is the hub's — so
+    // a refusal comes back from the hub's owner gate (audited there) instead of routing the
+    // request back to the caller's own connection.
+    const to = probe.status?.principalId || node.identity.principalId;
+    const res = await withTimeout(
+      node.executeRemoteRpc(to, action, {}),
+      SNAPSHOT_RPC_TIMEOUT_MS,
+      `${action} timed out after ${SNAPSHOT_RPC_TIMEOUT_MS / 1000}s`,
+    );
+    return {
+      connected: true,
+      ok: res.ok === true,
+      result: res.ok ? (res.result ?? null) : null,
+      error: res.ok ? null : (res.error || `${action} was refused`),
+      ownAgentInstanceId,
+      port,
+      probe: probeInfo,
+    };
+  } catch (err) {
+    return { connected: true, ok: false, error: `snapshot failed: ${err?.message || String(err)}`, probe: probeInfo };
+  } finally {
+    try { await node.stop(); } catch {}
+  }
+}
+
+function withTimeout(promise, ms, message) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms).unref?.()),
+  ]);
+}
+
+async function runPeers(flags) {
+  const snap = await requestLocalHubSnapshot("snapshot_peers");
+  const peers = snap.ok ? snapshotPeers(snap.result.peers, snap.ownAgentInstanceId) : [];
+
+  if (flags.json === true) {
+    emitJson({
+      schema: SNAPSHOT_SCHEMAS.peers.schema,
+      schemaVersion: SNAPSHOT_SCHEMAS.peers.schemaVersion,
+      ts: Date.now(),
+      connected: snap.connected,
+      peers,
+      error: snap.ok ? null : snap.error,
+    });
+    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+  }
+
+  if (!snap.ok) {
+    emit(`No local hub snapshot: ${snap.error}`);
+    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+  }
+  if (peers.length === 0) {
+    emit("No other terminal is connected to the local hub.");
+    return EXIT.OK;
+  }
+  emit(`Connected terminals (${peers.length}):`);
+  for (const t of peers) {
+    const name = plainLine(typeof t.name === "string" ? t.name : "(unnamed)", 64);
+    const workspace = plainLine(typeof t.workspaceLabel === "string" && t.workspaceLabel ? t.workspaceLabel : "-", 64);
+    const principal = plainLine(typeof t.principalId === "string" ? t.principalId : "unknown", 128);
+    emit(`  ${name} · ${workspace} · ${t.isSelf ? "the hub" : `${principal.slice(0, 24)}…`}`);
+  }
+  return EXIT.OK;
+}
+
+async function runHeld(flags) {
+  const snap = await requestLocalHubSnapshot("snapshot_held");
+  const held = snap.ok ? (Array.isArray(snap.result.held) ? snap.result.held : []) : [];
+
+  if (flags.json === true) {
+    emitJson({
+      schema: SNAPSHOT_SCHEMAS.held.schema,
+      schemaVersion: SNAPSHOT_SCHEMAS.held.schemaVersion,
+      ts: Date.now(),
+      connected: snap.connected,
+      held,
+      error: snap.ok ? null : snap.error,
+    });
+    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+  }
+
+  if (!snap.ok) {
+    emit(`No local hub snapshot: ${snap.error}`);
+    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+  }
+  if (held.length === 0) {
+    emit("No message is being held for the owner right now.");
+    return EXIT.OK;
+  }
+  emit(`Messages held for the owner (${held.length}); the release/deny/resume verbs come in a later stage:`);
+  for (const h of held) {
+    const from = plainLine(String(h.from || "?"), 64);
+    const to = plainLine(String(h.to || "?"), 64);
+    const when = new Date(h.heldAt || 0).toISOString();
+    emit(`  [${h.id}] ${from} → ${to}, ${Number(h.chars) || 0} chars, held at ${when}`);
+  }
+  return EXIT.OK;
+}
+
+/** One device matches a `show` target exactly like `resolveFromStore` in src/identity.ts. */
+function matchSnapshotDevice(device, target) {
+  const query = String(target || "").trim();
+  if (!query) return false;
+  if (device.deviceName === query || device.principalId === query || device.fingerprint === query) return true;
+  if (!/^[0-9a-fA-F][0-9a-fA-F:\s-]*$/.test(query)) return false;
+  const hex = query.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (hex.length < 8) return false;
+  return String(device.fingerprint).replace(/:/g, "").startsWith(hex);
+}
+
+function permissionSummary(permissions) {
+  if (!permissions || typeof permissions !== "object") return "none";
+  const keys = ["observe", "message", "compact", "inspectMetadata", "readContent", "readDiff", "fileInbox", "execRequest"];
+  const granted = keys.filter((k) => permissions[k] === true);
+  return granted.length ? granted.join(", ") : "none";
+}
+
+async function runDevices(flags, positionals) {
+  const action = String(positionals[0] || "list").toLowerCase();
+  if (["allow", "deny", "workspace", "remove"].includes(action)) {
+    // S5b owns the write verbs; this build's terminal surface stays read-only.
+    console.error(`"omp-link devices ${action}" is a write verb and is not available from the terminal yet.`);
+    console.error(`Run it inside the agent: /link devices ${action}${positionals.slice(1).join(" ") ? ` ${positionals.slice(1).join(" ")}` : ""}`);
+    return EXIT.REFUSED;
+  }
+  if (action !== "list" && action !== "show") {
+    console.error(`"${action}" is not a devices subcommand. Use one of: list, show.`);
+    return EXIT.USAGE;
+  }
+  const target = action === "show" ? positionals[1] : null;
+  if (action === "show" && !target) {
+    console.error("Usage: omp-link devices show <device>");
+    return EXIT.USAGE;
+  }
+
+  const snap = await requestLocalHubSnapshot("snapshot_devices");
+  let devices = snap.ok ? (Array.isArray(snap.result.devices) ? snap.result.devices : []) : [];
+  let notFound = null;
+  if (action === "show" && snap.ok) {
+    const matched = devices.filter((d) => matchSnapshotDevice(d, target));
+    if (matched.length === 0) {
+      notFound = `Device "${target}" not found.`;
+      devices = [];
+    } else if (matched.length === 1) {
+      devices = matched;
+    } else {
+      // Same "too short to identify one" refusal as the agent's devices show.
+      console.error(`"${target}" matches ${matched.length} devices; it is too short to identify one.`);
+      return EXIT.REFUSED;
+    }
+  }
+
+  if (flags.json === true) {
+    emitJson({
+      schema: SNAPSHOT_SCHEMAS.devices.schema,
+      schemaVersion: SNAPSHOT_SCHEMAS.devices.schemaVersion,
+      ts: Date.now(),
+      connected: snap.connected,
+      devices,
+      error: notFound || (snap.ok ? null : snap.error),
+    });
+    if (notFound) {
+      console.error(notFound);
+      return EXIT.USAGE;
+    }
+    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+  }
+
+  if (notFound) {
+    emit(notFound);
+    return EXIT.USAGE;
+  }
+  if (!snap.ok) {
+    emit(`No local hub snapshot: ${snap.error}`);
+    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+  }
+  if (devices.length === 0) {
+    emit("No paired devices yet.");
+    return EXIT.OK;
+  }
+  emit(`Paired devices (${devices.length}):`);
+  for (const d of devices) {
+    const name = plainLine(String(d.deviceName || "(unnamed)"), 64);
+    emit(`  ${name}`);
+    emit(`    can:     ${permissionSummary(d.permissions)}`);
+    emit(`    paired:  ${new Date(d.pairedAt || 0).toISOString()}`);
+    if (action === "show" && d.workspaces && d.workspaces.length) emit(`    scoped:  ${d.workspaces.join(", ")}`);
+  }
+  return EXIT.OK;
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
@@ -1336,6 +1646,15 @@ if (!known && !removed) {
       break;
     case "status":
       code = await runStatus(flags);
+      break;
+    case "peers":
+      code = await runPeers(flags);
+      break;
+    case "held":
+      code = await runHeld(flags);
+      break;
+    case "devices":
+      code = await runDevices(flags, positionals);
       break;
     case "scan":
       code = await runScan(flags);

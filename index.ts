@@ -1451,6 +1451,42 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
+      case "held": {
+        if (!linkNode) {
+          ctx.ui.notify("Link is off: nothing is being held anywhere. Start a room with /link create <name> or resume one with /link on.", "warning");
+          return;
+        }
+        let held = null;
+        if (linkNode.role === "hub") {
+          held = linkNode.getHeldMessages();
+        } else if (currentRoom && currentRoom.hubPrincipalId === linkNode.identity.principalId) {
+          // A sibling terminal on this machine can ask its own hub; any other hub refuses by
+          // the owner gate (S5a), exactly as it would refuse the CLI's snapshot ask.
+          try {
+            const res = await linkNode.executeRemoteRpc(currentRoom.hubPrincipalId, "snapshot_held", {});
+            if (res.ok) held = res.result?.held || [];
+            else ctx.ui.notify(`The hub refused the request: ${res.error}`, "warning");
+          } catch (err: unknown) {
+            ctx.ui.notify(`Could not ask the hub: ${err instanceof Error ? err.message : String(err)}`, "warning");
+          }
+        } else {
+          ctx.ui.notify("Held messages live on the hub and are only listed for a terminal of the hub's own device. From a terminal: omp-link held.", "warning");
+          return;
+        }
+        if (held === null) return;
+        if (held.length === 0) {
+          ctx.ui.notify("No message is being held for the owner right now.", "info");
+          return;
+        }
+        // Identities and counts only — never the text (the new S5a rule for held listings).
+        const lines = held.map((h: { id: string; from?: string; to?: string; chars?: number; heldAt?: number }) => {
+          const when = new Date(h.heldAt || 0).toISOString().replace("T", " ").slice(0, 19);
+          return `  [${h.id}] ${String(h.from || "?")} → ${String(h.to || "?")}, ${Number(h.chars) || 0} chars, held at ${when}`;
+        });
+        ctx.ui.notify(`Held for the owner (${held.length}):\n${lines.join("\n")}`, "info");
+        return;
+      }
+
       case "invite": {
         if (linkNode?.role !== "hub") {
           ctx.ui.notify("Only the hosting terminal can issue invites. Use /link create <name> first.", "warning");

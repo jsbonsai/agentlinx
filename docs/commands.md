@@ -104,11 +104,12 @@ same job before `omp-link` sees the arguments.
 | `join` | agent | `join [endpoint\|invite]` | 0..3 | — | `link-join` |
 | `end` | agent | `end` | 0..0 | — | — |
 | `scan` | both | `scan` | 0..0 | — | — |
-| `peers` | agent | `peers` | 0..0 | — | — |
+| `peers` | both | `peers` | 0..0 | — | — |
 | `invite` | agent | `invite` | 0..0 | — | — |
 | `accept` | agent | `accept <id> <code>` | 2..2 | `--allow <perms>` | — |
 | `deny` | agent | `deny <id>` | 1..1 | — | — |
-| `devices` | agent | `devices [list\|show\|allow\|deny\|workspace\|remove]` | 0..3 | — | — |
+| `held` | both | `held` | 0..0 | — | — |
+| `devices` | both | `devices [list\|show\|allow\|deny\|workspace\|remove]` | 0..3 | — | — |
 | `grant` | agent | `grant <device> --command <cmd> \| --unbound` | 1..1 | `--command <cmd>` or `--unbound` (one is required), `--workspace <id>`, `--for <duration>`, `--uses <n>` | — |
 | `revoke` | agent | `revoke [device]` | 0..1 | — | — |
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
@@ -129,8 +130,11 @@ active** — the card is a projection of `linkState()`, which returns `off`, `st
 `pairing`, `hosting`, `connected`, `reconnecting` or `blocked`.
 
 `--verbose` adds the raw device principal, device SPKI, agent instance uuid, room id and
-the config path. `--json` is CLI-only and is rejected at the `/link` prompt; on the CLI it
-emits `{version, ompDir, config, localHub, serve}`.
+the config path. On the CLI, `--json` emits the S5a snapshot `omp-link.status`: the legacy
+`{version, ompDir, config, localHub, serve}` fields plus the live hub data (`connected`,
+`hub` — role, roomId, terminalName, principalId, fingerprint, holdEvery — `peersCount`,
+`threads` and `heldCount`) asked of the local hub over the sibling RPC, and `error` when
+the snapshot could not be taken.
 
 Refuses nothing. Works with the link off.
 
@@ -232,6 +236,28 @@ Agents in "backend":
 Refuses when the link is not usable, with the reason:
 `Link is off. Use /link join to enter an existing room, or /link create <name> to host one.`
 
+From a terminal, `omp-link peers [--json]` asks the **local** hub for the same roster over
+RPC (S5a snapshot `omp-link.peers`). It is a sibling ask: a non-sibling caller is refused
+and the refusal is audited, exactly like the `thread_*` owner actions. The snapshot lists
+names, workspaces and principals; `--json` also carries `schema`, `schemaVersion`, `ts`,
+`connected` and `error`. With no usable hub it prints `{connected: false, error}` and exits 0.
+
+### held
+
+Messages a hub with `--hold-every` is keeping for its owner's decision: sender, recipient,
+length, held-at and id — never the message body. In the agent, `/link held` lists what this
+terminal's own hub holds (or asks a sibling-hosted local hub over RPC). From a terminal,
+`omp-link held [--json]` always asks the local hub (snapshot `omp-link.held`) and prints the
+same fields; the release/deny/resume verbs arrive in a later stage.
+
+```
+Messages held for the owner (1); the release/deny/resume verbs come in a later stage:
+  [0fe275d3-…] joiner@38A873 → ember, 2 chars, held at 2026-10-01T19:47:40.504Z
+```
+
+Refuses every caller that is not a terminal of the hub's own device; the refusal is audited
+`authorization_denied` with the action named.
+
 ### invite
 
 Mints a single-use pairing invite that expires after 2 minutes, held in the hosting
@@ -303,6 +329,11 @@ Usage: /link devices [list|show|allow|deny|workspace|remove]
 > terminal (`Not exported by this terminal: <id> — that scope matches nothing here.`), but
 > nothing *enforces* it: the value is only echoed back in `system_status`. Scope by launch
 > directory instead — [scenarios.md#e-nested-repositories](scenarios.md#e-nested-repositories).
+
+From a terminal, `omp-link devices [--json]` (S5a snapshot `omp-link.devices`) lists the
+paired store of the local hub's machine over the sibling RPC — read-only: the `allow`,
+`deny`, `workspace` and `remove` sub-verbs are refused from the terminal (exit 4, with a
+pointer to `/link devices …` in the agent), because the write verbs are a later stage.
 
 ### grant
 

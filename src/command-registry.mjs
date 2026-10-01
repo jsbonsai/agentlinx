@@ -172,9 +172,20 @@ export const COMMANDS = Object.freeze([
   }),
   command({
     name: "peers",
-    surface: "agent",
+    surface: "both",
     usage: "peers",
     summary: "List connected terminals, their workspace and what each may do here",
+  }),
+  command({
+    name: "held",
+    surface: "both",
+    usage: "held",
+    summary: "List messages the hub is holding for the owner's decision",
+    details: [
+      "Sender, recipient, length, held-at and id only — never the message text.",
+      "From a terminal this asks the local hub over RPC; a non-sibling caller is",
+      "refused and the refusal is audited, like the thread_* owner actions.",
+    ],
   }),
   command({
     name: "invite",
@@ -202,7 +213,7 @@ export const COMMANDS = Object.freeze([
   }),
   command({
     name: "devices",
-    surface: "agent",
+    surface: "both",
     usage: "devices [list|show|allow|deny|workspace|remove]",
     summary: "Inspect and edit paired device trust",
     details: [
