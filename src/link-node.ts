@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
@@ -14,11 +15,13 @@ import {
   NO_PERMISSIONS,
   FULL_PERMISSIONS,
   getOrCreateDeviceIdentity,
+  getOmpDir,
   loadPairedDevices,
   savePairedDevice,
   removePairedDevice,
   getPairedDevice,
   normalizeFingerprint,
+  canonicalPrincipalId,
   verifyAndConsumeInvite,
   deriveLocalSas,
 } from "./identity.js";
@@ -41,6 +44,9 @@ import {
   type RpcRequestMsg,
   type RpcResponseMsg,
   parseWireMessage,
+  sanitizePeerText,
+  sanitizeDisplayName,
+  MAX_PEER_MESSAGE_LENGTH,
   HANDSHAKE_MESSAGE_TYPES,
 } from "./protocol-schema.js";
 
@@ -48,7 +54,9 @@ import {
   getServerTlsOptions,
   getClientTlsOptions,
   extractPeerCertificate,
-  verifyPeerSpki,
+  verifyPinnedSpkiAfterHandshake,
+  willVerifyServerIdentity,
+  anchoredPinFailureCode,
   type PeerCertificateInfo,
 } from "./tls.js";
 
@@ -89,13 +97,28 @@ import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog } from "./audit.js";
 import { startUdpDiscoveryResponder, getNetworkInfo, DEFAULT_PORT } from "./discovery.js";
-import { type LinkTimings, getTimings } from "./config.js";
+import {
+  getTimings,
+  isLoopbackBind,
+  loadConfig,
+  loopbackOnlyNotice,
+  resolveBindPlan,
+  LOOPBACK_BIND_HOST,
+  type BindPlan,
+  type LinkTimings,
+  type NetworkMode,
+} from "./config.js";
 
 export interface LinkNodeOptions {
   customOmpDir?: string;
   port?: number;
+  /**
+   * Explicit bind address. Setting it is itself the opt-in to non-loopback reach: with no
+   * `networkMode` supplied, a named address means `lan`. See `resolveBindPlan` in `config.ts`.
+   */
   bindHost?: string;
-  networkMode?: "lan" | "tailscale" | "loopback";
+  /** `loopback` when unset (F15). `lan` and `tailscale` bind exactly as before. */
+  networkMode?: NetworkMode;
   terminalName?: string;
   sessionId?: string;
   /** Opaque room identity. Generated when hosting a new room; supplied when rejoining a known one. */
@@ -133,6 +156,9 @@ const CLOSE_HANDSHAKE_GRACE_MS = 250;
 /** Upper bound on a hub-published roster. Membership feeds routing, so it is never unbounded. */
 const MAX_ROSTER_ENTRIES = 64;
 
+/** Transfers remembered as already refused (see `sendDenial`); the oldest is forgotten first. */
+const MAX_REFUSED_TRANSFER_IDS = 256;
+
 /** Ceiling on distinct rate-limit keys before stale buckets are swept. */
 const MAX_RATE_LIMIT_KEYS = 1024;
 
@@ -159,6 +185,32 @@ const CLOSE_CODE_SUPERSEDED = 4409;
  * process. Some reasons quote peer-supplied text (an unrecognised message type), so every close
  * in this file goes through `closeSocket`.
  */
+/**
+ * `getOmpDir()` resolves the state root from the environment and may throw if nothing can be
+ * resolved. Outbound-path defence must not be the thing that crashes a send, so failures here
+ * resolve to "no extra root to protect" — the workspace containment check in
+ * `validateOutboundFile` still applies.
+ */
+/**
+ * A peer-authored command string, made safe for the audit log. `params` is not one of the
+ * `PEER_TEXT_FIELDS` the wire parser sanitises, so an `rpc_request` carries its command through
+ * untouched; `omp-link shared` then renders that field to the operator's terminal. Without this
+ * the audit tool becomes the delivery mechanism for screen clears, cursor moves, OSC title
+ * changes and forged lines chosen by the peer it is reporting on.
+ */
+function peerCommandForLog(command: unknown): string | undefined {
+  if (command === undefined || command === null) return undefined;
+  return sanitizePeerText(String(command));
+}
+
+function safeGetOmpDir(): string | null {
+  try {
+    return getOmpDir();
+  } catch {
+    return null;
+  }
+}
+
 function truncateCloseReason(reason: string): string {
   if (Buffer.byteLength(reason, "utf8") <= 123) return reason;
   const head = Buffer.from(reason, "utf8").subarray(0, 120).toString("utf8").replace(/\uFFFD+$/, "");
@@ -221,7 +273,16 @@ export class LinkNode {
   public terminalName: string;
   public port: number;
   public bindHost: string;
-  public networkMode: "lan" | "tailscale" | "loopback";
+  public networkMode: NetworkMode;
+  /** True when this node's bind address admits connections from this machine only. */
+  public get loopbackOnly(): boolean {
+    return isLoopbackBind(this.bindHost);
+  }
+  /**
+   * How `bindHost`/`networkMode` were decided and why, kept so `status` and `doctor` can name
+   * the source instead of guessing. Resolved once, in the constructor, from every channel.
+   */
+  public readonly bindPlan: BindPlan;
   public customOmpDir?: string;
   public allowRemoteExec: boolean;
   public workspaceRoot: string;
@@ -236,6 +297,19 @@ export class LinkNode {
   // Rate limiting maps: IP -> timestamp[]
   private connectionRateMap = new Map<string, number[]>();
   private pairingRateMap = new Map<string, number[]>();
+  /**
+   * Separate, tighter bucket for invite-secret submissions. The invite path completes pairing
+   * with no human interaction on the hub side, so it must not be the branch that escapes the
+   * admission guard — and it needs its own bucket so burning pairing attempts on ordinary
+   * pairings cannot mask (or be masked by) a flood against the secret.
+   */
+  private inviteRateMap = new Map<string, number[]>();
+  /**
+   * Bucket for the unauthenticated `/status` endpoint. It is public by design, which makes it a
+   * free enumeration primitive — one GET per host reveals a deployment, its long-lived device
+   * identity and its room id — so a sweep must not be free.
+   */
+  private statusRateMap = new Map<string, number[]>();
 
   /**
    * Liveness sweepers. Deliberately not `unref()`d: a leaked interval must keep the process
@@ -250,8 +324,6 @@ export class LinkNode {
   private wss: WebSocketServer | null = null;
   private udpSocket: any = null;
   private hubConnections = new Map<any, ConnectionContext>(); // socket -> context
-  private terminalContexts = new Map<string, any>(); // terminalName -> context snapshot
-  private terminalStatuses = new Map<string, any>(); // terminalName -> status
   private nextPairingReqId = 1;
   private pendingPairRequests = new Map<number, {
     id: number;
@@ -266,6 +338,9 @@ export class LinkNode {
     timer: NodeJS.Timeout;
   }>();
 
+  // Transfers `sendDenial` has already answered with a refusal, so each is answered once.
+  private refusedTransferIds = new Set<string>();
+
   // Concurrency tracking for RPCs
   private activeRpcsByPeer = new Map<string, number>();
   public static readonly MAX_CONCURRENT_RPCS = 3;
@@ -274,6 +349,21 @@ export class LinkNode {
   private clientWs: WebSocket | null = null;
   private clientContext: ConnectionContext | null = null;
   private capturedServerCert: PeerCertificateInfo | null = null;
+  /**
+   * The SPKI this client pinned for the live session (canonicalised colon-hex), or null when the
+   * session was established unpinned. Recorded before the socket opens so the handshake handlers
+   * can tell "we demanded this identity" from "we accepted whatever answered" without re-deriving
+   * it from a certificate they may not be able to read.
+   *
+   * Set in `connectToHub()`, cleared in `finalizeClientDisconnect()`.
+   */
+  private pinnedHubFingerprint: string | null = null;
+  /**
+   * Whether the `client_hello` of the live attempt carried an invite secret. The hello goes out
+   * before the host has proved anything, so a refusal must be able to say what it disclosed.
+   * Set in `connectToHub()`, cleared in `finalizeClientDisconnect()`.
+   */
+  private helloCarriedInviteSecret = false;
   public lastClientNonce: string | null = null;
   public currentLocalSas: string | null = null;
 
@@ -294,9 +384,15 @@ export class LinkNode {
   }>();
   private pendingFileAcks = new Map<string, {
     expectedPrincipalId?: string;
+    /**
+     * The one connection a hub is streaming to. Terminals of one device share a principal, so
+     * the loss of a sibling must not fail a transfer to this terminal (`rejectPendingRequests`).
+     */
+    targetAgentInstanceId?: string;
     resolve: (ack: FileAckMsg) => void;
     reject: (err: Error) => void;
-    timeout: NodeJS.Timeout;
+    /** Armed after the last chunk: `fileAckTimeoutMs` is the wait for the final ack. */
+    timeout?: NodeJS.Timeout;
   }>();
 
   // Event handlers
@@ -322,9 +418,25 @@ export class LinkNode {
     // `?? `, not `||`: port 0 means "bind an ephemeral port", and startHub() writes the real
     // port back to this.port once listening.
     this.port = options.port ?? DEFAULT_PORT;
-    this.bindHost = options.bindHost || "0.0.0.0";
-    this.networkMode = options.networkMode || "lan";
-    this.terminalName = options.terminalName || this.identity.deviceName;
+    // F15: the default bind is loopback. One resolver, in `config.ts`, weighs the programmatic
+    // option, the `--bind` launch flag, the environment and `link.json` so no entry point can
+    // disagree about what "unset" means. Reading the config file here is deliberate: an
+    // embedder that passes nothing gets the safe answer from the lowest layer, not a courtesy
+    // extended by the extension above it.
+    this.bindPlan = resolveBindPlan({
+      networkMode: options.networkMode,
+      bindHost: options.bindHost,
+      config: loadConfig(this.customOmpDir).config,
+    });
+    this.networkMode = this.bindPlan.networkMode;
+    this.bindHost = this.bindPlan.bindHost;
+    // Strip format characters from our own name so the key we route by is the string every hub
+    // will render and store: `handleHubClientHello` sanitises the hello we send, so an invisible
+    // override in the local name would otherwise leave us addressed by one string locally and
+    // another remotely. Only when a usable name survives — a name that sanitises to nothing must
+    // still reach the hub's wire-boundary refusal rather than a fallback nobody asked for.
+    const requestedName = options.terminalName || this.identity.deviceName;
+    this.terminalName = sanitizeDisplayName(requestedName || "") || requestedName;
     this.currentSessionId = options.sessionId || "team-link";
     this.roomId = options.roomId || crypto.randomUUID();
     this.allowRemoteExec = options.allowRemoteExec ?? false;
@@ -546,7 +658,7 @@ export class LinkNode {
       }
       this.bindHost = net.tailscaleIp;
     } else if (this.networkMode === "loopback") {
-      this.bindHost = "127.0.0.1";
+      this.bindHost = LOOPBACK_BIND_HOST;
     }
 
     const tlsOptions = getServerTlsOptions(this.identity);
@@ -555,6 +667,24 @@ export class LinkNode {
       this.httpsServer = createHttpsServer(tlsOptions, (req, res) => {
         // Minimal, public status endpoint with strict security headers (no sensitive session name exposed)
         if (req.method === "GET" && (req.url === "/status" || req.url?.startsWith("/status?"))) {
+          // Unauthenticated by design, so it is rate limited: `omp-link scan` and `link_discover`
+          // sweep ranges, and the answer must not be free to enumerate.
+          if (!this.checkRateLimit(this.statusRateMap, req.socket?.remoteAddress, 30)) {
+            res.writeHead(429, {
+              "Content-Type": "text/plain",
+              "Cache-Control": "no-store",
+              "Retry-After": "60",
+            });
+            res.end("Too many status requests\n");
+            return;
+          }
+          // Measured, not asserted. `pairingAvailable: true` was a literal that advertised an
+          // availability independent of the pairing queue being full or this address's pairing
+          // budget being spent — a probe could not tell a hub that would answer from one that
+          // would refuse, and the field existed only to be read.
+          const pairingAvailable =
+            this.pendingPairRequests.size < 16
+            && this.rateLimitHasHeadroom(this.pairingRateMap, req.socket?.remoteAddress, 10);
           res.writeHead(200, {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
@@ -569,7 +699,7 @@ export class LinkNode {
               spkiFingerprint: this.identity.fingerprint,
               certificateFingerprint: this.identity.fingerprint,
               principalId: this.identity.principalId,
-              pairingAvailable: true,
+              pairingAvailable,
               transport: "wss",
             }),
           );
@@ -667,6 +797,13 @@ export class LinkNode {
           bindHost: this.bindHost,
           networkMode: this.networkMode,
         });
+        // Said once, here, because this is the one moment that knows what it actually bound to.
+        // `status` and `doctor` repeat the same sentence from the same helper; a peer-facing
+        // error is never this one — a peer that cannot connect has no route, and telling it why
+        // would be a map of the operator's topology.
+        if (isLoopbackBind(this.bindHost)) {
+          this.onNotification?.(loopbackOnlyNotice(this.bindHost, this.port), "warning");
+        }
         resolve();
       });
     });
@@ -710,9 +847,26 @@ export class LinkNode {
       ctx.principalId = paired.principalId;
       ctx.displayName = paired.deviceName;
       ctx.permissions = paired.permissions;
-      paired.lastSeen = Date.now();
-      paired.lastAddress = remoteAddress;
-      savePairedDevice(paired, this.customOmpDir);
+      // Do NOT write `lastSeen`/`lastAddress` back here.
+      //
+      // `savePairedDevice()` takes the cross-process paired-store lock, and that lock is waited
+      // on with `Atomics.wait` (`sleepSync` in identity.ts), which parks the ENTIRE JS thread for
+      // up to `PAIRED_STORE_LOCK_WAIT_MS` (2s). This is the inbound-connection path, driven by a
+      // remote peer at up to 60 connections/min/IP. Under contention — sibling terminals on one
+      // machine pairing or revoking while a remote peer connects — the hub stops serving
+      // `/status`, stops answering pongs and stops processing frames for the duration. Peers then
+      // see a dead hub, `sweepClientLiveness` fires on them, and their succession logic starts:
+      // a reconnect loop plus local store churn turns a serialisation primitive into a room-wide
+      // denial-of-service lever.
+      //
+      // Nothing on this path needs the write. `lastSeen` is recorded where it is actually
+      // meaningful and human-paced: pairing approval, invite redemption and permission changes.
+      // While a device is connected, `/link devices show` reads the live value from the
+      // connection (`getLivePeerLastSeenMs`) instead of the stored one, so the field stays
+      // honest without a disk write per connection.
+      //
+      // Longer term the lock itself should not block the main thread: a queued async lock, or at
+      // minimum a far shorter deadline than the 2s it waits today.
     }
 
     socket.on("message", (data: any) => {
@@ -790,6 +944,15 @@ export class LinkNode {
    * Answer a refused request in its own protocol shape. A denial delivered as a chat frame
    * never matches the caller's pending map, so the caller waits out its full timeout instead
    * of learning it was refused.
+   *
+   * Only a request that waits for an answer is answered (`rpc_request`, `compact_request`, and a
+   * transfer's `file_offer` / `file_chunk`), and only once: every answer is a correlated
+   * response, which no gate refuses, so a refusal can never be refused in turn. A chat, direct
+   * message or status update expects no answer and gets none; the refusal is on the receipt.
+   * Answering those with an "[Access Denied]" chat is what looped: on a client the refusal goes
+   * to the relayed origin, and when that origin's client also refuses its hub's `message`, it
+   * refused the refusal with another chat, back and forth at network speed with an audit line
+   * per frame, until one side disconnected.
    */
   private sendDenial(
     socket: WebSocket,
@@ -797,12 +960,31 @@ export class LinkNode {
     appMsg: ApplicationMessage,
     reason: string,
   ): void {
+    const isTransfer = appMsg.type === "file_offer" || appMsg.type === "file_chunk";
+    if (!isTransfer && appMsg.type !== "rpc_request" && appMsg.type !== "compact_request") return;
+    // An rpc or compact id is answered once already (`checkMessageDeduplication`). A refused
+    // transfer is followed by the chunks the sender had in flight, all refused by the same gate:
+    // one file_ack says so, the rest are only audited.
+    if (isTransfer) {
+      const transferId = (appMsg as FileOfferMsg | FileChunkMsg).transferId;
+      if (this.refusedTransferIds.has(transferId)) return;
+      this.refusedTransferIds.add(transferId);
+      if (this.refusedTransferIds.size > MAX_REFUSED_TRANSFER_IDS) {
+        const oldest = this.refusedTransferIds.values().next().value;
+        if (oldest !== undefined) this.refusedTransferIds.delete(oldest);
+      }
+    }
+
+    // On a client every inbound frame arrived relayed, so the refusal goes back to the frame's
+    // origin through the hub. Addressed to the hub, it lands there as an answer to nothing and
+    // the requester waits out its full timeout. A frame the hub itself sent names the hub.
+    const relayed = this.role === "client";
     const envelope = {
       version: PROTOCOL_VERSION,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
-      to: ctx.displayName,
-      toPrincipalId: ctx.principalId,
+      to: relayed ? (appMsg.from || ctx.displayName) : ctx.displayName,
+      toPrincipalId: relayed ? (appMsg.originPrincipalId || ctx.principalId) : ctx.principalId,
       ok: false,
       ts: Date.now(),
     };
@@ -825,14 +1007,7 @@ export class LinkNode {
         transferId: appMsg.transferId,
         error: reason,
       } as WireMessage);
-      return;
     }
-    this.trySendApplicationFrame(socket, ctx, {
-      ...envelope,
-      type: "chat",
-      id: crypto.randomUUID(),
-      text: `[Access Denied] ${reason}`,
-    } as WireMessage);
   }
 
   private handleHubSocketMessage(socket: any, ctx: ConnectionContext, rawData: any, req?: any): void {
@@ -909,40 +1084,49 @@ export class LinkNode {
    *   sockets lets a newcomer be stored under an absent device's exact name; when that device
    *   returns, both are served the same routing key and the legitimate one is the one that
    *   gets suffixed. So the persisted store is part of the taken set.
-   * - **`alice` and `alice\u200b` are the same name to a human.** `sanitizeDisplayName` strips
-   *   control and CSI sequences but not format characters, so comparison is on an NFKC,
-   *   format-stripped, case-folded key. The name the operator sees is still the one requested;
-   *   only the collision test is normalised.
+   * - **`alice` and `alice\u200b` are the same name to a human.** `sanitizeDisplayName` now
+   *   strips format characters at the wire boundary, so a live peer cannot send the pair; the
+   *   comparison is still on an NFKC, format-stripped, case-folded key because names already
+   *   persisted in the paired store by an older build can contain them. The key is deliberately
+   *   stricter than the sanitiser: it also case-folds, which the rendered name must not.
    */
   private uniqueDisplayName(
     preferred: string,
     socket: WebSocket,
     peerCert: PeerCertificateInfo,
     agentInstanceId: string | undefined,
+    // The hello path already holds the store; making it re-read a file that embeds a full PEM per
+    // paired device just to answer "is this name taken?" was most of the admission cost.
+    pairedDevices?: Map<string, PairedDevice>,
   ): string {
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
     const key = (name: string): string =>
       name.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
-    const wanted = key(preferred);
-
-    let taken = false;
-    for (const [s, c] of this.hubConnections) {
-      if (s !== socket && c.phase === "authenticated" && c.agentInstanceId !== agentInstanceId && key(c.displayName) === wanted) {
-        taken = true;
-        break;
-      }
-    }
-    if (!taken) {
-      for (const [fp, device] of loadPairedDevices(this.customOmpDir)) {
-        if (fp !== canonicalFp && key(device.deviceName) === wanted) {
-          taken = true;
-          break;
+    let store: Map<string, PairedDevice> | undefined = pairedDevices;
+    const isTaken = (name: string): boolean => {
+      const wanted = key(name);
+      // The hub is in the room under its own name, and routing reads that name as "the hub":
+      // a sibling terminal left with it (every terminal of a device defaults to the same name)
+      // had every reply addressed to it consumed by the hub.
+      if (key(this.terminalName) === wanted) return true;
+      for (const [s, c] of this.hubConnections) {
+        if (s !== socket && c.phase === "authenticated" && c.agentInstanceId !== agentInstanceId && key(c.displayName) === wanted) {
+          return true;
         }
       }
-    }
-    if (!taken) return preferred;
+      store ??= loadPairedDevices(this.customOmpDir);
+      for (const [fp, device] of store) {
+        if (fp !== canonicalFp && key(device.deviceName) === wanted) return true;
+      }
+      return false;
+    };
+    if (!isTaken(preferred)) return preferred;
 
-    const assigned = `${preferred}@${canonicalFp.replace(/:/g, "").slice(0, 6)}`;
+    // Siblings share the fingerprint, so the stub alone repeats for a third terminal of the
+    // same device; a counter keeps it unique among the names in use.
+    const stub = `${preferred}@${canonicalFp.replace(/:/g, "").slice(0, 6)}`;
+    let assigned = stub;
+    for (let n = 2; isTaken(assigned); n++) assigned = `${stub}-${n}`;
     appendAuditLog({
       type: "display_name_collision",
       timestamp: Date.now(),
@@ -955,7 +1139,20 @@ export class LinkNode {
     return assigned;
   }
 
-  private handleHubClientHello(socket: any, ctx: ConnectionContext, msg: ClientHelloMsg, req?: any): void {
+  private handleHubClientHello(
+    socket: any,
+    ctx: ConnectionContext,
+    msg: ClientHelloMsg,
+    req?: any,
+    pairedDevices?: Map<string, PairedDevice>,
+  ): void {
+    // One read of the paired store for the whole hello. Before this, a single `client_hello` read
+    // and parsed the entire file — PEM certificate per paired device included — four times: once
+    // for the name-collision scan, once for the known-device lookup, once again for the
+    // already-paired branch, and once in `handleHubInboundConnection`. With ten paired devices
+    // that is tens of kilobytes parsed four times per connection, and it is the dominant cost of
+    // admission under reconnect churn.
+    const store = pairedDevices || loadPairedDevices(this.customOmpDir);
     ctx.helloReceived = true;
     const peerCert = ctx.peerCert!;
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
@@ -973,16 +1170,24 @@ export class LinkNode {
     // know. For a paired device the authoritative name is the one stored locally when the
     // operator approved it; the wire name is honoured only for a device with no local record,
     // i.e. during pairing, which is the one case where it is the operator's own input.
-    const knownDevice = loadPairedDevices(this.customOmpDir).get(canonicalFp);
+    const knownDevice = store.get(canonicalFp);
     ctx.displayName = this.uniqueDisplayName(
       knownDevice?.deviceName || msg.displayName,
       socket,
       peerCert,
       msg.agentInstanceId,
+      store,
     );
 
-    // Check one-time invite secret if provided
+    // Check one-time invite secret if provided.
+    //
+    // This branch runs BEFORE `initiatePairingForSocket()`, which is where the per-IP pairing
+    // rate limit lives — so until now the invite path was the one pairing entry point with no
+    // rate limit at all. The secret is 256-bit, so brute force is not the practical concern;
+    // the concern is that the single guard on pairing admission was attached to only one of its
+    // two branches, which is exactly the asymmetry that breaks when a branch changes.
     if (msg.inviteSecret) {
+      if (!this.enforceInviteRateLimit(socket, ctx)) return;
       const inviteRes = verifyAndConsumeInvite(msg.inviteSecret);
       if (inviteRes.valid) {
         // Automatically pair and approve
@@ -1053,8 +1258,7 @@ export class LinkNode {
     }
 
     // Already paired device
-    const pairedDevices = loadPairedDevices(this.customOmpDir);
-    const paired = pairedDevices.get(canonicalFp);
+    const paired = store.get(canonicalFp);
 
     if (paired) {
       ctx.principalId = paired.principalId;
@@ -1082,6 +1286,38 @@ export class LinkNode {
     this.initiatePairingForSocket(socket, ctx, msg.clientNonce, ctx.displayName, undefined, req);
   }
 
+  /**
+   * Non-destructive peek at a sliding-window limiter: would `key` still be admitted?
+   * `checkRateLimit` records a hit, so it cannot be used to answer a question.
+   */
+  private rateLimitHasHeadroom(
+    map: Map<string, number[]>,
+    key: string | undefined,
+    maxPerWindow: number,
+    windowMs = 60_000,
+  ): boolean {
+    const safeKey = key || "unknown";
+    const now = Date.now();
+    return (map.get(safeKey) || []).filter((t) => now - t < windowMs).length < maxPerWindow;
+  }
+
+  /**
+   * Rate limit for invite-secret submissions, on their own bucket, applied on every branch that
+   * accepts one. Returns false (and has closed the socket) when the caller is over budget.
+   */
+  private enforceInviteRateLimit(socket: any, ctx: ConnectionContext): boolean {
+    if (this.checkRateLimit(this.inviteRateMap, ctx.remoteAddress, 5)) return true;
+    appendAuditLog({
+      type: "pairing_rate_limited",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      remoteAddress: ctx.remoteAddress,
+      path: "invite",
+    });
+    closeSocket(socket, 4429, "Invite rate limit exceeded");
+    return false;
+  }
+
   private handleHubPairRequest(socket: any, ctx: ConnectionContext, msg: PairRequestMsg, req?: any): void {
     if (ctx.pairingRequested) {
       closeSocket(socket, 4400, "Pairing request already active on this connection");
@@ -1098,8 +1334,17 @@ export class LinkNode {
     inviteSecret?: string,
     req?: any,
   ): void {
-    // Rate limit pairing attempts per IP (max 10/min)
+    // Rate limit pairing attempts per IP (max 10/min). Audited like the invite bucket: a flood on
+    // the SAS path is the same "someone is working through addresses" signal, and a refusal that
+    // leaves no record tells the operator nothing happened.
     if (!this.checkRateLimit(this.pairingRateMap, ctx.remoteAddress, 10)) {
+      appendAuditLog({
+        type: "pairing_rate_limited",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        remoteAddress: ctx.remoteAddress,
+        path: "sas",
+      });
       closeSocket(socket, 4429, "Pairing rate limit exceeded");
       return;
     }
@@ -1108,6 +1353,7 @@ export class LinkNode {
     const canonicalFp = normalizeFingerprint(peerCert.fingerprint);
 
     if (inviteSecret) {
+      if (!this.enforceInviteRateLimit(socket, ctx)) return;
       const inviteRes = verifyAndConsumeInvite(inviteSecret);
       if (inviteRes.valid) {
         const paired: PairedDevice = {
@@ -1414,6 +1660,24 @@ export class LinkNode {
     return removed;
   }
 
+  /**
+   * Last time this machine saw traffic from `principalId` on a live, authenticated hub
+   * connection, or null when the device is not connected here.
+   *
+   * Exists so `/link devices show` can report honest liveness without the inbound-connection
+   * path writing `lastSeen` through the blocking paired-store lock (see
+   * `handleHubInboundConnection`). The stored field is the last *persisted* sighting; this is
+   * the current one.
+   */
+  public getLivePeerLastSeenMs(principalId: string): number | null {
+    let latest: number | null = null;
+    for (const [, ctx] of this.hubConnections) {
+      if (ctx.phase !== "authenticated" || ctx.principalId !== principalId) continue;
+      if (latest === null || ctx.lastInboundAt > latest) latest = ctx.lastInboundAt;
+    }
+    return latest;
+  }
+
   public updatePeerPermissions(
     fingerprintOrPrincipal: string,
     updates: Partial<DevicePermissions>,
@@ -1465,8 +1729,6 @@ export class LinkNode {
   ): void {
     // 1. Status update
     if (msg.type === "status_update") {
-      this.terminalStatuses.set(senderCtx.displayName, msg.status);
-      if (msg.context) this.terminalContexts.set(senderCtx.displayName, msg.context);
       if (this.onPeerStatusUpdate) {
         this.onPeerStatusUpdate(senderCtx.displayName, msg.status, msg.context);
       }
@@ -1475,10 +1737,28 @@ export class LinkNode {
       return;
     }
 
+    // Terminals of one device share its principal, so `toPrincipalId` alone cannot tell this hub
+    // from a sibling client of the same device, or two terminals of one device apart: a request
+    // one sibling addressed to another was answered by the hub, and the reply was then consumed
+    // here as if it were for the hub too. Among the connections holding the addressed principal,
+    // the name (unique among live connections, see `uniqueDisplayName`) picks the terminal. The
+    // hub's own name, or no name, still means the hub.
+    let namedSocket: any = null;
+    let namedCtx: ConnectionContext | null = null;
+    if (msg.toPrincipalId && msg.to && msg.to !== this.terminalName) {
+      for (const [s, c] of this.hubConnections) {
+        if (c.phase === "authenticated" && c.principalId === msg.toPrincipalId && c.displayName === msg.to) {
+          namedSocket = s;
+          namedCtx = c;
+          break;
+        }
+      }
+    }
+
     // 2. Addressed to the hub itself
-    const isForHub =
+    const isForHub = !namedCtx && (
       (msg.toPrincipalId && msg.toPrincipalId === this.identity.principalId) ||
-      (!msg.toPrincipalId && (msg.to === this.terminalName || !msg.to));
+      (!msg.toPrincipalId && (msg.to === this.terminalName || !msg.to)));
 
     if (isForHub) {
       // Fire-and-forget from a socket callback: an unhandled rejection here kills the host.
@@ -1496,9 +1776,10 @@ export class LinkNode {
     }
 
     // 3. Routed to another peer
-    let targetSocket: any = null;
-    let targetCtx: ConnectionContext | null = null;
+    let targetSocket: any = namedSocket;
+    let targetCtx: ConnectionContext | null = namedCtx;
     for (const [s, c] of this.hubConnections) {
+      if (targetCtx) break;
       if (c.phase === "authenticated") {
         if (msg.toPrincipalId && c.principalId === msg.toPrincipalId) {
           targetSocket = s;
@@ -1691,15 +1972,35 @@ export class LinkNode {
     senderSocket: any,
     senderCtx: ConnectionContext | null,
   ): Promise<void> {
-    const callerPrincipalId = senderCtx?.principalId || req.originPrincipalId;
-    const callerDisplayName = senderCtx?.displayName || req.from;
-    const callerDevice = callerPrincipalId
-      ? getPairedDevice(callerPrincipalId, this.customOmpDir)
-      : undefined;
-    const callerPermissions =
-      senderCtx?.permissions ||
-      callerDevice?.permissions ||
-      NO_PERMISSIONS;
+    // On a client, `senderCtx` is the HUB's connection context: in the star topology every
+    // peer frame arrives relayed over the single hub socket. Authorizing and auditing that
+    // frame as the hub means (a) any peer borrows the hub's capability set — grant the hub
+    // `readContent` and every peer in the room can read this machine through it, including
+    // ones paired with `readContent:false`; (b) an exec grant issued to the hub device is
+    // spendable by any peer the hub happens to relay for; and (c) `exec_blocked` /
+    // `exec_executed` name the hub as the actor, so the security receipt blames the wrong
+    // machine. `attributeOrigin()` already refuses to rewrite a client's wire `from` for
+    // exactly this reason; the RPC handler must read the same field.
+    //
+    // The hub stamped the real sender into `originPrincipalId` / `originAgentId` in
+    // `bindMessageOrigin()` after authenticating it on its own inbound socket.
+    const relayed = this.role === "client";
+    const callerPrincipalId = relayed
+      ? req.originPrincipalId
+      : (senderCtx?.principalId || req.originPrincipalId);
+    const callerAgentInstanceId = relayed ? req.originAgentId : senderCtx?.agentInstanceId;
+    const callerDisplayName = relayed
+      ? req.from
+      : (senderCtx?.displayName || req.from);
+    // A relayed caller's capabilities come from THIS machine's record of that peer, never from
+    // the hub's record. No local record means no capabilities, not the hub's.
+    const relayedCaller = relayed ? this.resolveRelayedCaller(req) : null;
+    const callerDevice = relayedCaller
+      ? relayedCaller.device
+      : (callerPrincipalId ? getPairedDevice(callerPrincipalId, this.customOmpDir) : undefined);
+    const callerPermissions = relayedCaller
+      ? relayedCaller.permissions
+      : (senderCtx?.permissions || callerDevice?.permissions || NO_PERMISSIONS);
 
     const sendRes = (ok: boolean, result?: any, error?: string) => {
       const resp: RpcResponseMsg = {
@@ -1726,6 +2027,23 @@ export class LinkNode {
 
     // Concurrency limiting per peer
     const peerKey = callerPrincipalId || callerDisplayName || "unknown";
+
+    // A relayed request must name a principal this machine can actually place: the hub itself,
+    // or an entry in the hub-published roster. An anonymous or unknown relayed origin is
+    // refused outright rather than executed under borrowed authority.
+    if (relayedCaller && !relayedCaller.placeable) {
+      appendAuditLog({
+        type: "authorization_denied",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        principalId: callerPrincipalId ?? null,
+        action: req.action,
+        reason: "Relayed RPC carries an origin this machine cannot place in its roster",
+      });
+      sendRes(false, undefined, "Relayed request refused: unplaceable origin principal");
+      return;
+    }
+
     const currentActive = this.activeRpcsByPeer.get(peerKey) || 0;
     if (currentActive >= LinkNode.MAX_CONCURRENT_RPCS) {
       sendRes(false, undefined, `Inspection concurrency limit exceeded (max ${LinkNode.MAX_CONCURRENT_RPCS} in flight)`);
@@ -1747,6 +2065,19 @@ export class LinkNode {
       // discloses the principal, roster and live grants.
       const permCheck = isActionPermitted(callerPermissions, req);
       if (!permCheck.permitted) {
+        // The RPC path denied in silence before: the gate audits what it can reject up front,
+        // but an action-level refusal never reached the receipt. "Someone tried to read this
+        // machine and was refused" is exactly what the operator's log is for, and on a client
+        // it must name the relayed origin rather than the hub that carried the frame.
+        appendAuditLog({
+          type: "authorization_denied",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          principalId: callerPrincipalId ?? null,
+          peer: callerDisplayName ?? null,
+          action: req.action,
+          reason: permCheck.reason,
+        });
         sendRes(false, undefined, permCheck.reason);
         return;
       }
@@ -1794,10 +2125,12 @@ export class LinkNode {
           return;
         }
 
-        // Check execution grant with workspace confinement & command digest
+        // Check execution grant with workspace confinement & command digest.
+        // Keyed on the REAL caller, not on the hub that relayed the frame: a grant issued to
+        // the hub must not be spendable by every peer the hub relays for (invariant 9).
         const grantCheck = checkAndConsumeExecGrant(
           callerPrincipalId || "",
-          senderCtx?.agentInstanceId || "",
+          callerAgentInstanceId || "",
           req.params?.workspace,
           req.params?.command,
         );
@@ -1807,7 +2140,7 @@ export class LinkNode {
             timestamp: Date.now(),
             principalId: callerPrincipalId,
             peer: callerDisplayName,
-            command: req.params?.command,
+            command: peerCommandForLog(req.params?.command),
             reason: grantCheck.reason,
           });
           sendRes(false, undefined, grantCheck.reason);
@@ -1819,20 +2152,39 @@ export class LinkNode {
           timestamp: Date.now(),
           principalId: callerPrincipalId,
           peer: callerDisplayName,
-          command: req.params?.command,
+          command: peerCommandForLog(req.params?.command),
         });
 
-        exec(
-          req.params?.command || "",
-          { cwd: this.workspaceRoot, timeout: 15_000 },
-          (err, stdout, stderr) => {
-            if (err) {
-              sendRes(false, undefined, stderr || err.message);
-            } else {
-              sendRes(true, stdout || "[Command succeeded with no output]");
-            }
-          },
-        );
+        // The grant's workspace binding has to mean something for `exec` too. Resolving it the
+        // same way the inspection actions do keeps "confined to workspace X" from being a label
+        // on a command that then ran in whatever `workspaceRoot` happened to be.
+        const execWsId = req.params?.workspace || "default";
+        const execWsPolicy = getRegisteredWorkspace(execWsId);
+        const execCwd = execWsPolicy ? execWsPolicy.canonicalRoot : this.workspaceRoot;
+
+        // Await the child rather than firing it off. The per-peer concurrency limit is released
+        // in this function's `finally`, so returning here handed the slot back the moment the
+        // process was *spawned*: a peer holding a multi-use grant could have N children running
+        // at once with no cap at all, because the one action that actually consumes the machine
+        // was the one the limiter did not cover. Waiting on 'close' (not 'exit') also keeps the
+        // slot until stdio has drained, so the response is complete before the next one starts.
+        await new Promise<void>((resolve) => {
+          const child = exec(
+            req.params?.command || "",
+            { cwd: execCwd, timeout: this.timings.execTimeoutMs },
+            (err, stdout, stderr) => {
+              if (err) {
+                sendRes(false, undefined, stderr || err.message);
+              } else {
+                sendRes(true, stdout || "[Command succeeded with no output]");
+              }
+            },
+          );
+          child.on("close", () => resolve());
+          // A spawn failure (EACCES, ENOENT) surfaces on 'error' and, depending on the failure,
+          // may never reach 'close'. Resolve on both so the slot cannot leak.
+          child.on("error", () => resolve());
+        });
         return;
       }
 
@@ -1899,9 +2251,10 @@ export class LinkNode {
       this.transferReceiver.cleanupPeerTransfers(ctx.principalId);
       this.transferReceiver.cleanupPeerTransfers(ctx.displayName);
       // Anything this hub was waiting on from that peer can never arrive. Without this a
-      // file transfer to a peer that vanished mid-stream blocks its caller for the full 60s
-      // ack timeout (30s for an RPC, 180s for a compact) after the loss is already known.
-      this.rejectPendingRequests(`Peer "${ctx.displayName}" disconnected`, ctx.principalId);
+      // file transfer to a peer that vanished mid-stream blocks its caller for the full ack
+      // timeout (rpcTimeoutMs for an RPC, compactTimeoutMs for a compact) after the loss is
+      // already known.
+      this.rejectPendingRequests(`Peer "${ctx.displayName}" disconnected`, ctx.principalId, ctx.agentInstanceId);
       appendAuditLog({
         type: "peer_disconnected",
         timestamp: Date.now(),
@@ -1909,9 +2262,6 @@ export class LinkNode {
         peer: ctx.displayName,
       });
     }
-
-    this.terminalStatuses.delete(ctx.displayName);
-    this.terminalContexts.delete(ctx.displayName);
 
     // Clean any pending pairing request on this socket
     for (const [id, req] of this.pendingPairRequests) {
@@ -1960,6 +2310,41 @@ export class LinkNode {
       }
     }
 
+    // Recorded before the socket opens so the handshake handlers can tell a pinned session from
+    // an unpinned one without re-deriving it from a certificate they may not be able to read.
+    this.pinnedHubFingerprint = effectiveFingerprint
+      ? normalizeFingerprint(effectiveFingerprint)
+      : null;
+
+    // A pin we cannot also install as a TLS trust anchor is not enforced by node: with
+    // `rejectUnauthorized: false` the `checkServerIdentity` callback never runs. Record it so
+    // the operator can see that this session relies on the post-handshake SPKI check in
+    // `ws.on("open")` rather than on the TLS layer.
+    //
+    // Except for a pin on this device's own fingerprint: that is a sibling terminal's room
+    // (index.ts and the MCP server pin `identity.fingerprint` for every sibling join and
+    // succession), there is never a paired record for self, and an "investigate" line on every
+    // such join buried the event's real case — a typed fingerprint on a first join. The pin is
+    // still enforced, fail-closed, after the handshake. It is not anchored on our own certificate
+    // instead: an impostor would then be refused inside TLS with a bare chain error, where the
+    // certificate it presented can only be read best-effort (see the "error" handler below).
+    const pinIsOwnDevice = this.pinnedHubFingerprint !== null
+      && this.pinnedHubFingerprint === normalizeFingerprint(this.identity.fingerprint);
+    const pinAnchoredInTls = willVerifyServerIdentity({
+      pinnedFingerprint: effectiveFingerprint,
+      caCertPem,
+      allowUnpaired: !effectiveFingerprint,
+    });
+    if (effectiveFingerprint && !pinIsOwnDevice && !pinAnchoredInTls) {
+      appendAuditLog({
+        type: "hub_pin_not_tls_enforced",
+        timestamp: Date.now(),
+        endpoint: hubUrl,
+        pinnedFingerprint: this.pinnedHubFingerprint,
+        reason: "no stored certificate for this fingerprint; pin enforced only after the handshake",
+      });
+    }
+
     let capturedServerCert: PeerCertificateInfo | null = null;
     const tlsOptions = getClientTlsOptions(this.identity, {
       pinnedFingerprint: effectiveFingerprint,
@@ -1977,6 +2362,25 @@ export class LinkNode {
         perMessageDeflate: false,
       });
       this.clientWs = ws;
+
+      // With the stored certificate as the only trust anchor, node verifies the chain before
+      // `checkServerIdentity` and destroys the socket on failure, so by the time "error" fires
+      // the certificate a changed host presented is gone. Read it as the handshake completes:
+      // node emits "secure" there and runs its own verification in an earlier listener, so this
+      // one is prepended. `ws` exposes the request only as an internal field. Best effort: the
+      // refusal below does not depend on it, only the fingerprint it records does.
+      let presentedCert: PeerCertificateInfo | null = null;
+      if (pinAnchoredInTls) {
+        const req = (ws as unknown as {
+          _req?: { once?: (event: "socket", listener: (socket: TLSSocket) => void) => unknown };
+        })._req;
+        req?.once?.("socket", (socket) => {
+          if (typeof socket?.prependListener !== "function") return;
+          socket.prependListener("secure", () => {
+            try { presentedCert = extractPeerCertificate(socket, { beforeVerification: true }); } catch {}
+          });
+        });
+      }
 
       // "Connected" means authenticated and admitted, or a definite answer that pairing is
       // needed. Resolving at socket open reports transport-open as a usable connection.
@@ -2012,16 +2416,17 @@ export class LinkNode {
           this.capturedServerCert = peerCert;
         }
 
-        if (effectiveFingerprint && (peerCert || tlsSocket)) {
-          const verified = peerCert
-            ? normalizeFingerprint(peerCert.fingerprint) === normalizeFingerprint(effectiveFingerprint)
-            : verifyPeerSpki(tlsSocket, effectiveFingerprint);
-          if (!verified) {
+        if (effectiveFingerprint) {
+          // The TLS layer may not have enforced the pin (see `willVerifyServerIdentity`), so
+          // this check is load-bearing. It fails closed and never throws.
+          const pinCheck = verifyPinnedSpkiAfterHandshake(peerCert, tlsSocket, effectiveFingerprint);
+          if (!pinCheck.verified) {
             appendAuditLog({
               type: "hub_pin_mismatch",
               timestamp: Date.now(),
               expectedFingerprint: effectiveFingerprint,
-              actualFingerprint: peerCert?.fingerprint,
+              actualFingerprint: pinCheck.actual,
+              error: pinCheck.error,
               endpoint: hubUrl,
             });
             ws.terminate();
@@ -2060,6 +2465,7 @@ export class LinkNode {
           cwd: process.cwd(),
         };
 
+        this.helloCarriedInviteSecret = !!inviteSecret;
         this.sendHandshakeFrame(ws, this.clientContext, hello);
       });
 
@@ -2100,6 +2506,33 @@ export class LinkNode {
       // failed to recover from exactly the failure succession exists for. One path now, and
       // `finalizeClientDisconnect` is idempotent so the trailing close is a no-op.
       ws.on("error", (err) => {
+        // A remembered, paired host is pinned by installing its stored certificate as the only
+        // CA, so a changed key fails inside TLS with a bare chain error before any pin check
+        // runs. That is a pin mismatch and must read as one: audited, and worded so the hosts
+        // show it as blocked rather than as an unreachable room to retry. The key the host
+        // presented decides when it could be read; the TLS code only when it could not (see
+        // `anchoredPinFailureCode`: an impostor's expired certificate ends on CERT_HAS_EXPIRED).
+        const chainFailure = pinAnchoredInTls && this.clientWs === ws
+          ? anchoredPinFailureCode(err, presentedCert?.fingerprint, effectiveFingerprint)
+          : null;
+        if (chainFailure) {
+          appendAuditLog({
+            type: "hub_pin_mismatch",
+            timestamp: Date.now(),
+            expectedFingerprint: effectiveFingerprint,
+            actualFingerprint: presentedCert?.fingerprint ?? null,
+            error: err.message,
+            tlsErrorCode: chainFailure,
+            endpoint: hubUrl,
+          });
+          const mismatch = new Error(
+            `SPKI fingerprint mismatch: expected ${effectiveFingerprint}, but the host presented `
+            + `${presentedCert ? presentedCert.fingerprint : "a certificate"} that is not the one stored `
+            + `for it (TLS ${chainFailure})`,
+          );
+          this.finalizeClientDisconnect(ws, mismatch.message, mismatch);
+          return;
+        }
         this.finalizeClientDisconnect(ws, `Hub connection failed: ${err.message}`, err);
       });
     });
@@ -2128,6 +2561,8 @@ export class LinkNode {
     this.role = "disconnected";
     this.clientContext = null;
     this.clientWs = null;
+    this.pinnedHubFingerprint = null;
+    this.helloCarriedInviteSecret = false;
     this.hubRoster = [];
     this.rejectPendingRequests(reason);
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
@@ -2223,8 +2658,70 @@ export class LinkNode {
         );
         this.clientConnectSettle?.({ state: "pairing-required", sasCode: sasWords });
       } else {
-        // The hub says this device is already known. Trust that only as far as our own pinned
-        // record: the authoritative principal is the one in the certificate we verified.
+        // "This device is already paired" is the hub's claim about its own memory. It is not
+        // evidence to us: a rogue host can simply set `requiresPairing: false` and skip SAS
+        // entirely, and `persistPairedHubIdentity()` would then mint a paired record with
+        // DEFAULT_PERMISSIONS plus `lastAddress`, so the next `/link on` would pin to it.
+        //
+        // Honour the claim only when the SPKI actually presented on THIS TLS session is one we
+        // can account for locally. The peer proved possession of that key during the handshake,
+        // so an active attacker cannot borrow a fingerprint it does not hold:
+        //   - a paired record for that exact SPKI already existed on this machine, or
+        //   - the operator pinned that SPKI for this connect (a human confirmed it), or
+        //   - it is this device's own certificate (a sibling terminal is hosting).
+        // Anything else is refused before any permission is applied and before any record is
+        // written: never create a paired-device record out of an unverified session.
+        const sessionCert = this.capturedServerCert
+          || extractPeerCertificate(extractTlsSocket(this.clientWs));
+        if (sessionCert) this.capturedServerCert = sessionCert;
+        const sessionFp = sessionCert ? normalizeFingerprint(sessionCert.fingerprint) : null;
+        const pinnedFp = this.pinnedHubFingerprint;
+        const isOwnDevice = !!sessionCert && sessionCert.principalId === this.identity.principalId;
+        const pinnedThisSession = !!pinnedFp && !!sessionFp && pinnedFp === sessionFp;
+        const preExisting = sessionFp
+          ? loadPairedDevices(this.customOmpDir).get(sessionFp)
+          : undefined;
+
+        if (!sessionFp || (!isOwnDevice && !preExisting && !pinnedThisSession)) {
+          const reason = sessionFp
+            ? `Host claimed this device was already paired, but ${sessionFp} is not a device this machine has paired and it is not the pinned identity.`
+            : "Host claimed this device was already paired, but this session presented no verifiable certificate identity.";
+          appendAuditLog({
+            type: "hub_claimed_known_identity_unverified",
+            timestamp: Date.now(),
+            roomId: sHello.roomId,
+            hubPrincipalId: sHello.hubPrincipalId,
+            pinnedFingerprint: pinnedFp,
+            sessionFingerprint: sessionFp,
+            hadLocalRecord: !!preExisting,
+            endpoint: this.clientWs?.url ?? null,
+            inviteSecretSent: this.helloCarriedInviteSecret,
+          });
+          // Say what the host already has. The hello went out as soon as the socket opened, before
+          // this verdict: "nothing was sent" was false, and for `/link join <addr> <secret>` with no
+          // fingerprint it hid that the invite secret — the credential — reached an unverified host.
+          const disclosed = this.helloCarriedInviteSecret
+            ? "this machine's hostname, working directory, terminal name and the invite secret"
+            : "this machine's hostname, working directory and terminal name";
+          this.onNotification?.(
+            `${reason} Refusing to trust it. Nothing was recorded, but the join had already sent `
+            + `that host ${disclosed}.`
+            + (this.helloCarriedInviteSecret
+              ? " Treat the invite as exposed: tell the host, and join with a new invite and its fingerprint."
+              : "")
+            + " Re-join with an explicit fingerprint, or pair so the code is compared by a human.",
+            "error",
+          );
+          // Never let a refused, unverified host drive local hub succession: we were not admitted,
+          // so there is no lost room for this terminal to take over.
+          this.role = "disconnected";
+          closeSocket(this.clientWs, 4403, "Unverified host asserted an existing pairing");
+          this.clientConnectSettle?.(undefined, new Error(reason));
+          return;
+        }
+
+        // The hub says this device is already known, and our own pinned/paired record agrees. The
+        // authoritative principal is the one in the certificate we verified.
         this.persistPairedHubIdentity();
         setConnectionPhase(ctx, "authenticated");
         this.applyStoredHubPermissions();
@@ -2276,6 +2773,17 @@ export class LinkNode {
       ? this.gateInboundApplicationMessage(this.clientWs, ctx, appMsg)
       : null;
     if (!bound) return;
+
+    // The gate above checked the HUB's capabilities, which say nothing about who sent a relayed
+    // frame. A request that acts on this machine is authorized as its real origin, the same way
+    // `handleLocalRpcRequest` does for RPC: otherwise any peer behind the hub borrows the hub's
+    // `compact` (its instructions reach this agent's compaction) or `fileInbox`.
+    if (
+      (bound.type === "compact_request" || bound.type === "file_offer" || bound.type === "file_chunk")
+      && !this.authorizeRelayedRequest(bound, ctx)
+    ) {
+      return;
+    }
 
     if (bound.type === "rpc_response") {
       const resp = bound as RpcResponseMsg;
@@ -2330,7 +2838,6 @@ export class LinkNode {
       }
       // A peer's own status is still peer status: it is reported, never treated as membership.
       if (update.from) {
-        this.terminalStatuses.set(update.from, update.status);
         this.onPeerStatusUpdate?.(update.from, update.status, update.context);
       }
       return;
@@ -2372,6 +2879,21 @@ export class LinkNode {
           error: res.error,
           ts: Date.now(),
         } as FileAckMsg);
+
+        // A client that received a file must be able to say so. Until now only the hub's receive
+        // path audited this, so a file landing on a client terminal left no receipt on that
+        // machine: `/link shared` there showed nothing, and the quarantine directory was the only
+        // evidence that anything arrived at all. The claim is "a file transfer shows up on both
+        // surfaces", so both surfaces record it.
+        if (res.ok) {
+          appendAuditLog({
+            type: "file_transfer_received",
+            timestamp: Date.now(),
+            transferId: chunk.transferId,
+            from: chunk.from,
+            finalPath: res.finalPath,
+          });
+        }
       }
       return;
     }
@@ -2408,6 +2930,9 @@ export class LinkNode {
       return;
     }
 
+    // Chat stays gated on the hub's `message` capability alone, by design: a room is a
+    // conversation the operator joined, and everyone in it speaks through the hub. Requests
+    // that act on this machine are authorized per origin above.
     if (bound.type === "chat" || bound.type === "direct_message") {
       this.onMessage?.(bound);
       return;
@@ -2415,16 +2940,60 @@ export class LinkNode {
   }
 
   /**
+   * The relayed-origin check for the requests that act on this machine without being RPCs:
+   * `compact_request` (`compact`) and `file_offer` / `file_chunk` (`fileInbox`). Same
+   * resolution as `handleLocalRpcRequest` — a placeable origin, this machine's own record of it,
+   * no record means nothing. A refusal is answered in the request's own protocol shape and
+   * audited against the origin, not against the hub that carried it.
+   */
+  private authorizeRelayedRequest(msg: ApplicationMessage, ctx: ConnectionContext): boolean {
+    const caller = this.resolveRelayedCaller(msg);
+    const permCheck = isActionPermitted(caller.permissions, msg);
+    if (caller.placeable && permCheck.permitted) return true;
+
+    const reason = caller.placeable
+      ? (permCheck.reason || "Access denied")
+      : "Relayed request refused: unplaceable origin principal";
+    appendAuditLog({
+      type: "authorization_denied",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      principalId: msg.originPrincipalId ?? null,
+      peer: msg.from ?? null,
+      action: msg.type,
+      required: permCheck.required,
+      reason,
+    });
+    if (this.clientWs) this.sendDenial(this.clientWs, ctx, msg, reason);
+    return false;
+  }
+
+  /**
    * A correlated response only satisfies a pending request when it comes from the principal we
    * sent that request to. A response that omits its origin is unverifiable, so it is refused
    * rather than trusted by default.
+   *
+   * A missing *expectation* fails closed too. "We could not resolve who may answer" is the case
+   * where this check matters most, not a licence to accept the frame from anyone: with an open
+   * default, a caller that failed to resolve its target would have its `link_exec` answered by a
+   * fabricated `rpc_response` from a compromised or buggy hub, with nothing to compare it
+   * against and no way to tell the difference.
    */
   private originMatchesPending(
     expectedPrincipalId: string | undefined,
     actualPrincipalId: string | undefined,
     kind: string,
   ): boolean {
-    if (!expectedPrincipalId) return true;
+    if (!expectedPrincipalId) {
+      appendAuditLog({
+        type: `${kind}_unresolvable_responder`,
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        actualPrincipalId: actualPrincipalId ?? null,
+        reason: "Pending request has no expected principal; refusing to resolve it from any origin",
+      });
+      return false;
+    }
     if (actualPrincipalId === expectedPrincipalId) return true;
     appendAuditLog({
       type: `${kind}_origin_mismatch`,
@@ -2473,6 +3042,41 @@ export class LinkNode {
     ctx.permissions = stored?.permissions ? { ...stored.permissions } : { ...NO_PERMISSIONS };
   }
 
+  /**
+   * Who a frame relayed to this client really comes from, and what THIS machine lets that origin
+   * do. The hub stamped the sender into `originPrincipalId` in `bindMessageOrigin()` after
+   * authenticating it; the capabilities come from this machine's own paired record of that
+   * principal, and no record means none — never the hub's. `placeable` is false for an origin
+   * that is neither the hub nor in the hub-published roster; callers refuse those outright.
+   *
+   * One exception, the relayed twin of `applyStoredHubPermissions`: when the hub is a sibling
+   * terminal of this device, a frame from this device's own principal — the hub itself, or
+   * another sibling behind it — runs with full capabilities. There is never a paired record for
+   * self, so without this every sibling request was refused. Through a FOREIGN hub the same
+   * claim is only that hub's word, and honouring it would let any hub say "your sibling is
+   * asking" and read this machine with capabilities nobody granted it.
+   */
+  private resolveRelayedCaller(msg: ApplicationMessage): {
+    device: PairedDevice | undefined;
+    permissions: DevicePermissions;
+    placeable: boolean;
+  } {
+    const principalId = msg.originPrincipalId;
+    const hubPrincipalId = this.clientContext?.principalId;
+    const placeable = !!principalId && (
+      principalId === hubPrincipalId
+      || this.hubRoster.some((t) => t.principalId === principalId)
+    );
+    const device = principalId ? getPairedDevice(principalId, this.customOmpDir) : undefined;
+    const ownDeviceThroughOwnHub = !!principalId
+      && principalId === this.identity.principalId
+      && hubPrincipalId === this.identity.principalId;
+    const permissions = ownDeviceThroughOwnHub
+      ? { ...FULL_PERMISSIONS }
+      : (device?.permissions ?? NO_PERMISSIONS);
+    return { device, permissions, placeable };
+  }
+
   private persistPairedHubIdentity(): void {
     try {
       const peerCert = this.capturedServerCert || extractPeerCertificate(extractTlsSocket(this.clientWs));
@@ -2507,6 +3111,19 @@ export class LinkNode {
   // ── Operations & Helper Methods ───────────────────────────────────────────
 
   public sendMessage(to: string, text: string): boolean {
+    // Refuse an oversized payload here rather than writing it to the socket to be truncated on
+    // the way through, or dropped by the peer's frame cap while this side reports success.
+    if (typeof text !== "string" || text.length > MAX_PEER_MESSAGE_LENGTH) {
+      appendAuditLog({
+        type: "message_too_long",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        to,
+        length: typeof text === "string" ? text.length : 0,
+        limit: MAX_PEER_MESSAGE_LENGTH,
+      });
+      return false;
+    }
     const isBroadcast = to === "*";
     // Resolve the name to a principal here, so the frame carries the identity the caller meant
     // rather than a label another peer could be holding.
@@ -2549,7 +3166,22 @@ export class LinkNode {
     params: any = {},
   ): Promise<RpcResponseMsg> {
     const id = crypto.randomUUID();
+    // Order matters. A node with no usable peer must report that it is not connected rather than
+    // blame the roster for a target it can no longer resolve at all — the operator's next action
+    // differs completely.
+    if (!this.canSendApplicationTraffic()) {
+      throw new Error("Node not connected");
+    }
     const expectedPrincipalId = this.resolveExpectedResponder(to);
+    // Do not arm a pending entry we cannot correlate. Sending a request whose responder is
+    // unknown means the response can only be accepted on trust (see originMatchesPending), and
+    // the caller then waits its full timeout for an answer that could never be verified.
+    if (!expectedPrincipalId) {
+      throw new Error(
+        `Cannot send "${action}" to "${to}": that target does not resolve to a known principal, `
+        + `so its response could not be authenticated. Check the peer name with link_list.`,
+      );
+    }
 
     const msg: RpcRequestMsg = {
       type: "rpc_request",
@@ -2557,6 +3189,12 @@ export class LinkNode {
       id,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // The agent half of the origin. A relay overwrites both halves from its own authenticated
+      // context (`bindMessageOrigin`), but a frame this node sends as a hub reaches its client
+      // unrelayed, and the client keys exec grants on (principal, agent instance): without this
+      // a grant issued to the hub's agent could never match, because the lookup key was
+      // `hubPrincipal::`.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: expectedPrincipalId,
       action,
@@ -2603,7 +3241,14 @@ export class LinkNode {
    * response carrying no origin at all would satisfy any pending request.
    */
   private resolveExpectedResponder(to: string): string | undefined {
-    if (to.startsWith("ed25519-")) return to;
+    // A principal id is `<keytype>-sha256:<32 octets of colon hex>`. `identity.ts` accepts
+    // ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
+    // openssl invocation fails, so `ec-sha256:…` is ordinary in the field. A shortcut keyed on
+    // one key type means a caller addressing a peer by the full principal that `link_status`
+    // prints falls through to a roster lookup, resolves to nothing, and lands in the fail-open
+    // branch — principal-addressed routing broken for half the identity population.
+    const asPrincipal = canonicalPrincipalId(to);
+    if (asPrincipal) return asPrincipal;
     if (this.role === "hub") {
       for (const [, c] of this.hubConnections) {
         if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
@@ -2615,12 +3260,29 @@ export class LinkNode {
     return this.hubRoster.find((t) => t.name === to || t.principalId === to)?.principalId;
   }
 
+  /**
+   * Whether this node has a peer to carry application traffic at all. Checked before target
+   * resolution so a disconnected node says "not connected" instead of blaming the roster.
+   */
+  private canSendApplicationTraffic(): boolean {
+    return this.role === "hub" || (this.role === "client" && !!this.clientWs && !!this.clientContext);
+  }
+
   public async requestCompact(
     to: string,
     instructions?: string,
   ): Promise<CompactResponseMsg> {
     const id = crypto.randomUUID();
+    if (!this.canSendApplicationTraffic()) {
+      throw new Error("Node not connected");
+    }
     const expectedPrincipalId = this.resolveExpectedResponder(to);
+    if (!expectedPrincipalId) {
+      throw new Error(
+        `Cannot request compaction from "${to}": that target does not resolve to a known principal, `
+        + `so its response could not be authenticated. Check the peer name with link_list.`,
+      );
+    }
 
     const msg: CompactRequestMsg = {
       type: "compact_request",
@@ -2628,6 +3290,8 @@ export class LinkNode {
       id,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // See executeRemoteRpc: the full origin, not half of it.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: expectedPrincipalId,
       instructions,
@@ -2637,8 +3301,10 @@ export class LinkNode {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingCompactRequests.delete(id);
-        reject(new Error(`Compact request to "${to}" timed out after 180s`));
-      }, 180_000);
+        reject(new Error(
+          `Compact request to "${to}" timed out after ${Math.round(this.timings.compactTimeoutMs / 1000)}s`,
+        ));
+      }, this.timings.compactTimeoutMs);
 
       this.pendingCompactRequests.set(id, { expectedPrincipalId, resolve, reject, timeout });
 
@@ -2667,15 +3333,59 @@ export class LinkNode {
   }
 
   public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string }> {
+    // The state root is deliberately NOT an allowed outbound source. It holds
+    // `paired-devices.json` (every device's principal, SPKI, X.509 certificate, permission set
+    // and last address), `audit.log` (every grant, exec command and denial) and `link.json`
+    // (room records with hub fingerprints and endpoints) — and none of those names match
+    // `SENSITIVE_PATTERNS`, which is extension- and well-known-file based. Passing the state
+    // root through `additionalAllowedRoots` made `link_send_file ~/.omp/audit.log` a successful
+    // transfer of the security receipt, and `paired-devices.json` a transfer of the whole trust
+    // graph, from a surface a prompt injection can drive (any agent turn, and MCP).
+    // Workspace confinement is the control here; widening it to the secrets directory removes it
+    // at exactly the wrong place.
+    //
+    // Both sides are canonicalised with `realpathSync.native` and compared by
+    // `isPathWithinDenyRoot`: on macOS and Windows `~/.OMP/paired-devices.json` is the same file
+    // as `~/.omp/paired-devices.json`, and the JS `realpathSync` keeps the caller's spelling, so a
+    // case-sensitive compare let a differently-cased request past this deny.
+    //
+    // The deny runs inside `validateOutboundFile`, on the path it resolves and returns, and that
+    // returned path is the only one streamed. It used to run here on `path.resolve` of the raw
+    // request, which on POSIX keeps `\` as a filename character while `validateOutboundFile`
+    // reads it as a separator: `.omp\paired-devices.json` was checked as one name and sent as
+    // the trust graph. A literal path, a symlink planted in the workspace, a differently-cased
+    // or a backslash spelling all reach the same check.
+    const stateRoots: string[] = [];
+    for (const root of [this.customOmpDir, safeGetOmpDir()]) {
+      if (!root) continue;
+      try { stateRoots.push(fs.realpathSync.native(root)); } catch { stateRoots.push(path.resolve(root)); }
+    }
+
     const outboundCheck = validateOutboundFile(
       this.workspaceRoot,
       filePath,
-      this.customOmpDir ? [this.customOmpDir] : [],
+      [],
+      stateRoots,
     );
-    if (!outboundCheck.allowed) {
+    if (outboundCheck.deniedRoot !== undefined) {
+      const root = outboundCheck.deniedRoot;
+      appendAuditLog({
+        type: "outbound_state_dir_refused",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        to,
+        stateRoot: root,
+        requested: filePath,
+      });
+      return {
+        ok: false,
+        error: `Outbound transfer from the omp-link state directory (${root}) is forbidden: it holds paired-device records, the audit log and room configuration.`,
+      };
+    }
+    if (!outboundCheck.allowed || !outboundCheck.canonicalPath) {
       return { ok: false, error: outboundCheck.reason };
     }
-    const realFilePath = outboundCheck.canonicalPath || filePath;
+    const realFilePath = outboundCheck.canonicalPath;
 
     const hashInfo = await computeFileHashStreaming(realFilePath);
     const transferId = crypto.randomUUID();
@@ -2698,6 +3408,18 @@ export class LinkNode {
     } else if (this.role === "client" && this.clientWs && this.clientContext) {
       targetSocket = this.clientWs;
       targetCtx = this.clientContext;
+      // The client's only peer is the hub, so the responder has to come from the roster. Without
+      // this the ack pending entry is armed with no expectation and, now that an unknown
+      // responder fails closed, a transfer that would otherwise complete could never be acked —
+      // and a transfer whose ack could be produced by anyone should not be acked either.
+      targetPrincipalId = this.resolveExpectedResponder(to);
+      if (!targetPrincipalId) {
+        return {
+          ok: false,
+          error: `"${to}" does not resolve to a known principal, so its transfer ack could not be `
+            + `authenticated. Check the peer name with link_list.`,
+        };
+      }
     } else {
       return { ok: false, error: "Not connected" };
     }
@@ -2709,6 +3431,8 @@ export class LinkNode {
       transferId,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
+      // See executeRemoteRpc: the full origin, not half of it.
+      originAgentId: this.agentInstanceId,
       to,
       toPrincipalId: targetPrincipalId,
       filename,
@@ -2718,23 +3442,40 @@ export class LinkNode {
       ts: Date.now(),
     };
 
+    // No timer yet: it starts after the last chunk (below). Armed here, `fileAckTimeoutMs`
+    // capped the whole stream, so a large file on a slow link timed out mid-stream and, once
+    // the stream stopped on the lost entry, never arrived at all.
     const ackPromise = new Promise<FileAckMsg>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingFileAcks.delete(transferId);
-        reject(new Error(`Transfer ack timeout for "${transferId}"`));
-      }, 60_000);
-      this.pendingFileAcks.set(transferId, { expectedPrincipalId: targetPrincipalId, resolve, reject, timeout });
+      this.pendingFileAcks.set(transferId, {
+        expectedPrincipalId: targetPrincipalId,
+        targetAgentInstanceId: this.role === "hub" ? targetCtx?.agentInstanceId : undefined,
+        resolve,
+        reject,
+      });
     });
     // This promise is awaited only after every chunk has been streamed, but it can be rejected
     // long before that — a peer disconnecting mid-stream fails it at once. A rejection with no
     // handler attached yet is reported as unhandled, and Node turns that into a fatal
     // uncaught exception. The real outcome is still awaited below; this only claims it early.
     ackPromise.catch(() => {});
+    // A receiver answers before the last chunk only to refuse: an offer it will not take, or a
+    // chunk it could not use. Every chunk sent after that is refused again, and audited again on
+    // the receiver, so the stream stops once the ack has settled, and that outcome, not the
+    // stream stopping, is what the caller gets. Mid-stream the ack settles only on the
+    // receiver's answer or on the loss of the target's own link (`rejectPendingRequests`); no
+    // timer runs and a sibling's disconnect does not touch it.
+    const settled: { ack?: FileAckMsg; error?: string } = {};
+    ackPromise.then(
+      (ack) => { settled.ack = ack; },
+      (err: unknown) => { settled.error = err instanceof Error ? err.message : String(err); },
+    );
 
     this.sendApplicationFrame(targetSocket, targetCtx, offer);
 
     const sendChunkFn = (chunk: FileChunkMsg) => {
+      if (settled.ack || settled.error !== undefined) return false;
       chunk.originPrincipalId = this.identity.principalId;
+      chunk.originAgentId = this.agentInstanceId;
       chunk.toPrincipalId = targetPrincipalId;
       if (this.role === "hub") {
         if (targetSocket && targetCtx && targetCtx.phase === "authenticated") {
@@ -2764,15 +3505,26 @@ export class LinkNode {
       );
     } catch (err: unknown) {
       // Nothing will consume the ack once the stream itself failed: drop the pending entry so
-      // its 60s timer does not fire into a caller that already has an answer.
+      // nothing later settles it for a caller that already has an answer.
       const pending = this.pendingFileAcks.get(transferId);
       if (pending) {
         clearTimeout(pending.timeout);
         this.pendingFileAcks.delete(transferId);
       }
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      if (settled.ack) return { ok: settled.ack.ok, error: settled.ack.error };
+      return { ok: false, error: settled.error ?? (err instanceof Error ? err.message : String(err)) };
     }
 
+    // Every chunk is out: now the receiver has `fileAckTimeoutMs` to verify and answer.
+    const awaiting = this.pendingFileAcks.get(transferId);
+    if (awaiting) {
+      awaiting.timeout = setTimeout(() => {
+        this.pendingFileAcks.delete(transferId);
+        awaiting.reject(new Error(
+          `Transfer ack timeout for "${transferId}" (${Math.round(this.timings.fileAckTimeoutMs / 1000)}s)`,
+        ));
+      }, this.timings.fileAckTimeoutMs);
+    }
     const finalAck = await ackPromise;
     return { ok: finalAck.ok, error: finalAck.error };
   }
@@ -2865,7 +3617,15 @@ export class LinkNode {
       version: PROTOCOL_VERSION,
       // Stamped so a client can tell the hub's membership attestation from a peer's own status
       // frame relayed through the hub. Without it the two are indistinguishable on the wire.
-      id: `terms-${Date.now()}`,
+      //
+      // Must be unique per broadcast, so it is a uuid and not a timestamp: the inbound gate
+      // deduplicates on `id`, and `broadcastTerminalList()` fires several times inside one
+      // millisecond during churn (evict-superseded -> socket-close -> broadcast, then the
+      // newcomer's client_hello -> broadcast). Two frames stamped in the same millisecond
+      // collapse into one on every receiving peer, which is left holding a stale roster that
+      // omits a terminal the hub already considers live — and `resolveExpectedResponder` reads
+      // that roster, so the peer then refuses to address a terminal that is actually there.
+      id: `terms-${crypto.randomUUID()}`,
       from: this.terminalName,
       originPrincipalId: this.identity.principalId,
       status: { terminals: list },
@@ -2906,15 +3666,26 @@ export class LinkNode {
 
   /**
    * Rejects every in-flight correlated request. A dropped link must fail its callers now: a
-   * pending RPC otherwise waits out its full 30 s timeout (180 s for a compact, 60 s for a file
+   * pending RPC otherwise waits out its full rpcTimeoutMs (compactTimeoutMs for a compact, fileAckTimeoutMs for a file
    * ack) after the peer is already known to be gone.
    */
-  private rejectPendingRequests(reason: string, onlyPrincipalId?: string): void {
-    const drop = <T extends { expectedPrincipalId?: string; timeout: NodeJS.Timeout; reject: (err: Error) => void }>(
+  private rejectPendingRequests(reason: string, onlyPrincipalId?: string, onlyAgentInstanceId?: string): void {
+    const drop = <T extends {
+      expectedPrincipalId?: string;
+      targetAgentInstanceId?: string;
+      timeout?: NodeJS.Timeout;
+      reject: (err: Error) => void;
+    }>(
       map: Map<string, T>,
     ): void => {
       for (const [key, p] of map) {
         if (onlyPrincipalId !== undefined && p.expectedPrincipalId !== onlyPrincipalId) continue;
+        // An entry bound to one terminal waits on that terminal only, not on its siblings.
+        if (
+          onlyAgentInstanceId !== undefined
+          && p.targetAgentInstanceId !== undefined
+          && p.targetAgentInstanceId !== onlyAgentInstanceId
+        ) continue;
         clearTimeout(p.timeout);
         map.delete(key);
         p.reject(new Error(reason));
@@ -3002,8 +3773,6 @@ export class LinkNode {
     }
     this.hubConnections.clear();
     this.hubRoster = [];
-    this.terminalStatuses.clear();
-    this.terminalContexts.clear();
     this.role = "disconnected";
   }
 }

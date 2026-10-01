@@ -445,8 +445,11 @@ describe("REGRESSION R12: legitimate correlated answers still resolve", () => {
   async function joinAsPeer(node, label, dir) {
     savePairedDevice(deviceRecord(node, label, FULL_PERMISSIONS), dirs.hub);
     await node.connectToHub(`wss://127.0.0.1:${hub.port}`, hub.identity.fingerprint);
-    // This peer explicitly grants its hub inspection rights; the relayed request is carried on
-    // the hub connection, so without this the target's own gate would (correctly) deny it.
+    // Each peer grants its own hub the rights the hub needs to act on it directly. Note this is
+    // NOT what authorizes a *third-party* relayed request: since F2 the caller of a relayed RPC
+    // is the originating peer and its capability set is this machine's record of that peer, so
+    // the cross-seeding below is what actually makes alpha<->beta reads legal. Granting the hub
+    // everything no longer reaches every peer behind it (see REGRESSION R51).
     savePairedDevice(deviceRecord(hub, "relay-hub", FULL_PERMISSIONS), dir);
     if (node.clientContext) node.clientContext.permissions = FULL_PERMISSIONS;
   }
@@ -487,11 +490,24 @@ describe("REGRESSION R12: legitimate correlated answers still resolve", () => {
     await hub.startHub();
     await joinAsPeer(alpha, "relay-alpha", dirs.alpha);
     await joinAsPeer(beta, "relay-beta", dirs.beta);
+    // The legitimate trust for a peer-to-peer read: each side holds a record of the other.
+    savePairedDevice(deviceRecord(alpha, "relay-alpha", FULL_PERMISSIONS), dirs.beta);
+    savePairedDevice(deviceRecord(beta, "relay-beta", FULL_PERMISSIONS), dirs.alpha);
     const ready = await pollUntil(() => {
       const names = hub.getConnectedTerminalsList().map((t) => t.name);
       return names.includes("relay-alpha") && names.includes("relay-beta");
     });
     assert.ok(ready, "Test setup: both peers must be authenticated on the hub");
+    // The hub's view goes true the moment beta authenticates; the *caller's* roster is a frame
+    // behind it. Since an unresolvable responder now fails closed instead of failing open, the
+    // caller must actually hold the callee before the RPC is issued, or the test races its own
+    // routing table.
+    const callerReady = await pollUntil(() =>
+      alpha.getConnectedTerminalsList().some((t) => t.name === "relay-beta"));
+    assert.ok(
+      callerReady,
+      `Test setup: alpha's roster never learned about relay-beta: ${JSON.stringify(alpha.getConnectedTerminalsList().map((t) => t.name))}`,
+    );
   });
 
   after(async () => {

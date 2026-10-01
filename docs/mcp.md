@@ -57,9 +57,9 @@ prefixed `[omp-link-mcp]` on stderr.
 | Tool | Parameters | Needs the link usable | Notes |
 |---|---|---|---|
 | `link_status` | none | no | Call this first. Also **delivers buffered peer messages**: MCP has no server-to-model push, so an inbound `link_send` waits here (cap 100, oldest dropped) and is cleared once reported |
-| `link_send` | `to`, `message` | yes | `to: "*"` broadcasts. A name that is not on the roster is refused, not reported as sent |
+| `link_send` | `to`, `message` | yes | `to: "*"` broadcasts. A name that is not on the roster is refused, not reported as sent, and so is a message over 64 000 characters |
 | `link_list` | none | yes | Roster; marks which entry is this agent |
-| `link_discover` | none | no | LAN + Tailscale sweep. Results are **unverified candidates**, never trust |
+| `link_discover` | none | no | Sweeps within the active network mode — **loopback only** unless `"network"` (or `OMP_LINK_NETWORK`) says `lan` or `tailscale` ([README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)). Results are **unverified candidates**, never trust |
 | `link_exec` | `to`, `action`, `command?`, `filePath?`, `pattern?`, `count?` | yes | `action` ∈ `git_status`, `git_diff`, `git_log`, `search_text`, `read_file`, `list_dir`, `exec`. `exec` still needs the peer's grant |
 | `link_send_file` | `to`, `filePath` | yes | Streamed, SHA-256 verified, lands in the peer's quarantine inbox |
 
@@ -68,8 +68,10 @@ Parameter names, types and optionality are identical to the Pi extension's tools
 host works on the other. The difference is the delivery shape: `details` is returned as MCP
 `structuredContent`, and a refusal comes back as a tool result with `isError: true` and a sentence
 naming the next action, not as a JSON-RPC error. `link_status` carries three fields the extension
-has no need for: `attach` (`{phase, detail, sasCode}`, where `phase` is `attaching`, `attached`,
-`no-room`, `unavailable` or `pairing`), `configWarning` (re-read from `link.json` on every call,
+has no need for: `attach` (`{phase, detail, sasAvailable}`, where `phase` is `attaching`,
+`attached`, `no-room`, `unavailable` or `pairing`, and `sasAvailable` says whether a pairing
+code is pending — the code itself is only in the human-readable `detail` and the text content,
+never a structured field, so it is not handed to the model as data), `configWarning` (re-read from `link.json` on every call,
 so repairing a corrupt file stops being reported without a restart) and `messages` (the buffered
 peer messages this call is delivering).
 
@@ -172,13 +174,17 @@ stderr.
 This is the normal first state, and it is not an error:
 
 - **`tools/list` works with the link down.** A host builds its tool catalogue at startup, long
-  before anyone has run `omp-link create`. Discovery never depends on connectivity.
+  before anyone has run `/link create`. Discovery never depends on connectivity.
 - **Every call fails fast with an actionable message** instead of blocking. With nothing in
   `link.json`:
 
   ```
-  No room is configured in /Users/you/.omp/link.json. Rooms are created and joined by a human: run `omp-link create <name>` to host one, or `omp-link join <ip:port>` to enter one, then call any link tool again.
+  No room is configured in /Users/you/.omp/link.json. Rooms are created and joined by a human in an omp or pi terminal: run `/link create <name>` there to host one, or `/link join <ip:port>` to enter one. This server attaches to that room on the next link tool call.
   ```
+
+  Every command the server names is one an omp or pi terminal actually runs — never the
+  `omp-link` CLI, which refuses `create`, `join` and `on` (`"create" runs inside the agent —
+  type "/link create" in OMP or Pi.`).
 
 - **A room that appears later is picked up without restarting the editor.** Every tool call
   re-attempts the attach (rate-limited to one attempt per 3 s, and never while a pairing is
@@ -188,24 +194,25 @@ Other states, and what each one says:
 
 | State | The server says, in substance |
 |---|---|
-| Room is hosted by this machine but nothing is hosting it now | Start it with `omp-link on` (or `/link on` inside Pi); this MCP server never opens a listening port by itself |
-| Host is unreachable | Could not reach room "<label>" at `<endpoint>`; check the host is running `omp-link on`, then call any link tool again |
+| Room is hosted by this machine but nothing is hosting it now | Start it by running `/link on` in an omp or pi terminal on this machine; this MCP server never opens a listening port by itself |
+| Host is unreachable | Could not reach room "<label>" at `<endpoint>`: `<message>`. Check the room is hosted (`/link on` in an omp or pi terminal on the host), then call any link tool again |
 | Host has not approved this device | Compare the 4-word code on BOTH screens, then approve it there with `/link accept <id> <code>`. Nothing is shared until the host approves |
-| Pinned identity changed | `<endpoint>` no longer matches the identity pinned for room "<label>". Nothing was sent to it. Verify with the host operator, then re-pair from a terminal |
+| Pinned identity changed | `<endpoint>` no longer matches the identity pinned for room "<label>". No application data was sent to it. Verify the new identity with the host operator, then re-pair by running `/link join <endpoint>` in an omp or pi terminal on this machine |
 
 No stack trace ever reaches these strings; a regression test asserts it.
 
 ## Rooms are a human decision
 
 The server attaches to the room already recorded in `link.json`. It never creates a room, never
-pairs on its own, and never hosts. Creating and joining stay with a person at a terminal:
+pairs on its own, and never hosts. Creating and joining stay with a person at an OMP/Pi
+terminal:
 
-```bash
-omp-link create backend      # host a new room
-omp-link join 192.168.1.42:9900   # enter an existing one
+```
+/link create backend                    # host a new room
+/link join 192.168.1.42:9900 <secret> <fingerprint>   # enter one: the line /link invite prints
 ```
 
-or `/link create` / `/link join` inside OMP/Pi ([commands.md](commands.md)). Pairing approval is
+([commands.md](commands.md); the `omp-link` CLI has no `create` or `join`). Pairing approval is
 also unchanged: the host operator compares the four words and runs `/link accept <id> <code>`.
 That is the whole trust boundary, and an editor-spawned background process is deliberately on the
 wrong side of it.
@@ -242,10 +249,11 @@ install.
 | `claude mcp add` consumes your arguments, or the server starts with the wrong ones | The `--` separator was omitted | Re-add with `-- omp-link-mcp` |
 | `/mcp` shows omp-link as "Pending approval" | Project-scoped `.mcp.json` in an untrusted workspace | Trust/approve the workspace; a cloned repo cannot approve its own servers |
 | `command not found: omp-link-mcp` | The bin is not on `PATH` (no global install or `setup.sh`) | Point the host at `node /absolute/path/to/omp-link/bin/omp-link-mcp.mjs` |
-| Every tool answers "No room is configured …" | `link.json` has no `currentRoomId`, or it names a room that is gone | `omp-link create <name>` or `omp-link join <ip:port>`, then call any tool again — no restart needed |
-| Every tool answers "… hosted by this machine, but no terminal is hosting it right now" | The room's host is this machine and no terminal is up | `omp-link on`, or `/link on` inside OMP/Pi |
+| Every tool answers "No room is configured …" | `link.json` has no `currentRoomId`, or it names a room that is gone | `/link create <name>` or `/link join …` in an OMP/Pi terminal, then call any tool again — no restart needed |
+| Every tool answers "… hosted by this machine, but no terminal is hosting it right now" | The room's host is this machine and no terminal is up | `/link on` inside OMP/Pi (`omp-link on` is refused by the CLI) |
 | Tools stay blocked with a 4-word code in the message | The host operator has not approved this device | Compare the code on both screens, then `/link accept <id> <code>` on the host |
-| `… no longer matches the identity pinned for room` | Pinned SPKI changed — re-install, deleted identity, or an impostor | Stop. Verify the host's principal out of band ([troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch)) |
+| `… no longer matches the identity pinned for room …` | Pinned SPKI changed — re-install, deleted identity, an impostor, or a remembered host's key changed. That case is refused inside TLS chain verification first, but the server still classifies the resulting error as a pin mismatch and reports it this way, not as an outage | Stop. Verify the host's principal out of band ([troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch)) |
+| `Could not reach room "<label>" at <endpoint>: …` | An ordinary reachability failure — the host is down, unreachable, or not currently hosting | Check the room is hosted, then call any link tool again to retry |
 | `link_send` returns "No agent named …" | The name is not on the roster | `link_list` first; names are per-terminal and the MCP terminal is `<name>-mcp` |
 | Peers see two similar names, one suffixed `@<6 hex>` | Your Pi terminal and the MCP server chose the same display name | Pass `--name` to the server, or `--link-name` to the terminal |
 | Host reports a parse error or the session hangs at startup | Something wrote to stdout | Report it: stdout is claimed at startup and reserved for frames. Check stderr for the offending line |

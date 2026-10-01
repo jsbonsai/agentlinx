@@ -300,12 +300,25 @@ export class TransferReceiver {
       return { ok: false, error: "Invalid or dangerous filename" };
     }
 
-    // Generate receiver-controlled quarantine directory outside workspace
-    const safeWorkspace = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
-    const inboxRoot = path.join(this.ompDir, "inbox", safeWorkspace);
-    fs.mkdirSync(inboxRoot, { recursive: true, mode: 0o700 });
+    // Generate receiver-controlled quarantine directory outside workspace.
+    //
+    // The filesystem calls belong inside a `try`. Every other failure mode in this function
+    // answers `{ ok: false, error }`, and an `EACCES`/`ENOSPC` escaping here instead lands in
+    // the fire-and-forget `.catch` in `routeApplicationMessage`, which audits the dispatch
+    // failure but sends nothing back — so the sender blocks for its full ack timeout on a
+    // receiver that could have said "my inbox is not writable" in a millisecond. A denial must
+    // answer in the request's own shape.
+    let quarantineDir: string;
+    try {
+      const safeWorkspace = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const inboxRoot = path.join(this.ompDir, "inbox", safeWorkspace);
+      fs.mkdirSync(inboxRoot, { recursive: true, mode: 0o700 });
+      quarantineDir = fs.mkdtempSync(path.join(inboxRoot, `rx-${this.stagingOwner}-`));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: `Cannot create quarantine directory: ${message}` };
+    }
 
-    const quarantineDir = fs.mkdtempSync(path.join(inboxRoot, `rx-${this.stagingOwner}-`));
     const tempPath = path.join(quarantineDir, `${safeFilename}.part`);
     const finalPath = path.join(quarantineDir, safeFilename);
 

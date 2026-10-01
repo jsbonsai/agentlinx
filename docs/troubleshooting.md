@@ -4,6 +4,7 @@ Symptom → cause → fix. Symptoms are the literal strings the source produces;
 if you are not sure which one you have.
 
 - [Port 9900 is in use](#port-9900-is-in-use)
+- [A peer cannot connect: the hub is loopback-only](#a-peer-cannot-connect-the-hub-is-loopback-only)
 - [PAIRING_UNSUPPORTED_RUNTIME](#pairing_unsupported_runtime)
 - [Pin mismatch](#pin-mismatch)
 - ["Access Denied" and permission denials](#access-denied-and-permission-denials)
@@ -86,6 +87,43 @@ There is no flag to move the port. If you need `9900` free, stop the holder.
 
 ---
 
+## A peer cannot connect: the hub is loopback-only
+
+### Symptom
+
+The hosting terminal printed this when the room came up:
+
+```
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
+```
+
+From the other machine, `/link join <ip>:9900` fails with a connection error
+(`ECONNREFUSED`, or a timeout through a firewall) and no pairing request ever reaches the
+hub. `/link status` on the host repeats the sentence under its `Network` line.
+
+### Cause
+
+That is the default: a hub binds `127.0.0.1` until someone opts in to more
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise),
+`SECURITY.md` §10).
+
+### Fix
+
+On the **hosting** machine, set `"network": "lan"` (or `"tailscale"`) in
+`<OMP_DIR>/link.json`, or launch with `--bind <addr>`, then restart that terminal — the setting
+is read once at startup. Verify before asking the peer to retry:
+
+```bash
+curl -sk --max-time 3 https://192.168.1.42:9900/status
+```
+
+and `/link doctor` in the hosting terminal (`listening` should no longer be `127.0.0.1`). If the
+hub now listens on the LAN address and the probe still fails, the remaining causes are the host
+firewall or the wrong interface — not omp-link's binding.
+
+---
+
 ## PAIRING_UNSUPPORTED_RUNTIME
 
 ### Symptom
@@ -165,23 +203,36 @@ bug to work around.
 
 ### Symptom
 
-The common one, raised inside the TLS handshake by `checkServerIdentity` (`src/tls.ts`):
+Rejoining a remembered, paired host whose key changed fails inside the TLS handshake. This
+machine installs the host's stored certificate as the only CA for that connection, so node
+refuses the new key while verifying the chain, before omp-link's own post-handshake checks run.
+`connectToHub` recognises that chain-trust failure — on a connect that installed a stored
+certificate as the anchor — as the pin mismatch it is, and reports it as one:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: Server certificate pinning mismatch! Expected AA:BB:...:FF, received 11:22:...:99
+Could not rejoin "backend" at 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF, but the host presented CC:DD:...:EE that is not the one stored for it (TLS DEPTH_ZERO_SELF_SIGNED_CERT)
 ```
 
-The second, from the post-handshake re-check in `connectToHub`:
+audited `hub_pin_mismatch` with `expectedFingerprint`, `actualFingerprint` (the certificate the
+host presented, read off the socket as the handshake completes — `null` if that could not be
+done), the node error and a `tlsErrorCode` naming the chain-trust code (`chainTrustFailureCode()`
+in `src/tls.ts`; only chain-trust codes count — an expired certificate or a transport error still
+surfaces as itself, not a mismatch).
+
+(Recent Node versions append a hint about `--use-system-ca` to the underlying error. Ignore it:
+installing a CA is not the fix.)
+
+A first join with a typed fingerprint (the `/link invite` line) is refused by the post-handshake
+check in `connectToHub` instead, and audited `hub_pin_mismatch` the same way, with no stored
+certificate to read `actualFingerprint` from and no `tlsErrorCode`:
 
 ```
 Could not join 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF
 ```
 
-and, when a fingerprint was supplied but the whole connection is refused as unpinned:
-
-```
-Unpinned hub certificate rejected (11:22:...:99). Initial pairing requires explicit trust confirmation.
-```
+`Server certificate pinning mismatch! Expected …, received …` is `checkServerIdentity`'s
+wording (`src/tls.ts`). Node calls it only when there is no stored certificate installed as the
+CA, so you will see it only on an unpinned or first-join connection, never on a remembered host.
 
 ### Cause
 
@@ -190,7 +241,7 @@ Legitimate causes: the host reinstalled and lost `~/.omp/identity/`, you are tal
 different machine at the same address, or a `paired_store_reset` wiped one side. The
 illegitimate cause is someone else answering on that endpoint.
 
-Nothing was sent either way. Pinning happens during the handshake, before any application
+Nothing was sent either way: both refusals happen before `client_hello` or any application
 frame exists.
 
 ### Fix
@@ -223,11 +274,13 @@ frame exists.
      last seen    2026-09-10T12:04:11.000Z
    ```
 
-2. **If the change is expected**, drop the stale pin and pair again with a fresh SAS:
+2. **If the change is expected**, drop the stale pin and pair again. Join with the full line
+   `/link invite` prints on the host, so this machine pins the new key it just compared instead
+   of trusting whoever answers ([../SECURITY.md](../SECURITY.md) §8):
 
    ```
    /link revoke mac-mini
-   /link join 192.168.1.42:9900
+   /link join 192.168.1.42:9900 <secret> <fingerprint>
    ```
 
 3. **If it is not expected**, stop. Do not re-pair. Check the log on both machines:
@@ -236,35 +289,64 @@ frame exists.
    grep -E '"(hub_pin_mismatch|paired_store_reset)"' ~/.omp/audit.log
    ```
 
-### Note: both mismatch wordings reach the blocked card
+   A key change on a *remembered* host now writes `hub_pin_mismatch` too, with a
+   `tlsErrorCode` field naming the chain-trust error node raised. An empty result on the
+   joiner's side means the join never happened at all (a transport error, not a mismatch).
+
+### Note: which wordings reach the blocked card
 
 `joinEndpoint` sets `blockedReason` — which is what renders the
 `Link · Blocked — identity changed` card and makes `requireUsable()` say
 `Link is blocked: …` — whenever the error matches
-`/fingerprint mismatch|pinning mismatch/i`. That covers both paths: the TLS-level failure
-(`Server certificate pinning mismatch! …`, raised first by `checkServerIdentity`) and the
-post-handshake re-check in `connectToHub` (`SPKI fingerprint mismatch: …`). In practice the
-TLS one is what you see, because `checkServerIdentity` runs first.
+`/fingerprint mismatch|pinning mismatch/i`. Both `hub_pin_mismatch` wordings match: the
+post-handshake refusal (`SPKI fingerprint mismatch: expected X`) and the chain-trust refusal on
+a remembered host (`SPKI fingerprint mismatch: expected X, but the host presented Y … (TLS
+CODE)`). The second wording's rule is about the **key**, not the date: when the certificate the
+host presented can be read, its key decides whatever the TLS code says, so an impostor's key
+wrapped in an expired or not-yet-valid certificate (`CERT_HAS_EXPIRED`, `CERT_NOT_YET_VALID`)
+still reaches this wording and the Blocked card — OpenSSL can report the validity-period code
+instead of a chain-trust one once a key mismatch is also involved. Only the **pinned key's own**
+certificate merely being past its date, or a plain transport error with no certificate to read
+at all, is excluded and reaches the card as an ordinary connection failure instead.
 
-The card and the error text say the same thing, and both mean:
-**do not proceed until you have compared fingerprints.**
+Whichever wording you got, it means: **do not proceed until you have compared fingerprints.**
+
+### Getting out of `Blocked`
+
+The Blocked card offers `/link off` as "stand down". That, `/link create <name>`, and
+`/link join <ip:port>` naming or picking an address all end the block — it belongs to the
+specific room that mismatched, not to the terminal, so standing down or choosing a different
+room clears it. Retrying the *same* remembered room with `/link on` keeps the block until that
+room verifies; nothing auto-retries it for you. If you land on an old build where `/link off`
+still reports `Left the room` while the card stays Blocked, or `/link create` hosts a room the
+status line still calls Blocked, that was a bug (fixed in review round 4) — upgrade rather than
+restarting the terminal as a workaround.
 
 ---
 
 ## "Access Denied" and permission denials
 
-A denial always answers in the request's own protocol shape (`sendDenial`), so you learn
-immediately instead of waiting out a timeout.
+`sendDenial` answers only a frame that is itself waiting for an answer: `link_exec`,
+`link_compact` and `link_send_file` are correlated requests, so a denial reaches you
+immediately, in the request's own protocol shape, instead of you waiting out a timeout.
 
 | You did | You get back | Rendered as |
 |---|---|---|
 | `link_exec` any inspection action | `rpc_response{error}` | `RPC execution error on "<peer>": Permission denied: action requires "<cap>" capability, which is not granted to this device` |
 | `link_compact` | `compact_response{reason}` | `Compact request declined by "<peer>": Permission denied: …` |
 | `link_send_file` | `file_ack{error}` | `File transfer failed: Permission denied: …` |
-| `link_send`, or a `status_update` | `chat{text}` | `[<peer>] [Access Denied] Permission denied: action requires "message" capability, which is not granted to this device` |
 
-The literal `[Access Denied]` prefix is the fallback arm of `sendDenial`, used for frame
-types that have no reply shape of their own — chat, direct messages, status updates.
+`link_send`, and the automatic `status_update` broadcast, are **not** answered at all when the
+receiver refuses them. A chat or direct message that a peer's gate declines to relay to its
+model gets no reply frame — you get no error, no "sent" confirmation either way, and the
+send itself still reports success, because it only confirms the hub accepted the frame for
+relay. The refusal exists only as an `authorization_denied` line in the *receiving* machine's
+own audit log (below). This is deliberate: answering those with a denial chat is what a round-4
+fix removed — addressed back to the sender, that denial was itself a `message`-gated chat, so
+two clients that had each denied their hub's `message` capability refused each other's refusals
+in an unbounded loop. `link_exec`, `link_compact` and `link_send_file` are unaffected: every
+answer they get is a correlated response (`rpc_response`, `compact_response`, `file_ack`), which
+no gate refuses, so there is nothing to loop.
 
 ### Cause
 
@@ -289,6 +371,18 @@ Two distinct reason strings mean two different things:
 - `No device permissions attached to connection` — there is no record at all, e.g. the
   connection authenticated but the paired-device record was removed underneath it.
   Reconnect.
+
+**Asking a peer that is not the hub?** The request is relayed, and it has to clear **two**
+records on the receiver: its own record of the **hub** first (the ordinary gate every frame
+clears — a refusal here is audited against the hub's principal, and shows up even when the hub
+itself has every capability you would expect), and then its own record of **you**, the origin
+the hub attested. Either one missing refuses the request (audited `authorization_denied`
+against whichever record failed it), however much the other side is allowed. The two devices
+need a paired record of each other, which only a direct pairing creates: one of them hosts a
+room, the other joins it and is approved — and the receiver's record of the hub must separately
+allow the capability too. Terminals on one machine skip all of this only when the hub relaying
+the request is also that same device; through a foreign hub a sibling is checked the same way as
+any other peer ([../SECURITY.md](../SECURITY.md) §2).
 
 ### Fix
 
@@ -404,10 +498,10 @@ omp-link cleanup --apply    # remove only: owner pid dead AND idle past transfer
 No hubs responded on tailscale.
 ```
 
-or from the tool:
+or from `link_discover`:
 
 ```
-No omp-link hubs responded on LAN or Tailscale.
+No omp-link hubs responded on tailscale.
 ```
 
 ### Cause and fix, in check order
@@ -422,9 +516,9 @@ No omp-link hubs responded on LAN or Tailscale.
   network            lan · lan 192.168.1.42 · tailscale 100.94.12.7
 ```
 
-If that says `lan`, the Tailnet branch of `discoverAllHubs` never runs — the mode gates it.
-There is no command to change this; `link-network` was removed with no replacement. Edit
-`<OMP_DIR>/link.json` and restart the agent:
+If that says `lan` (or `loopback`, the default), the Tailnet branch of `discoverAllHubs` never
+runs — the mode gates it. There is no command to change this; `link-network` was removed with
+no replacement. Edit `<OMP_DIR>/link.json` and restart the agent:
 
 ```bash
 node -e '
@@ -519,8 +613,10 @@ A client has no inbound connections of its own. `getConnectedTerminalsList()` re
 
 Two ways it can be empty:
 
-- The hub authenticated the client through a path that sends `server_hello` **without**
-  `terminals`. The invite branch inside `initiatePairingForSocket` is such a path.
+- The client paired by code. That `server_hello{requiresPairing:true}` carries no
+  `terminals`, so its first roster is the `status_update` the hub broadcasts once
+  `/link accept` succeeds. Every `requiresPairing:false` answer, invite included, carries the
+  roster.
 - `status_update` frames are being denied. They require the `observe` capability, and
   `broadcastTerminalList` sends them as ordinary application frames — so a client whose
   stored record for the hub lacks `observe` drops its own roster updates and audits
@@ -781,6 +877,9 @@ omp-link doctor — measured values only
   state dir         /Users/you/.omp
   agent binary      omp
   tailscale         /Applications/Tailscale.app/Contents/MacOS/Tailscale
+  network mode      loopback (this machine only: other machines cannot join; default: "network" is unset or not one of loopback, lan, tailscale)
+                      To allow LAN peers set networkMode lan ("network": "lan" in link.json)
+                      or pass --bind <addr> when launching the terminal.
 
   identity:
     device-cert.pem   mode 600
@@ -809,6 +908,7 @@ omp-link doctor — measured values only
 | `state dir` | `resolveOmpDir()` | `(missing)` → nothing has been created yet, which is fine before first use |
 | `agent binary` | `OMP_BIN`, `PI_BIN`, then `omp`/`pi` on PATH and known install dirs | `(not found: install omp or set OMP_BIN)` → the launcher cannot start the agent |
 | `tailscale` | Four candidate paths | `(not found)` → Tailnet discovery is impossible |
+| `network mode` | `OMP_LINK_BIND`, `OMP_LINK_NETWORK`, then `network` in `link.json`, then the default — the same ladder the hub uses, minus `--bind` | `loopback (…; default: …)` → **nobody chose a reach**, so a hub started here binds `127.0.0.1` and remote peers cannot connect ([fix](#a-peer-cannot-connect-the-hub-is-loopback-only)). `lan (reachable from other machines; from link.json)` and the like → opted in; the `from …` names the channel. A shell cannot see a `--bind` given to an agent terminal, so for a terminal launched with one, trust that terminal's `/link doctor` instead |
 | `identity:` | Mode bits of `device-{cert,key}.pem` | `absent (created on first use)` before first run. **Anything other than `mode 600` on the key is a finding** |
 | `install links:` | `lstat` + `readlink` of four paths | `dangling` → re-run `./setup.sh`, or `omp-link cleanup --apply`. `not-a-symlink` → a real directory is shadowing the symlink; remove it. `absent` for both `.omp` and `.pi` → the extension will not load |
 | `tcp 9900:` | `lsof`-based owner probe | `nothing listening` → no hub here. `pid … (this user)` → you own it. `ownership NOT proven: <reason>` → cleanup will refuse to touch it |
@@ -831,9 +931,12 @@ omp-link doctor
   state directory    /Users/you/.omp
   paired devices     1
   link state         hosting
-  listening          0.0.0.0:9900
+  listening          127.0.0.1:9900
+                     Listening on 127.0.0.1:9900 only: other machines cannot join. To allow
+                     LAN peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
   port 9900          omp-link hub, room 6f1c0a5e-...
-  network            lan · lan 192.168.1.42 · tailscale 100.94.12.7
+  network            loopback · lan 192.168.1.42 · tailscale 100.94.12.7
+  bind decided by    default (unset networkMode means loopback: other machines cannot join)
   config             /Users/you/.omp/link.json (file values in force)
   audit events       50 recent
 ```
@@ -846,15 +949,17 @@ omp-link doctor
 | `paired devices` | `loadPairedDevices().size` | `0` after you expected pairings → look for the reset note |
 | `NOTE` | `wasPairedStoreReset()` | `the paired-device store was reset by an upgrade; re-pair your devices` — every device must re-pair. There is deliberately no migration |
 | `link state` | `linkState()` | `off`, `starting`, `pairing`, `hosting`, `connected`, `reconnecting`, `blocked`. `blocked` means a pin mismatch and will not auto-retry |
-| `listening` | Hub only: `bindHost:port` | `0.0.0.0` in `lan` mode, the `100.x` address in `tailscale` mode. `127.0.0.1` means loopback-only |
+| `listening` | Hub only: `bindHost:port` | `127.0.0.1` is the **default** and means no other machine can join ([loopback-only fix](#a-peer-cannot-connect-the-hub-is-loopback-only)). `0.0.0.0` is `lan` mode, the `100.x` address is `tailscale` mode. When the line is loopback the notice is repeated underneath |
 | `port 9900` | Live loopback `/status` probe | `no omp-link hub responded` while `link state` is `hosting` → you are bound to a non-loopback interface only, or the listener died |
 | `tls to host` | Client only: `socket.getProtocol()` on the live socket | Must be `TLSv1.3`. `not connected` while the card claims connected is a contradiction worth reporting |
 | `host identity` | Client only | `<principal>… pinned` is good; `unverified` means no certificate was captured |
-| `network` | `networkMode` + `getNetworkInfo()` | `tailscale not detected` while mode is `tailscale` → hosting will fail |
+| `network` | `networkMode` + `getNetworkInfo()` | `tailscale not detected` while mode is `tailscale` → hosting will fail. `loopback` while you expected peers → they cannot reach you |
+| `bind decided by` | The extension's own `bindPlan.modeSource`, always — never the node's, which would read `option` once one exists, because index.ts hands it the mode already resolved | Which channel chose the mode: `flag`, `env`, `config`, or `default` when neither a mode nor an address was named. An address given with no mode (`--bind 0.0.0.0`) reports *that address's* channel, not `default` |
 | `config` | `loadConfig()`, re-read at each run | `(defaults in force)` while you expected your edits → the file is missing, unreadable, or contributed no recognised setting. A `config problem` line follows with the reason and the fix ([concepts.md#configuration-linkjson](concepts.md#configuration-linkjson)) |
 | `config problem` | `LoadedConfig.warning` | Printed only when the file has a defect: bad JSON, a `rooms` value that is not a list, unusable room records, or rejected timing values |
 | `audit events` | `readAuditLogs(50).length` | `0` → nothing has been logged, or the log is unwritable |
 | `AUDIT LOG` | `getAuditLogStatus()` | `NOT WRITABLE — security decisions are not being recorded`, with the reason and the directory to fix. Until this is clear, every "no denials recorded" reading is unreliable |
+| `AUDIT LOG MODE` | `getAuditLogStatus().modeWarning` | Printed whenever the log's mode could not be tightened to `0600` on open, independent of `AUDIT LOG` — a log other users can read still shows nothing wrong there as long as writes succeed. `chmod 600` it, or set `OMP_DIR` to a filesystem that keeps file modes |
 
 ## Close codes
 
@@ -867,7 +972,7 @@ Seen in `ws` close events and in `parseWireMessage` results.
 | `4403` | Authorization / phase / SAS | `Mutual TLS client certificate required`, `Message "…" forbidden in phase "tls-connected" (expected hello)`, `Application traffic strictly prohibited before device pairing approval`, `SAS verification mismatch`, `Device pairing revoked`, `Pairing denied` |
 | `4408` | Timeout | `Handshake timeout (<n>s)` (`handshakeTimeoutMs`, 10 s by default), `Pairing request timed out after <n>s` (`pairingWindowMs`, 60 s), `No response for <n>s` (liveness sweep, 30 s) |
 | `4409` | Oversized frame, unpairable runtime, or superseded connection | `Frame exceeds maximum permissible size of 2097152 bytes`, `Pairing unsupported on this runtime`, `Superseded by a newer connection from the same agent` |
-| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP), `Pairing rate limit exceeded` (10/min/IP), `Pairing queue full (maximum 16 requests)` |
+| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP), `Pairing rate limit exceeded` (10/min/IP), `Invite rate limit exceeded` (5/min/IP), `Pairing queue full (maximum 16 requests)`. Both pairing limits audit `pairing_rate_limited` |
 
 A `4403 Mutual TLS client certificate required` at connect time means the client presented
 no certificate — check that its `<OMP_DIR>/identity/` exists and is readable.

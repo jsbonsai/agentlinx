@@ -265,7 +265,7 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
       assert.strictEqual(checkAndConsumeExecGrant(principal, agent).allowed, false);
 
       // Create single-use grant
-      const grant = createExecGrant(principal, agent, "test-peer", { maxUses: 1, durationMs: 10_000 });
+      const grant = createExecGrant(principal, agent, "test-peer", { allowUnboundCommand: true, maxUses: 1, durationMs: 10_000 });
       assert.strictEqual(grant.principalId, principal);
       assert.strictEqual(grant.agentInstanceId, agent);
       assert.strictEqual(grant.remainingUses, 1);
@@ -284,20 +284,20 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
       const principal = "ed25519-sha256:SHARED_DEVICE";
       revokeAllGrants();
 
-      createExecGrant(principal, "agent-alpha", "terminal-alpha", { maxUses: 1, durationMs: 60_000 });
+      createExecGrant(principal, "agent-alpha", "terminal-alpha", { allowUnboundCommand: true, maxUses: 1, durationMs: 60_000 });
 
       // The sibling terminal on the same machine presents the same device principal.
       assert.strictEqual(checkAndConsumeExecGrant(principal, "agent-beta").allowed, false);
       assert.strictEqual(checkAndConsumeExecGrant(principal, "agent-alpha").allowed, true);
 
       // Revoking one instance leaves the other alone; omitting the instance revokes both.
-      createExecGrant(principal, "agent-alpha", "terminal-alpha", { maxUses: 2, durationMs: 60_000 });
-      createExecGrant(principal, "agent-beta", "terminal-beta", { maxUses: 2, durationMs: 60_000 });
+      createExecGrant(principal, "agent-alpha", "terminal-alpha", { allowUnboundCommand: true, maxUses: 2, durationMs: 60_000 });
+      createExecGrant(principal, "agent-beta", "terminal-beta", { allowUnboundCommand: true, maxUses: 2, durationMs: 60_000 });
       assert.strictEqual(revokeGrantsForPrincipal(principal, "agent-alpha", "Terminal closed"), 1);
       assert.strictEqual(checkAndConsumeExecGrant(principal, "agent-alpha").allowed, false);
       assert.strictEqual(checkAndConsumeExecGrant(principal, "agent-beta").allowed, true);
 
-      createExecGrant(principal, "agent-alpha", "terminal-alpha", { maxUses: 1, durationMs: 60_000 });
+      createExecGrant(principal, "agent-alpha", "terminal-alpha", { allowUnboundCommand: true, maxUses: 1, durationMs: 60_000 });
       assert.strictEqual(revokeGrantsForPrincipal(principal, undefined, "Device revoked"), 2);
       assert.strictEqual(getActiveGrants().some((g) => g.principalId === principal), false);
     });
@@ -305,7 +305,7 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
     test("Execution grants revoked immediately on peer disconnect", () => {
       const principal = "ed25519-sha256:DISCONNECT_TEST";
       const agent = "agent-instance-disconnect";
-      createExecGrant(principal, agent, "peer-disc", { maxUses: 5, durationMs: 60_000 });
+      createExecGrant(principal, agent, "peer-disc", { allowUnboundCommand: true, maxUses: 5, durationMs: 60_000 });
       assert.strictEqual(getActiveGrants().some((g) => g.principalId === principal), true);
 
       // Revoke on disconnect
@@ -317,7 +317,7 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
     test("A new peer reusing the display name does NOT inherit another device's grant", () => {
       const oldPrincipal = "ed25519-sha256:OLD_DEVICE";
       const newPrincipal = "ed25519-sha256:NEW_DEVICE_SAME_NAME";
-      createExecGrant(oldPrincipal, "agent-old", "worker-node", { maxUses: 5 });
+      createExecGrant(oldPrincipal, "agent-old", "worker-node", { allowUnboundCommand: true, maxUses: 5 });
 
       // Check with new principal fails even if display name was identical
       const check = checkAndConsumeExecGrant(newPrincipal, "agent-new");
@@ -327,7 +327,7 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
     test("Execution grant workspace confinement is strictly enforced (missing workspace does not bypass confinement)", () => {
       const principal = "ed25519-sha256:CONFINED_DEV";
       const agent = "agent-instance-confined";
-      createExecGrant(principal, agent, "confined-peer", {
+      createExecGrant(principal, agent, "confined-peer", { allowUnboundCommand: true,
         workspaceId: "backend-core",
         maxUses: 3,
         durationMs: 60_000,
@@ -351,7 +351,7 @@ describe("OMP-LINK v5 Security & Cryptography Suite", () => {
     test("Execution grant lifecycle events are appended to audit log", () => {
       const principal = "ed25519-sha256:AUDIT_TEST";
       const agent = "agent-instance-audit";
-      createExecGrant(principal, agent, "audit-peer", { maxUses: 1, durationMs: 10_000 });
+      createExecGrant(principal, agent, "audit-peer", { allowUnboundCommand: true, maxUses: 1, durationMs: 10_000 });
       checkAndConsumeExecGrant(principal, agent);
       revokeGrantsForPrincipal(principal, agent, "Test cleanup");
 

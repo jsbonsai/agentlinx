@@ -80,6 +80,64 @@ function resolveOmpDir() {
   return ompDir;
 }
 
+/**
+ * Mirrors `normalizeNetworkMode()` / `resolveBindPlan()` in `src/config.ts`. This launcher runs
+ * under bare `node` and cannot import TypeScript, so the ladder is restated here — and it must
+ * agree. F15 made the default `loopback`; a reader that assumed `lan` would tell an operator a
+ * hub is reachable off the machine when it is not.
+ */
+const NETWORK_MODES = ["loopback", "lan", "tailscale"];
+const DEFAULT_NETWORK_MODE = "loopback";
+
+function normalizeNetworkMode(value) {
+  if (typeof value !== "string") return null;
+  const lowered = value.trim().toLowerCase();
+  return NETWORK_MODES.includes(lowered) ? lowered : null;
+}
+
+function readLinkConfig() {
+  try {
+    const file = join(resolveOmpDir(), "link.json");
+    if (!existsSync(file)) return null;
+    return JSON.parse(readFileSync(file, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHost(host) {
+  const value = String(host || "").trim().toLowerCase();
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
+}
+
+/**
+ * Same ladder as `resolveBindPlan`, for the channels this process can see: `OMP_LINK_BIND`,
+ * then `OMP_LINK_NETWORK`, then `link.json`, then the default. (`--bind` is a flag of the agent
+ * process, not of this CLI, so it cannot be seen here.) An address in `OMP_LINK_BIND` with no
+ * stronger mode is the opt-in to `lan`, and it outranks a `loopback` from the weaker channels.
+ */
+function effectiveNetwork(config) {
+  const bindEnv = typeof process.env.OMP_LINK_BIND === "string" ? process.env.OMP_LINK_BIND.trim() : "";
+  const envMode = normalizeNetworkMode(process.env.OMP_LINK_NETWORK);
+  const configMode = normalizeNetworkMode(config?.network);
+  let mode = envMode || configMode;
+  let source = envMode ? "OMP_LINK_NETWORK" : (configMode ? "link.json" : "default");
+  if (bindEnv && (!mode || (mode === "loopback" && !isLoopbackHost(bindEnv)))) {
+    mode = isLoopbackHost(bindEnv) ? "loopback" : "lan";
+    source = "OMP_LINK_BIND";
+  }
+  return { mode: mode || DEFAULT_NETWORK_MODE, source, bindHost: bindEnv || null };
+}
+
+function describeNetwork(effective) {
+  const where = effective.source === "default"
+    ? `default: "network" is unset or not one of ${NETWORK_MODES.join(", ")}`
+    : `from ${effective.source}${effective.bindHost && effective.source === "OMP_LINK_BIND" ? ` ${effective.bindHost}` : ""}`;
+  return effective.mode === "loopback"
+    ? `loopback (this machine only: other machines cannot join; ${where})`
+    : `${effective.mode} (reachable from other machines; ${where})`;
+}
+
 function resolveTailscaleBin() {
   const candidates = [
     "tailscale",
@@ -439,7 +497,7 @@ async function runStatus(flags) {
     emit("  [verbose]");
     emit(`    config file     ${configPath}${existsSync(configPath) ? "" : " (absent)"}`);
     emit(`    terminal name   ${config?.terminalName || "(hostname)"}`);
-    emit(`    network mode    ${config?.network || "lan"}`);
+    emit(`    network mode    ${describeNetwork(effectiveNetwork(config))}`);
     for (const room of rooms) {
       if (!room || typeof room !== "object") continue;
       emit(`    room ${String(room.roomId).slice(0, 8)}…  "${room.label}" at ${room.endpoint}`);
@@ -528,6 +586,8 @@ function runShared(flags) {
     "pairing_denied",
     "pairing_rejected_invalid_sas",
     "pairing_rejected_missing_sas",
+    "pairing_rate_limited",
+    "hub_claimed_known_identity_unverified",
     "grant_created",
     "grant_used",
     "grant_revoked",
@@ -571,14 +631,25 @@ function runShared(flags) {
   }
   for (const record of entries) {
     const when = new Date(record.timestamp || 0).toISOString().replace("T", " ").slice(0, 19);
-    // permissions_updated / device_revoked key the device as `target`, not `principalId`.
-    const who = record.principalId || record.peerPrincipalId || record.from || record.device || record.target || "(unknown peer)";
+    // permissions_updated / device_revoked key the device as `target`, not `principalId`;
+    // hub_claimed_known_identity_unverified names the hub, pairing_rate_limited only an address.
+    const who = plainLine(
+      record.principalId || record.peerPrincipalId || record.from || record.device || record.target
+        || record.hubPrincipalId || record.remoteAddress || "(unknown peer)",
+      128,
+    );
+    // A grant with no digest authorises any command. Older builds wrote no `unbound` field, and
+    // every grant they recorded without a digest was unbound too.
+    const unbound = record.type === "grant_created" && (record.unbound === true || !record.commandDigest);
     const what = [
-      record.workspaceId && `workspace=${record.workspaceId}`,
-      record.action && `action=${record.action}`,
-      record.command && `command=${String(record.command).slice(0, 60)}`,
-      record.filename && `file=${record.filename}`,
-      record.reason && `reason=${record.reason}`,
+      unbound && "UNBOUND: any command",
+      record.workspaceId && `workspace=${plainLine(record.workspaceId, 64)}`,
+      record.action && `action=${plainLine(record.action, 64)}`,
+      // Every field below is peer-authored. A record written by an older build may already hold
+      // raw escape sequences, so the renderer strips them too rather than trusting the log.
+      record.command && `command=${plainLine(record.command, 60)}`,
+      record.filename && `file=${plainLine(record.filename, 128)}`,
+      record.reason && `reason=${plainLine(record.reason, 200)}`,
     ]
       .filter(Boolean)
       .join(" ");
@@ -627,6 +698,10 @@ async function runDoctor(flags) {
     return { path, state, target };
   });
 
+  const linkConfig = readLinkConfig();
+  const network = effectiveNetwork(linkConfig);
+  const networkMode = network.mode;
+
   const report = {
     version: VERSION,
     repoDir: REPO_DIR,
@@ -637,6 +712,11 @@ async function runDoctor(flags) {
     ompDirExists: existsSync(ompDir),
     agentBin,
     tailscaleBin,
+    // F15: the default is loopback. Reported from the same ladder the hub used to decide, so
+    // `doctor` cannot describe a bind that is not in force.
+    networkMode,
+    defaultNetworkMode: DEFAULT_NETWORK_MODE,
+    networkModeSource: network.source === "default" ? "default" : (network.source === "link.json" ? "config" : "env"),
     identityFiles,
     symlinks,
     localHub: local.reachable
@@ -665,6 +745,11 @@ async function runDoctor(flags) {
   emit(`  state dir         ${report.ompDir}${report.ompDirExists ? "" : "  (missing)"}`);
   emit(`  agent binary      ${report.agentBin || "(not found: install omp or set OMP_BIN)"}`);
   emit(`  tailscale         ${report.tailscaleBin || "(not found)"}`);
+  emit(`  network mode      ${describeNetwork(network)}`);
+  if (networkMode === "loopback") {
+    emit("                      To allow LAN peers set networkMode lan (\"network\": \"lan\" in link.json)");
+    emit("                      or pass --bind <addr> when launching the terminal.");
+  }
   emit("");
   emit("  identity:");
   for (const file of identityFiles) {

@@ -55,6 +55,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
+import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
   readAuditLogs,
@@ -67,6 +68,11 @@ import {
   saveConfig,
   resolveCurrentRoom,
   getTimings,
+  resolveBindPlan,
+  isLoopbackBind,
+  loopbackOnlyNotice,
+  BIND_HOST_FLAG,
+  type NetworkMode,
   type RoomRecord,
 } from "./src/config.js";
 import {
@@ -135,6 +141,7 @@ const RECEIPT_EVENT_TYPES: Record<string, true> = {
   pairing_denied: true,
   pairing_rejected_invalid_sas: true,
   pairing_rejected_missing_sas: true,
+  pairing_rate_limited: true,
   grant_created: true,
   grant_used: true,
   grant_revoked: true,
@@ -146,7 +153,19 @@ const RECEIPT_EVENT_TYPES: Record<string, true> = {
   authorization_denied: true,
   local_sibling_admitted: true,
   hub_pin_mismatch: true,
+  hub_claimed_known_identity_unverified: true,
 } satisfies Partial<Record<AuditEventType, true>>;
+
+/**
+ * One printable line from a receipt field a peer may have authored. The receipt is rendered
+ * from the audit log, and a log written by an older build can already hold raw escape sequences,
+ * so the renderer strips them rather than trusting what it reads. `sanitizePeerText` removes
+ * CSI/OSC and C0/C1 but keeps TAB and LF, which would break this one-record-per-line layout,
+ * so those are folded to spaces.
+ */
+function receiptField(value: unknown, max = 28): string {
+  return sanitizePeerText(String(value ?? "")).replace(/[\x09\x0a\x0d]/g, " ").slice(0, max);
+}
 
 /**
  * Turn what a human types into `host:port`. A missing port is the common case and means the
@@ -168,6 +187,47 @@ function normalizeEndpoint(raw: string): { endpoint: string } | { error: string 
     return { error: `Port ${match[2]} is out of range in "${raw}". Ports are 1-65535; omp-link hubs listen on ${DEFAULT_PORT}.` };
   }
   return { endpoint: `${host}:${port}` };
+}
+
+/**
+ * Split what follows `/link` into arguments: whitespace separates, and "..." or '...' keeps a
+ * span together with the quotes removed. `/link grant` hashes the `--command` value it receives
+ * and compares every later exec against that digest, so the value must be the command itself:
+ * with a plain whitespace split `--command "npm test"` was unparseable and `--command "ls"`
+ * bound the digest of `"ls"`, which no exec ever matches. A quote opens a span only at the start
+ * of an argument or straight after `=` (`--command="npm test"`), so an apostrophe inside a word
+ * (`Bob's room`) stays literal. There are no escapes; quote with the other kind instead. An
+ * unclosed span is refused rather than guessed at, because it decides what a grant is bound to.
+ */
+function splitLinkArgs(raw: string): { argv: string[] } | { error: string } {
+  const argv: string[] = [];
+  let current = "";
+  let inArg = false;
+  let quote: string | null = null;
+  for (const ch of raw) {
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (/\s/.test(ch)) {
+      if (inArg) argv.push(current);
+      current = "";
+      inArg = false;
+    } else if ((ch === '"' || ch === "'") && (!inArg || current.endsWith("="))) {
+      quote = ch;
+      inArg = true;
+    } else {
+      current += ch;
+      inArg = true;
+    }
+  }
+  if (quote !== null) {
+    return {
+      error: `A ${quote} quote is never closed. Close it, e.g. /link grant <device> --command "npm test". `
+        + "Nothing was done.",
+    };
+  }
+  if (inArg) argv.push(current);
+  return { argv };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -202,11 +262,27 @@ export default function (pi: ExtensionAPI) {
     default: false,
   });
 
+  pi.registerFlag(BIND_HOST_FLAG, {
+    description:
+      "Bind address for the hub (e.g. 0.0.0.0, 192.168.1.10, or a Tailscale 100.x address). "
+      + "Off by default: a hub listens on 127.0.0.1 only, and naming an address here is the "
+      + "explicit opt-in to being reachable from other machines.",
+    type: "string",
+  });
+
   const loaded = loadConfig();
   const config = loaded.config;
   configLoadWarning = loaded.warning;
   let linkNode: LinkNode | null = null;
-  let networkMode: "lan" | "tailscale" = config.network || "lan";
+  // F15: loopback unless an operator opted out. Resolved through the same helper `LinkNode`
+  // uses, from the `--bind` flag and `link.json`; the flag is read defensively for the same
+  // reason `--link-name` is — a throw here happens before any command is registered.
+  const bindPlan = resolveBindPlan({
+    bindFlag: typeof pi.getFlag === "function" ? pi.getFlag(BIND_HOST_FLAG) : undefined,
+    config,
+  });
+  const networkMode: NetworkMode = bindPlan.networkMode;
+  const bindHost = bindPlan.bindHost;
   // `--link-name` wins over the stored name, which wins over the hostname. `getFlag` is read
   // defensively: a throw here happens before any command is registered, i.e. the whole
   // extension silently fails to load.
@@ -224,7 +300,12 @@ export default function (pi: ExtensionAPI) {
 
   /** Set while a lifecycle operation is in flight, so the card can say "starting" honestly. */
   let transition: "starting" | "reconnecting" | null = null;
-  /** Set when a pin mismatch happened: a blocking security state, never auto-retried. */
+  /**
+   * Set when a pin mismatch happened: a blocking security state, never auto-retried. It belongs
+   * to the room that mismatched, so it ends when the user stands down (`/link off`) or picks
+   * another room (`/link create`, `/link join` naming or picking an address), and with a
+   * successful join. A retry of the same room keeps it until that room verifies.
+   */
   let blockedReason: string | null = null;
   /** Pending pairing this agent is waiting on, as the joining side. */
   let awaitingPairing: { endpoint: string; sasCode: string } | null = null;
@@ -275,6 +356,7 @@ export default function (pi: ExtensionAPI) {
     if (linkNode) return linkNode;
     linkNode = new LinkNode({
       networkMode,
+      bindHost,
       terminalName,
       sessionId: currentRoom?.label || "link",
       roomId: roomId || currentRoom?.roomId,
@@ -635,19 +717,44 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  /**
+   * The address a peer can actually dial for this hub, derived from what the node really bound
+   * to rather than from the mode alone. A loopback-only hub advertised at its LAN address hands
+   * out an endpoint that only times out, and the operator learns that from a stranger.
+   */
+  function hubAdvertisedHost(node: LinkNode): string {
+    const net = getNetworkInfo();
+    const bound = node.bindHost;
+    if (isLoopbackBind(bound)) return bound;
+    if (bound && bound !== "0.0.0.0" && bound !== "::") return bound;
+    if (node.networkMode === "tailscale") return net.tailscaleIp || "tailscale";
+    return net.lanIps[0] || "127.0.0.1";
+  }
+
+  /**
+   * "No hubs found" is a dead end unless the sweep's own scope is stated. With F15's default the
+   * scan covers loopback only, so the message has to say that and name the setting that widens
+   * it — otherwise the operator blames the network for a default they never chose.
+   */
+  function sweepScopeHint(): string {
+    return networkMode === "loopback"
+      ? ` This terminal scans loopback only while networkMode is unset; set "network": "lan" or `
+        + `"tailscale" in link.json (or pass --bind <addr>) to look further.`
+      : "";
+  }
+
   /** `/link create` — explicitly host a new room. */
   async function hostRoom(label: string, roomId: string | undefined, ctx?: ExtensionContext): Promise<void> {
     if (ctx) lastContext = ctx;
+    // Hosting is a room of this device's own: no pinned host is involved.
+    blockedReason = null;
     const node = initNode(roomId);
     transition = "starting";
     updateStatusLine();
     try {
       await node.startHub();
       transition = null;
-      const net = getNetworkInfo();
-      const hostIp = networkMode === "tailscale"
-        ? (net.tailscaleIp || "tailscale")
-        : (net.lanIps[0] || "127.0.0.1");
+      const hostIp = hubAdvertisedHost(node);
       rememberRoom({
         roomId: node.roomId,
         label,
@@ -659,6 +766,7 @@ export default function (pi: ExtensionAPI) {
       updateStatusLine();
       ctx?.ui.notify(
         `Hosting room "${label}" on ${hostIp}:${node.port}.\n`
+        + (node.loopbackOnly ? `${loopbackOnlyNotice(node.bindHost, node.port)}\n` : "")
         + `No peer is admitted until you approve it. Share access with /link invite.`,
         "info",
       );
@@ -705,6 +813,9 @@ export default function (pi: ExtensionAPI) {
     }
     revokeAllGrants("Link deactivated");
     awaitingPairing = null;
+    // The Blocked card offers "/link off  stand down". Standing down ends the refusal too: no
+    // room is joined, so nothing is left that the mismatched host could be trusted for.
+    blockedReason = null;
     transition = null;
     updateStatusLine();
     if (wasOff) {
@@ -778,9 +889,8 @@ export default function (pi: ExtensionAPI) {
 
     const node = linkNode!;
     const others = otherTerminals();
-    const net = getNetworkInfo();
     const endpoint = node.role === "hub"
-      ? `${networkMode === "tailscale" ? (net.tailscaleIp || "tailscale") : (net.lanIps[0] || "127.0.0.1")}:${node.port}`
+      ? `${hubAdvertisedHost(node)}:${node.port}`
       : (currentRoom?.endpoint || "unknown");
 
     const lines: string[] = [];
@@ -791,6 +901,11 @@ export default function (pi: ExtensionAPI) {
     lines.push(`This agent    ${node.terminalName} · ${path.basename(node.workspaceRoot)} (this)`);
     lines.push(`Other agents  ${others.length}`);
     lines.push(`Network       ${networkMode} · ${node.role === "hub" ? `hosting ${endpoint}` : `host ${endpoint}`}`);
+    if (node.role === "hub" && node.loopbackOnly) {
+      // Repeated verbatim from the startup notice: `/link status` is where someone looks when a
+      // peer says it cannot connect, and the answer should already be on the screen.
+      lines.push(`              ${loopbackOnlyNotice(node.bindHost, node.port)}`);
+    }
     lines.push(node.role === "hub"
       ? `Verification  ${others.length} peer${others.length === 1 ? "" : "s"} admitted after SPKI pinning`
       : `Verification  host SPKI pinned for this room`);
@@ -811,7 +926,7 @@ export default function (pi: ExtensionAPI) {
     const grants = getActiveGrants();
     if (grants.length) {
       lines.push("");
-      lines.push(`Live command grants: ${grants.map((g) => `${g.displayName} (${Math.ceil((g.expiresAt - Date.now()) / 60000)}m, ${g.remainingUses} use(s))`).join(", ")}`);
+      lines.push(`Live command grants: ${grants.map((g) => `${g.displayName} (${Math.ceil((g.expiresAt - Date.now()) / 60000)}m, ${g.remainingUses} use(s)${g.commandDigest ? "" : ", UNBOUND: any command"})`).join(", ")}`);
     }
 
     if (verbose) {
@@ -899,6 +1014,21 @@ export default function (pi: ExtensionAPI) {
         }
       }
 
+      // Refuse on the tool boundary. Silently truncating a payload the sender believed was
+      // delivered is the worse failure: the receiver would hold a partial message with no flag.
+      if (typeof params.message === "string" && params.message.length > MAX_PEER_MESSAGE_LENGTH) {
+        return textResult(
+          `Nothing was sent: the message is ${params.message.length} characters and the limit is `
+          + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
+          {
+            to: params.to,
+            error: "message_too_long",
+            length: params.message.length,
+            limit: MAX_PEER_MESSAGE_LENGTH,
+          },
+        );
+      }
+
       const success = linkNode!.sendMessage(params.to, params.message);
       return textResult(
         success
@@ -932,7 +1062,9 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "link_compact",
     label: "Link Compact",
-    description: "Ask one other Pi terminal on the link to compact its context. Blocks until compaction completes, fails, or times out (up to 180s).",
+    // Interpolated, not hardcoded: the wait is `compactTimeoutMs`, and a description that
+    // quotes a number the operator has since changed is a description that lies.
+    description: `Ask one other Pi terminal on the link to compact its context. Blocks until compaction completes, fails, or times out (up to ${Math.round(getTimings().compactTimeoutMs / 1000)}s).`,
     promptSnippet: "Ask another Pi terminal on the link to compact its context",
     parameters: Type.Object({
       to: Type.String({ description: "Target terminal name" }),
@@ -947,7 +1079,7 @@ export default function (pi: ExtensionAPI) {
         return textResult("Cannot compact yourself - use /compact.", { to: params.to, error: "self_target" });
       }
       // Without this the request is handed to the hub, dropped for want of a resolvable
-      // principal, and the caller blocks for the full 180s before failing on a typo.
+      // principal, and the caller blocks for the full compact timeout before failing on a typo.
       const unknown = unknownPeerRefusal(params.to, "no compaction was requested");
       if (unknown) {
         return textResult(unknown, {
@@ -971,13 +1103,13 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "link_discover",
     label: "Link Discover",
-    description: "Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified candidates, not trusted peers.",
+    description: `Discover reachable omp-link hubs on ${networkMode}. Results are unverified candidates, not trusted peers.`,
     promptSnippet: "Scan for active omp-link sessions on network",
     parameters: Type.Object({}),
     async execute() {
       const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
       if (hubs.length === 0) {
-        return textResult("No omp-link hubs responded on LAN or Tailscale.");
+        return textResult(`No omp-link hubs responded on ${networkMode}.${sweepScopeHint()}`);
       }
       const lines = hubs.map((h) => `  - ${h.host}:${h.port} [${h.source}] room ${h.roomId || "unknown"} (unverified)`);
       return textResult(
@@ -1051,7 +1183,7 @@ export default function (pi: ExtensionAPI) {
       const blocked = requireUsable();
       if (blocked) return textResult(blocked);
       // Checked before the file is read and hashed: otherwise up to 50 MB is streamed to a hub
-      // that drops every chunk, and the caller waits 60s for an ack naming only a transfer uuid.
+      // that drops every chunk, and the caller waits the full ack timeout for one naming only a transfer uuid.
       const unknown = unknownPeerRefusal(params.to, "nothing was sent");
       if (unknown) {
         return textResult(unknown, {
@@ -1151,7 +1283,12 @@ export default function (pi: ExtensionAPI) {
       configLoadWarning = null;
       ctx.ui.notify(warning, "warning");
     }
-    const argv = rawArgs.trim().split(/\s+/).filter(Boolean);
+    const split = splitLinkArgs(rawArgs);
+    if ("error" in split) {
+      ctx.ui.notify(split.error, "warning");
+      return;
+    }
+    const argv = split.argv;
     if (forced) argv.unshift(forced);
     const inv = parseInvocation(argv, { surface: "agent" });
     if (inv.error) {
@@ -1227,12 +1364,29 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify(
               `"${pin}" is not an SPKI fingerprint. The third argument is the host's 32-byte `
               + `SHA-256 fingerprint in colon hex, as printed by /link invite.\n`
-              + `Usage: /link join <ip:port> [invite-secret] [fingerprint]`,
+              + `Usage: /link join <ip:port> [<invite-secret> <fingerprint>]`,
               "warning",
             );
             return;
           }
           const endpoint = normalized.endpoint;
+          // The secret travels in the first frame, before anything proves who answered. Without
+          // the fingerprint that frame goes to whoever holds the address, and possession of the
+          // secret is enough to join the room. /link invite always prints the fingerprint.
+          if (inv.positionals[1] && !pin) {
+            ctx.ui.notify(
+              `An invite secret is only sent to a host whose fingerprint you supplied. Without it, `
+              + `whoever answers at ${endpoint} would receive the secret, and the secret alone joins `
+              + `the room. Nothing was sent.\n`
+              + `Paste the whole line /link invite printed on the host; it ends with the fingerprint:\n`
+              + `  /link join <ip:port> <invite-secret> <fingerprint>`,
+              "warning",
+            );
+            return;
+          }
+          // A named address is a choice of room; the old room's mismatch no longer applies. A
+          // mismatch on this one blocks again inside joinEndpoint.
+          blockedReason = null;
           const err = await joinEndpoint(endpoint, {
             inviteSecret: inv.positionals[1],
             pinnedFingerprint: pin,
@@ -1245,7 +1399,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify("Looking for reachable hubs...", "info");
         const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
-          ctx.ui.notify("No hubs responded. Give an address: /link join <ip:port>", "warning");
+          ctx.ui.notify(`No hubs responded. Give an address: /link join <ip:port>${sweepScopeHint()}`, "warning");
           return;
         }
         // Discovery never chooses for the user, not even when there is exactly one answer.
@@ -1255,6 +1409,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(`Reachable hubs (unverified):\n${list}`, "info");
           return;
         }
+        blockedReason = null;
         const err = await joinEndpoint(`${picked.host}:${picked.port}`, {}, ctx);
         if (err) ctx.ui.notify(`Could not join ${picked.host}:${picked.port}: ${err}`, "error");
         return;
@@ -1264,7 +1419,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`Scanning ${networkMode} for hubs...`, "info");
         const hubs = await discoverAllHubs(DEFAULT_PORT, getTimings().discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
-          ctx.ui.notify(`No hubs responded on ${networkMode}.`, "warning");
+          ctx.ui.notify(`No hubs responded on ${networkMode}.${sweepScopeHint()}`, "warning");
           return;
         }
         const lines = hubs.map((h) =>
@@ -1300,11 +1455,19 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("Only the hosting terminal can issue invites. Use /link create <name> first.", "warning");
           return;
         }
-        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 300_000 });
-        const net = getNetworkInfo();
-        const hostIp = networkMode === "tailscale" ? (net.tailscaleIp || "tailscale") : (net.lanIps[0] || "127.0.0.1");
+        // The invite secret IS a pairing credential: possession of it stands in for the SAS
+        // comparison, with no confirmation on the hub side. Keep the window short and say plainly
+        // what leaking it costs, because it is printed into scrollback that outlives the invite.
+        const invite = createInvite(getOrCreateDeviceIdentity(), { expiresInMs: 120_000 });
+        const hostIp = hubAdvertisedHost(linkNode);
         ctx.ui.notify(
-          `One-time invite, expires in 5 minutes. Single use.\n`
+          `One-time invite, expires in 2 minutes. Single use.\n`
+          + (linkNode.loopbackOnly
+            ? `  NOTE: this hub is loopback-only, so the address below only works on this machine. ${loopbackOnlyNotice(linkNode.bindHost, linkNode.port)}\n`
+            : "")
+          + `  WARNING: the secret below IS the credential. Anyone who reads it before it is used `
+          + `can join this room with default permissions, with no confirmation on your side. Do not `
+          + `paste it into a shared channel, a ticket, or anything that logs it.\n`
           + `  On the other machine run:\n`
           + `  /link join ${hostIp}:${linkNode.port} ${invite.secret} ${invite.hubFingerprint}`,
           "info",
@@ -1420,6 +1583,16 @@ export default function (pi: ExtensionAPI) {
         }
 
         if (action === "show") {
+          // The stored `lastSeen` is the last *persisted* sighting. The inbound-connection path
+          // no longer writes it (a locked write per inbound connection parks the event loop under
+          // contention), so a device that is connected right now may hold a stale field. Read the
+          // live value from the connection and say which one the operator is looking at.
+          const liveSeen = linkNode ? linkNode.getLivePeerLastSeenMs(matched.principalId) : null;
+          const lastSeenText = liveSeen !== null
+            ? `${new Date(liveSeen).toISOString()} (connected now)`
+            : matched.lastSeen
+              ? new Date(matched.lastSeen).toISOString()
+              : "never";
           ctx.ui.notify(
             `${matched.deviceName}\n`
             + `  principal    ${matched.principalId}\n`
@@ -1427,7 +1600,7 @@ export default function (pi: ExtensionAPI) {
             + `  can          ${permissionSummary(matched.permissions)}\n`
             + `  workspaces   ${matched.workspaces?.join(", ") || "all registered"}\n`
             + `  paired       ${new Date(matched.pairedAt).toISOString()}\n`
-            + `  last seen    ${matched.lastSeen ? new Date(matched.lastSeen).toISOString() : "never"}`,
+            + `  last seen    ${lastSeenText}`,
             "info",
           );
           return;
@@ -1499,7 +1672,10 @@ export default function (pi: ExtensionAPI) {
       case "grant": {
         const target = inv.positionals[0];
         if (!target) {
-          ctx.ui.notify("Usage: /link grant <device> [--workspace <id>] [--for 10m] [--uses 1]", "warning");
+          ctx.ui.notify(
+            'Usage: /link grant <device> --command "<cmd>" | --unbound [--workspace <id>] [--for 10m] [--uses 1]',
+            "warning",
+          );
           return;
         }
         const matched = getPairedDevice(target);
@@ -1559,14 +1735,47 @@ export default function (pi: ExtensionAPI) {
           return;
         }
 
+        // The grant machinery binds a sha256 command digest and refuses any command that does
+        // not match it — but only when a digest was recorded. No caller ever recorded one, so
+        // `commandDigest` was `undefined`, the comparison was skipped, and a grant nominally
+        // bound to "one command" authorised whatever the peer chose at the moment it fired. A
+        // digest is now mandatory unless the operator says, in as many words, "any command".
+        const boundCommand = typeof inv.flags.command === "string" ? inv.flags.command.trim() : "";
+        const unbound = inv.flags.unbound === true;
+        if (boundCommand && unbound) {
+          ctx.ui.notify(
+            "`--command` and `--unbound` contradict each other. Nothing was granted.",
+            "warning",
+          );
+          return;
+        }
+        if (!boundCommand && !unbound) {
+          // Both examples must run as printed, so a device name with a space is quoted as well.
+          const device = /\s/.test(target) ? `"${target}"` : target;
+          ctx.ui.notify(
+            "A command grant must be bound to the exact command it authorises, in quotes when it "
+            + "contains a space:\n"
+            + `  /link grant ${device} --command "npm test"\n`
+            + "An unbound grant authorises ANY command the peer chooses for its lifetime. If you "
+            + "mean that, say so:\n"
+            + `  /link grant ${device} --unbound\n`
+            + "Nothing was granted.",
+            "warning",
+          );
+          return;
+        }
+
         createExecGrant(matched.principalId, peer.agentInstanceId, matched.deviceName, {
           workspaceId,
+          command: boundCommand || undefined,
+          allowUnboundCommand: unbound,
           durationMs,
           maxUses: uses,
         });
         ctx.ui.notify(
           `Command grant issued to "${matched.deviceName}" (agent ${peer.name}).\n`
           + `  workspace ${workspaceId} · ${Math.ceil(durationMs / 60000)}m · ${uses} use(s)\n`
+          + `  command ${boundCommand ? `"${boundCommand}" (sha256-bound)` : "ANY (--unbound)"}\n`
           + `  ${MUTATION_GUARD_ADVISORY}`,
           "warning",
         );
@@ -1641,8 +1850,11 @@ export default function (pi: ExtensionAPI) {
         }
         const lines = recent.map((e) => {
           const when = new Date(Number(e.timestamp)).toISOString().slice(11, 19);
-          const who = String(e.peer || e.displayName || e.principalId || e.target || e.from || "unknown").slice(0, 28);
-          return `  ${when}Z ${String(e.type).padEnd(28)} ${who}`;
+          const who = receiptField(e.peer || e.displayName || e.principalId || e.target || e.from || "unknown");
+          // A grant with no digest authorises any command. Older builds wrote no `unbound` field,
+          // and every grant they recorded without a digest was unbound too.
+          const unbound = e.type === "grant_created" && (e.unbound === true || !e.commandDigest);
+          return `  ${when}Z ${String(e.type).padEnd(28)} ${who}${unbound ? "  UNBOUND: any command" : ""}`;
         });
         ctx.ui.notify(
           `Security decisions on this machine (${recent.length} of ${matching.length} recorded):\n${lines.join("\n")}\n\n`
@@ -1673,6 +1885,9 @@ export default function (pi: ExtensionAPI) {
         lines.push(`  link state         ${state}`);
         if (linkNode?.role === "hub") {
           lines.push(`  listening          ${linkNode.bindHost}:${linkNode.port}`);
+          if (linkNode.loopbackOnly) {
+            lines.push(`                     ${loopbackOnlyNotice(linkNode.bindHost, linkNode.port)}`);
+          }
         }
         const probe = await findLocalHub();
         lines.push(`  port ${DEFAULT_PORT}         ${probe ? `omp-link hub, room ${probe.roomId || "unknown"}` : "no omp-link hub responded"}`);
@@ -1684,6 +1899,9 @@ export default function (pi: ExtensionAPI) {
         }
         const net = getNetworkInfo();
         lines.push(`  network            ${networkMode} · lan ${net.lanIps[0] || "none"} · tailscale ${net.tailscaleIp || "not detected"}`);
+        // The extension's own plan, never the node's: index.ts hands its resolved mode to
+        // LinkNode as an option, so the node's plan always says "option".
+        lines.push(`  bind decided by    ${bindPlan.modeSource} (unset networkMode means loopback: other machines cannot join)`);
         // Re-read rather than reuse the load from activation: doctor must describe the file as
         // it is right now, including a fix the user just made.
         const configNow = loadConfig();
@@ -1699,6 +1917,12 @@ export default function (pi: ExtensionAPI) {
           lines.push(`  AUDIT LOG          NOT WRITABLE — security decisions are not being recorded`);
           lines.push(`                     ${auditStatus.error}`);
           lines.push(`                     Fix write access to ${path.dirname(auditStatus.path)} or set OMP_DIR to a writable directory.`);
+        }
+        // Writable is not private: the log holds exec command text and every pairing and grant
+        // decision, and a mode that could not be tightened stays open to other users.
+        if (auditStatus.modeWarning) {
+          lines.push(`  AUDIT LOG MODE     ${auditStatus.modeWarning}`);
+          lines.push(`                     Restrict it to its owner (chmod 600), or set OMP_DIR to a filesystem that keeps file modes.`);
         }
         ctx.ui.notify(lines.join("\n"), "info");
         return;

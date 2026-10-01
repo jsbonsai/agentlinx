@@ -94,7 +94,15 @@ Line-by-line reading of that report: [troubleshooting.md#reading-doctor](trouble
 
 ## 2. First room (machine A)
 
-Start the agent normally, then inside it:
+A hub listens on `127.0.0.1` only until you opt in, so machine B cannot reach it by default
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
+For this walkthrough, opt A in to the LAN **before** starting the agent, in `~/.omp/link.json`:
+
+```json
+{ "network": "lan" }
+```
+
+(or launch once with `omp --bind 0.0.0.0`). Then start the agent and, inside it:
 
 ```
 /link create backend
@@ -105,9 +113,13 @@ Hosting room "backend" on 192.168.1.42:9900.
 No peer is admitted until you approve it. Share access with /link invite.
 ```
 
-The IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only collects
-non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint reads
-`127.0.0.1:9900`.
+Without the opt-in the same command answers `Hosting room "backend" on 127.0.0.1:9900.` followed
+by `Listening on 127.0.0.1:9900 only: other machines cannot join. …` — fine for terminals on
+one machine, useless for B.
+
+In `lan` mode the IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only
+collects non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint
+reads `127.0.0.1:9900`. In `tailscale` mode the hub binds the `100.x` address instead.
 
 Check the card:
 
@@ -120,10 +132,11 @@ Link · Hosting, no other agents
 Room          backend
 This agent    mac-mini · omp-link (this)
 Other agents  0
-Network       lan · hosting 192.168.1.42:9900 · SPKI verified
-
-  /link peers   /link shared   /link off
+Network       lan · hosting 192.168.1.42:9900
+Verification  0 peers admitted after SPKI pinning
 ```
+
+A loopback hub repeats its startup notice under the `Network` line.
 
 `create` always creates. It never joins something it discovered
 (`command-registry.mjs`: *"Always creates. It never silently joins something it found."*).
@@ -132,9 +145,19 @@ Network       lan · hosting 192.168.1.42:9900 · SPKI verified
 
 ## 3. Second machine joins (machine B)
 
+B does not need any network setting to join: a client opens an outbound connection and binds
+nothing. Type A's address:
+
 ```
 /link join 192.168.1.42:9900
 ```
+
+This pairs by comparing a code, which is what the rest of this section shows. Only A enters
+that code, though: B has no confirmation step of its own, so a join by bare address trusts
+whoever answers there once that endpoint approves ([../SECURITY.md](../SECURITY.md) §8). The
+safer first join is the line A's `/link invite` prints, which carries A's fingerprint:
+`/link join 192.168.1.42:9900 <secret> <fingerprint>`
+([scenarios.md](scenarios.md#invite-instead-of-reading-a-code-aloud)).
 
 Machine B, still unpaired, reports two messages. From the extension:
 
@@ -165,11 +188,16 @@ Shared now  nothing — no file, diff or command has been sent
   /link off   cancel
 ```
 
-Don't know A's address? `/link scan` lists candidates and never picks one for you:
+Don't know A's address? `/link scan` inside B's agent follows **B's** network setting, so on a
+B with none it looks at loopback only and finds nothing. Either scan from a shell, which always
+probes loopback, LAN broadcast and the Tailnet:
 
+```bash
+omp-link scan
 ```
-/link scan
-```
+
+or give B `"network": "lan"` too, after which `/link scan` sweeps the LAN. Either way the result
+is a list of unverified candidates, and nothing is picked for you:
 
 ```
 Reachable hubs (1). Unverified — joining still requires a code or a pin:
@@ -337,20 +365,22 @@ answers `/status` as an omp-link hub; otherwise it refuses:
 `/link join` with no argument:
 
 ```
-No hubs responded. Give an address: /link join <ip:port>
+No hubs responded. Give an address: /link join <ip:port> This terminal scans loopback only
+while networkMode is unset; set "network": "lan" or "tailscale" in link.json (or pass
+--bind <addr>) to look further.
 ```
 
 `/link scan`:
 
 ```
-No hubs responded on lan.
+No hubs responded on loopback. This terminal scans loopback only while networkMode is unset;
+set "network": "lan" or "tailscale" in link.json (or pass --bind <addr>) to look further.
 ```
 
-The `lan` in that sentence is the active `networkMode`. In `lan` mode
-`discoverAllHubs` probes loopback and does a UDP broadcast sweep but **skips Tailscale**;
-in `tailscale` mode it probes loopback and Tailnet peers but **skips the LAN sweep**
-(`src/discovery.ts`, step 2 and step 3 guards). Mode comes from `network` in
-`<OMP_DIR>/link.json`. From a shell, `omp-link scan` always probes all three:
+The word after "on" is the terminal's network mode, and unset means `loopback`, so a fresh
+terminal looks no further than its own machine. `lan` adds the UDP broadcast sweep but skips
+Tailscale; `tailscale` adds Tailnet peers but skips the broadcast. From a shell, `omp-link scan`
+always probes all three:
 
 ```
 No omp-link hub answered /status (1 endpoint(s) probed).
@@ -394,16 +424,22 @@ request id and a new code.
 
 ### Pin mismatch
 
-Rejoining a remembered room checks the stored SPKI fingerprint. If the host's key changed
-(reinstall, new machine, or an impostor at the same address), the TLS handshake fails in
-`checkServerIdentity` (`src/tls.ts`):
+Rejoining a remembered room checks the host against the certificate stored when you paired.
+If the host's key changed (reinstall, new machine, or an impostor at the same address), the TLS
+handshake itself fails inside chain verification, because that stored certificate is the only
+CA the connection trusts. omp-link recognises that failure as the pin mismatch it is and reports
+it the same way it reports any other:
 
 ```
-Could not rejoin "backend" at 192.168.1.42:9900: Server certificate pinning mismatch! Expected AA:BB:...:FF, received 11:22:...:99
+Could not rejoin "backend" at 192.168.1.42:9900: SPKI fingerprint mismatch: expected AA:BB:...:FF, but the host presented CC:DD:...:EE that is not the one stored for it (TLS DEPTH_ZERO_SELF_SIGNED_CERT)
 ```
 
-Nothing was sent. No invite, diff or file leaves the machine on this path. Compare the
-fingerprints before doing anything else:
+No invite, diff or file leaves the machine on this path — only the TLS handshake runs, which
+already sends this machine's own certificate before the failure is known. The card goes to
+`Blocked` (until you stand down with `/link off` or choose another room — see
+[troubleshooting.md#getting-out-of-blocked](troubleshooting.md#getting-out-of-blocked)), and
+`hub_pin_mismatch` is audited with both fingerprints. Compare the fingerprints before doing
+anything else:
 
 ```
 /link devices show mac-mini
@@ -419,14 +455,16 @@ mac-mini
   last seen    2026-09-10T12:04:11.000Z
 ```
 
-If the change is legitimate, drop the old record and pair again:
+If the change is legitimate, drop the old record and pair again with the line `/link invite`
+prints on the host, so the new key is pinned rather than taken from whoever answers:
 
 ```
 /link revoke mac-mini
-/link join 192.168.1.42:9900
+/link join 192.168.1.42:9900 <secret> <fingerprint>
 ```
 
-Details and the second, differently-worded mismatch path:
+Details, and the other wording this same audit type can carry (a first join with a typed
+fingerprint, refused post-handshake instead of inside TLS):
 [troubleshooting.md#pin-mismatch](troubleshooting.md#pin-mismatch).
 
 ### The Pi version guard

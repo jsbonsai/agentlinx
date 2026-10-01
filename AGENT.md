@@ -72,8 +72,8 @@ it):
 | `/link join [endpoint\|invite]` | Never creates. Positionals: `<endpoint> [invite-secret] [fingerprint]` (alias `link-join`) |
 | `/link end` | Hub only: stop hosting for everyone |
 | `/link scan` | Probe loopback, LAN and tailnet. Results are unverified candidates |
-| `/link peers` | Connected terminals with agent state and context usage |
-| `/link invite` | Mint a single-use, 5-minute pairing invite |
+| `/link peers` | Connected terminals, their workspace and what each may do here |
+| `/link invite` | Mint a single-use, 2-minute pairing invite |
 | `/link accept <id> <code>` / `deny <id>` | Approve (SAS code required, `--allow <perms>`) or reject a pairing request |
 | `/link devices [list\|show\|allow\|deny\|workspace\|remove]` | Inspect and edit paired-device trust |
 | `/link grant <device>` | Single-use remote exec, `--workspace`, `--for`, `--uses` |
@@ -148,8 +148,9 @@ Authoritative version: [SECURITY.md](SECURITY.md). What an agent needs to know:
    you finish an assigned task, state the result and end with `[FINAL ANSWER - No reply needed]`.
 4. **Pre-flight check.** Run `link_list` before dispatching. If the target is `thinking` or
    `compacting`, your message waits for its current turn.
-5. **Context hygiene.** `link_list` reports peer context usage. Above 75 %, call `link_compact`
-   before sending a large payload.
+5. **Context hygiene.** The mesh does not carry a peer's context usage — `link_list` returns
+   only name and workspace. Before a large payload, call `link_compact` on the peer rather than
+   guessing.
 6. **Target by project.** `link_list` shows which terminal has which directory open; send
    repo-specific work to the terminal that owns that repo.
 

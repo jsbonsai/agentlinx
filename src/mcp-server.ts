@@ -17,7 +17,7 @@
  *    LAN because a config file remembers a room. When there is nothing to attach to, every tool
  *    answers with the command the human should run.
  * 3. **`tools/list` works even when the link is down.** A host builds its tool catalogue at
- *    startup, long before the user has run `omp-link create`. Discovery must never depend on
+ *    startup, long before the user has run `/link create`. Discovery must never depend on
  *    connectivity, and a call made while the link is down must fail fast with an actionable
  *    message rather than block.
  *
@@ -30,9 +30,17 @@
 import * as os from "node:os";
 import { getActiveGrants } from "./authorization.js";
 import { getVersion } from "./command-registry.mjs";
-import { getCurrentRoom, getTimings, loadConfig, type RoomRecord } from "./config.js";
+import {
+  getCurrentRoom,
+  getTimings,
+  loadConfig,
+  resolveBindPlan,
+  type NetworkMode,
+  type RoomRecord,
+} from "./config.js";
 import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
+import { MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 
 // ── Protocol constants ───────────────────────────────────────────────────────
 
@@ -217,7 +225,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   const writeStdout = claimStdout();
   const version = getVersion();
   const loaded = loadConfig(options.customOmpDir);
-  const networkMode: "lan" | "tailscale" = loaded.config.network === "tailscale" ? "tailscale" : "lan";
+  // F15: the same resolver `LinkNode` uses. This server never binds a socket, so the mode only
+  // decides how far `link_discover` looks — but it decides it the same way, so a room that is
+  // invisible to the terminal is not visible here either.
+  const bindPlan = resolveBindPlan({ config: loaded.config });
+  const networkMode: NetworkMode = bindPlan.networkMode;
   // Same contract as `LinkNode`: resolved once, against this server's own state directory, so a
   // tunable is never read per tool call and never leaks in from the operator's real `~/.omp`.
   const timings = getTimings(options.customOmpDir);
@@ -277,7 +289,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       phase: "unavailable",
       detail: attach.phase === "pairing"
         ? "The host closed the connection before admitting this agent. Nothing was shared. Ask for a new code and call any link tool again to retry."
-        : "The hub this agent was joined to went away. Call any link tool again to retry, or start the room with `omp-link on`.",
+        : "The hub this agent was joined to went away. Call any link tool again to retry once the room is hosted again: the host brings it back by running `/link on` in an omp or pi terminal.",
     };
     logStderr(attach.detail);
   };
@@ -343,8 +355,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       attach = {
         phase: "unavailable",
         detail: blocked
-          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". Nothing was sent to it. Verify with the host operator, then re-pair from a terminal with \`omp-link join ${endpoint}\`.`
-          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the host is running \`omp-link on\`, then call any link tool again to retry.`,
+          ? `${endpoint} no longer matches the identity pinned for room "${room.label}". No application data was sent to it. Verify the new identity with the host operator, then re-pair by running \`/link join ${endpoint}\` in an omp or pi terminal on this machine; this server attaches to the room that join records.`
+          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the room is hosted (\`/link on\` in an omp or pi terminal on the host), then call any link tool again to retry.`,
       };
       logStderr(attach.detail);
     }
@@ -360,7 +372,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     if (!room) {
       attach = {
         phase: "no-room",
-        detail: `No room is configured in ${loaded.path}. Rooms are created and joined by a human: run \`omp-link create <name>\` to host one, or \`omp-link join <ip:port>\` to enter one, then call any link tool again.`,
+        detail: `No room is configured in ${loaded.path}. Rooms are created and joined by a human in an omp or pi terminal: run \`/link create <name>\` there to host one, or \`/link join <ip:port>\` to enter one. This server attaches to that room on the next link tool call.`,
       };
       return;
     }
@@ -380,7 +392,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       // operator made. Say exactly that, and name the command that does host it.
       attach = {
         phase: "unavailable",
-        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it with \`omp-link on\` (or \`/link on\` inside Pi) and call any link tool again. This MCP server never opens a listening port by itself.`,
+        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it by running \`/link on\` in an omp or pi terminal on this machine, then call any link tool again. This MCP server never opens a listening port by itself.`,
       };
       return;
     }
@@ -395,7 +407,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   /**
    * Retry the attach when a tool is called on a down link. A host starts this server once, at the
    * beginning of a session — usually before the operator has created or joined anything. Without
-   * a retry the very first demo ordering ("open Claude Code, then run omp-link create") would
+   * a retry the very first demo ordering ("open Claude Code, then run /link create") would
    * leave every tool permanently dead with no way back but restarting the editor.
    */
   async function ensureAttached(): Promise<void> {
@@ -506,7 +518,18 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             workspace: t.workspaceLabel,
           })),
           activeGrants: getActiveGrants().length,
-          attach: { phase: attach.phase, detail: attach.detail, sasCode: attach.sasCode ?? null },
+          // The SAS code is deliberately NOT a structured field. `structuredContent` is
+          // delivered to the model, and the code's whole security value comes from being
+          // compared out-of-band between two screens a human controls: a structured field is
+          // the one a host or a model is most likely to consume programmatically, echo, or
+          // persist in a transcript. The human-readable `detail` line below still carries the
+          // code so the operator can complete pairing; nothing here is machine-readable as a
+          // verification token.
+          attach: {
+            phase: attach.phase,
+            detail: attach.detail,
+            sasAvailable: attach.sasCode != null,
+          },
           configWarning: warning,
           messages: delivered,
         };
@@ -557,6 +580,14 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
           const names = roster.map((t) => t.name).join(", ") || "none";
           return errorResult(`No agent named "${to}" is on the link, so nothing was sent. Reachable now: ${names}.`);
         }
+        // Refuse on the tool boundary rather than truncating or dropping silently: the caller
+        // must not believe a partial payload was delivered.
+        if (message.length > MAX_PEER_MESSAGE_LENGTH) {
+          return errorResult(
+            `Nothing was sent: the message is ${message.length} characters and the limit is `
+            + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
+          );
+        }
         return node.sendMessage(to, message)
           ? textResult(`Message sent to "${to}".`)
           : errorResult(`Failed to deliver message to "${to}". Peer not found or offline. Run link_list to see who is reachable.`);
@@ -583,20 +614,25 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     {
       name: "link_discover",
       title: "Link Discover",
-      description: "Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified candidates, not trusted peers.",
+      description: `Discover reachable omp-link hubs on ${networkMode}. Results are unverified candidates, not trusted peers.`,
       inputSchema: EMPTY_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       async run() {
         const hubs = await discoverAllHubs(DEFAULT_PORT, timings.discoveryProbeMs, { mode: networkMode });
         if (hubs.length === 0) {
+          const scopeHint = networkMode === "loopback"
+            ? `This server scans loopback only while networkMode is unset; set "network": "lan" `
+              + `or "tailscale" in link.json to look further. `
+            : "";
           return textResult(
-            "No omp-link hubs responded on LAN or Tailscale. Ask the host operator to run `omp-link create <name>`, or `omp-link join <ip:port>` if you know the address.",
+            `No omp-link hubs responded on ${networkMode}. ` + scopeHint
+            + "Ask the host operator to run `/link create <name>` in an omp or pi terminal, or run `/link join <ip:port>` in one on this machine if you know the address.",
             { hubs: [] },
           );
         }
         const lines = hubs.map((h) => `  - ${h.host}:${h.port} [${h.source}] room ${h.roomId || "unknown"} (unverified)`);
         return textResult(
-          `Reachable hubs (${hubs.length}). These are candidates only — joining requires verification by a human with \`omp-link join <ip:port>\`:\n${lines.join("\n")}`,
+          `Reachable hubs (${hubs.length}). These are candidates only — joining requires verification by a human running \`/link join <ip:port>\` in an omp or pi terminal:\n${lines.join("\n")}`,
           { hubs },
         );
       },

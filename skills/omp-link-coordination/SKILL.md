@@ -98,9 +98,9 @@ launched with `--unsafe-remote-exec`, your device holds `execRequest`, and a
 human issued a single-use `/link grant`. Missing any of them you get
 `Remote execution is disabled on this node (requires --unsafe-remote-exec)` or a
 permission denial. Past all three, whatever you send runs as that machine's local
-user — nothing filters destructive commands. The "Mutation Guard" named in the
-grant warning is an advisory line shown to the human who granted it, not a filter
-that will catch your mistake.
+user — nothing filters destructive commands. The warning shown to the human who
+granted it says exactly that: the command runs unfiltered and the grant is the
+only control, not a filter that will catch your mistake.
 
 So the guarantee is structural, not defensive: the six inspection actions cannot
 write, and `exec` is off unless a human deliberately opened it. Stay on the

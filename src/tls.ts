@@ -38,12 +38,20 @@ export function getClientTlsOptions(
     onServerCertificate?: (certInfo: PeerCertificateInfo) => void;
   } = {},
 ): WsClientOptions {
+  // IMPORTANT: node invokes `checkServerIdentity` only while it is actually verifying the chain.
+  // With `rejectUnauthorized: false` the callback is never called at all — verified empirically
+  // on node 26: `tls.connect({ rejectUnauthorized:false, checkServerIdentity })` completes the
+  // handshake against a foreign certificate with the callback untouched. So the SPKI pin below
+  // is live exactly when `isPairedPinned` is true, which needs BOTH a pin and a certificate to
+  // anchor trust on. A pin supplied without `caCertPem` — the first join with a typed
+  // fingerprint — enforces nothing here. Callers must test that with
+  // `willVerifyServerIdentity()` and enforce the pin themselves after the handshake.
   const isPairedPinned = Boolean(options.pinnedFingerprint && options.caCertPem && !options.allowUnpaired);
 
-  // node invokes `checkServerIdentity` with a tls.PeerCertificate and treats **any** truthy
-  // return as a verification failure, so the accepting path returns undefined. @types/ws
-  // re-declares the callback as `(servername, cert: CertMeta) => boolean`, which describes
-  // neither argument nor result: type it against node:tls and cast this one field.
+  // node treats **any** truthy return from `checkServerIdentity` as a verification failure, so
+  // the accepting path returns undefined. @types/ws re-declares the callback as
+  // `(servername, cert: CertMeta) => boolean`, which describes neither argument nor result:
+  // type it against node:tls and cast this one field.
   const checkServerIdentity = (_host: string, cert: PeerCertificate): Error | undefined => {
     let rawDer: Buffer | null = null;
     if (cert.raw && Buffer.isBuffer(cert.raw)) {
@@ -116,18 +124,152 @@ export function getClientTlsOptions(
 }
 
 /**
+ * Will the SPKI pin inside `checkServerIdentity` actually run for these options?
+ *
+ * `rejectUnauthorized: false` makes node skip certificate verification entirely, and with it
+ * `checkServerIdentity`. A caller that needs a hard pin must ask this and, when the answer is
+ * false, verify the peer's SPKI itself after the handshake — or refuse the connection.
+ *
+ * Exported because `getClientTlsOptions()` returns an opaque options bag whose shape does not
+ * tell the caller whether the pin is wired into the handshake.
+ */
+export function willVerifyServerIdentity(options: {
+  pinnedFingerprint?: string;
+  caCertPem?: string;
+  allowUnpaired?: boolean;
+} = {}): boolean {
+  return Boolean(options.pinnedFingerprint && options.caCertPem && !options.allowUnpaired);
+}
+
+/**
+ * OpenSSL's verdicts for "this certificate does not chain to a trusted anchor". When the only
+ * anchor installed is the certificate stored for a paired host (`willVerifyServerIdentity()` is
+ * true), each of them means that host presented something other than that certificate: node
+ * verifies the chain first and never reaches `checkServerIdentity`, so this is how a changed key
+ * on a remembered host actually surfaces. The validity-period codes (`CERT_HAS_EXPIRED`,
+ * `CERT_NOT_YET_VALID`) are deliberately absent: the same certificate past its date is not a
+ * different host.
+ */
+const CHAIN_TRUST_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_SIGNATURE_FAILURE",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+]);
+
+/** The TLS error code when `err` is a chain-trust failure (see above), otherwise null. */
+export function chainTrustFailureCode(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && CHAIN_TRUST_FAILURE_CODES.has(code) ? code : null;
+}
+
+/**
+ * Is a failed handshake with a remembered, TLS-anchored host a pin mismatch? Returns the code to
+ * record (the TLS code, or `SPKI_MISMATCH` when there is none), or null when it is not.
+ *
+ * When the certificate the host presented could be read, its key decides, whatever the TLS code:
+ * node lets OpenSSL continue past the first verification error, so the code is the LAST one
+ * found, and an impostor presenting a different key in an expired (or not-yet-valid) certificate
+ * ends on `CERT_HAS_EXPIRED`, which the chain-code rule deliberately leaves out. That impostor was
+ * refused but read as an ordinary connection failure: no `hub_pin_mismatch`, no Blocked state.
+ * The pinned key past its date is still not a different host. Only when nothing could be read
+ * does the chain-code rule decide.
+ */
+export function anchoredPinFailureCode(
+  err: unknown,
+  presentedFingerprint: string | null | undefined,
+  expectedFingerprint: string | null | undefined,
+): string | null {
+  if (presentedFingerprint && expectedFingerprint) {
+    let differs: boolean;
+    try {
+      differs = normalizeFingerprint(presentedFingerprint) !== normalizeFingerprint(expectedFingerprint);
+    } catch {
+      differs = true;
+    }
+    if (!differs) return null;
+    const code = (err as { code?: unknown } | null | undefined)?.code;
+    return typeof code === "string" && code ? code : "SPKI_MISMATCH";
+  }
+  return chainTrustFailureCode(err);
+}
+
+/**
+ * The post-handshake pin check, for sessions where `willVerifyServerIdentity()` is false and the
+ * TLS layer therefore enforced nothing.
+ *
+ * It fails **closed**. The previous inline guard was
+ * `if (effectiveFingerprint && (peerCert || tlsSocket))`, so when both accessors were
+ * unavailable — a `ws` internal-field change, a proxy layer — the pin was silently skipped and
+ * the connection proceeded as authenticated. No certificate plus a pin is a mismatch.
+ *
+ * Constant-time, because this is the check that actually carries the pin, and compare on the
+ * canonical form so two spellings of one fingerprint cannot disagree.
+ *
+ * Never throws: it is called from the `ws` "open" callback, where an uncaught exception (for
+ * example from `verifyPeerSpki`) takes the host process down.
+ */
+export function verifyPinnedSpkiAfterHandshake(
+  peerCert: PeerCertificateInfo | null | undefined,
+  socket: TlsCapableSocket | null | undefined,
+  expectedFingerprint: string,
+): { verified: boolean; actual?: string; error?: string } {
+  let want: Buffer;
+  try {
+    want = Buffer.from(normalizeFingerprint(expectedFingerprint), "utf8");
+  } catch (err: unknown) {
+    return { verified: false, error: `Unparsable pinned fingerprint: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  try {
+    if (peerCert) {
+      const actual = Buffer.from(normalizeFingerprint(peerCert.fingerprint), "utf8");
+      if (actual.length !== want.length || !crypto.timingSafeEqual(actual, want)) {
+        return { verified: false, actual: peerCert.fingerprint };
+      }
+      return { verified: true, actual: peerCert.fingerprint };
+    }
+
+    if (socket) {
+      const peer = verifyPeerSpki(socket, expectedFingerprint);
+      return { verified: true, actual: peer.fingerprint };
+    }
+
+    return { verified: false, error: "No peer certificate available to check the pin against" };
+  } catch (err: unknown) {
+    return { verified: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
  * A socket that may or may not be a TLS socket: `req.socket` on an upgrade request and `ws._socket`
  * are both typed as plain sockets, so the TLS accessors are probed at runtime, never assumed.
  */
 export type TlsCapableSocket = Socket | TLSSocket;
 
-export function extractPeerCertificate(socket: TlsCapableSocket | null | undefined): PeerCertificateInfo | null {
+export function extractPeerCertificate(
+  socket: TlsCapableSocket | null | undefined,
+  options: {
+    /**
+     * The caller reads the certificate before node has verified it (a prepended "secure"
+     * listener). On node 22, `getPeerX509Certificate()` at that moment leaves the certificate node
+     * then hands `checkServerIdentity` empty (no `raw`), which fails every pinned connect with "No
+     * server certificate presented". `getPeerCertificate(true)` has no such side effect, so it is
+     * the only accessor used here.
+     */
+    beforeVerification?: boolean;
+  } = {},
+): PeerCertificateInfo | null {
   if (!socket) return null;
   // One cast, because a plain Socket carries neither accessor; both call sites below re-check
   // with `typeof` before invoking, so nothing is taken on the type's word.
   const tlsSocket = socket as TLSSocket;
 
-  if (typeof tlsSocket.getPeerX509Certificate === "function") {
+  if (!options.beforeVerification && typeof tlsSocket.getPeerX509Certificate === "function") {
     try {
       const x509 = tlsSocket.getPeerX509Certificate();
       if (x509) {

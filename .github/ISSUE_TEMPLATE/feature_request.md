@@ -20,8 +20,8 @@ boundaries most requests run into:
   encryption, and the topology is a star, not P2P.
 - **§4** — structured inspection discloses non-sensitive repository source to any peer holding
   `inspect`; sensitive paths are refused for everyone.
-- **§5** — a shell grant is local-user access. The Mutation Guard is advisory and provides no
-  OS-level isolation.
+- **§5** — a shell grant is local-user access. There is no command filter and no mutation guard:
+  nothing inspects or checks what the peer runs.
 - **§7** — local compromise of the state directory defeats device identity; a peer presenting this
   device's own certificate is admitted without pairing.
 - **§8** — SAS comparison is mandatory and has no fallback. There is no approve-without-code path.

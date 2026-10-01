@@ -4,6 +4,245 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
+## Unreleased
+
+### Security hardening
+
+A pass over an external security review (F1–F15), ten low-hanging fixes and a claims check of
+every shipped document. The wire protocol is still v5 and no device has to re-pair, but several
+defaults and commands changed: **read the breaking changes before upgrading.**
+
+#### BREAKING CHANGES — read before upgrading
+
+- **A hub listens on loopback by default; LAN or Tailnet reach is an explicit opt-in (F15).**
+  A hub with no setting binds `127.0.0.1`, where it used to bind `0.0.0.0`: after upgrading,
+  other machines cannot join until you opt in. **Migration: on the hosting machine set
+  `"network": "lan"` (or `"tailscale"`) in `~/.omp/link.json`, or launch with `--bind <addr>`,
+  then restart the terminal.** `OMP_LINK_NETWORK` and `OMP_LINK_BIND` do the same from the
+  environment. `--bind`, `OMP_LINK_BIND` and `OMP_LINK_NETWORK` are new; one resolver,
+  `resolveBindPlan` (`src/config.ts`), decides the bind for every entry point, and an unusable
+  mode is skipped, so with nothing else set the result is loopback, never `lan`. In-agent
+  discovery (`/link scan`, `/link join` with no address, `link_discover`) sweeps within the
+  mode, so with the new default a terminal with no setting — including the machine that wants
+  to join — scans loopback only: type the address, or run `omp-link scan`, which still probes
+  everything. Each terminal
+  resolves its own reach, so a successor hub binds by its own settings: keep the reach in
+  `link.json` if the room must survive local succession. Why: the hub reads everything it
+  routes, and `GET /status` on the same listener is unauthenticated, so a public default made
+  every deployment enumerable. Full rules:
+  [README, "Who can reach your hub"](README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise).
+- **`/link grant` requires `--command "<cmd>"` or `--unbound` (F4).** A grant used to record no
+  command digest, so every grant authorised whatever the peer chose to run. It is now bound at
+  creation to the sha256 of one exact command and checked on every execution; `--unbound` is the
+  explicit way to authorise any command, and its `grant_created` record carries `unbound: true`
+  (both sharing receipts show `UNBOUND`). Bare `/link grant <device>` is refused and grants
+  nothing. **Migration: `/link grant <device> --command "npm test"`, or `--unbound` if you
+  really mean any command.** Embedders calling `createExecGrant` must pass `command` or
+  `allowUnboundCommand: true`; it throws otherwise. The 3.2.0 entry's
+  `/link grant <peer> [minutes]` form is superseded — the lifetime is `--for 10m`.
+- **`/link` arguments are quote-aware.** `"..."` and `'...'` group words into one argument and
+  the quotes are dropped, so `--command "npm test"` binds `npm test`. Before, arguments were split
+  on whitespace only and a quote character was part of the argument.
+- **Relayed requests are authorized by the receiver's record of the real origin (F2).** A client
+  used to authorize every relayed request as if the hub had sent it, so granting the hub a
+  capability granted it to every peer behind the hub. Now `rpc_request`, `compact_request` and
+  file transfers relayed through the hub are checked against the receiving machine's own paired
+  record of the originating device; with no record they are refused and audited
+  `authorization_denied`. Terminals on one device keep full access to each other **only through
+  their own hub** — through a foreign hub a sibling has no paired record for itself and is refused
+  like any other unpaired origin — and chat and direct messages stay room-wide by design.
+  **Who is affected:** rooms of three or more devices where a non-hub peer inspected, compacted or
+  sent files to another client, *and* two terminals of one device that both joined a room hosted
+  elsewhere, which can no longer inspect, compact or send files to each other through that hub (a
+  device cannot pair with itself, so there is no record to grant). **Migration: for two distinct
+  devices, pair them directly (one hosts, the other joins and is approved), then grant the
+  capability on the receiving side with `/link devices allow`; for two terminals of one device,
+  host the room on that device instead.** Exec grants are consumed against
+  the origin's `(principal, agent instance)`, and a grant issued to a hub's agent instance can
+  now actually be used by it.
+- **MCP `link_status`: `attach.sasAvailable` replaces `attach.sasCode` (F12).** The pairing code
+  is no longer structured data handed to the model. An MCP host or script that read
+  `structuredContent.attach.sasCode` gets `undefined`; the human-readable `detail` and the text
+  content still carry the code for a person to compare.
+- **Invites expire after 2 minutes, not 5 (F11)**, and invite submissions are limited to 5 per
+  minute per address (close `4429`, audited `pairing_rate_limited`).
+- **`/link join` with an invite secret requires the fingerprint.** Paste the whole line
+  `/link invite` prints; a secret without the fingerprint is refused before anything is sent,
+  because the secret is the credential and without a pin it would go to whoever answered.
+- **`link_send` refuses a message over 64,000 characters**, on both the extension and the MCP
+  server, instead of it being cut to 2,000 characters on arrival while the sender was told it
+  was sent. Inbound chat text is now bounded at 64,000, and anything cut shows a visible
+  `…[truncated from N characters]` marker.
+- **`exec` runs in the root of the registered workspace the request names**, resolved like the
+  structured inspection actions, instead of always in the terminal's `workspaceRoot`. A terminal
+  registers only `default` (its launch directory, now realpath-resolved), so in practice the
+  directory is the same; a grant's `--workspace` confinement is optional (default `*`).
+
+#### Known limitation
+
+- **The joining side has no SAS confirmation step.** Only the host enters the code, so a join
+  by typed address or a discovery pick trusts whoever answers once that endpoint approves. Make
+  a first join with the full line `/link invite` prints, which carries the host's fingerprint
+  (`SECURITY.md` §8).
+
+#### Fixed
+
+- A host claiming to already know this device, without presenting a key this machine has
+  paired or pinned, is refused (`hub_claimed_known_identity_unverified`) (F1).
+- A pin with no stored certificate is enforced after the handshake, where node's TLS layer
+  silently would not (`hub_pin_not_tls_enforced` records it) (F3).
+- The state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key) can
+  never be sent as a file (`outbound_state_dir_refused`) (F5).
+- Peer-authored command text is sanitised before it reaches the audit log or a receipt (F6);
+  display names are NFKC-normalised and stripped of bidi and zero-width characters (F7).
+- `clientHubSilenceTimeoutMs` is raised to outlast the hub's drop budget when a hand-edited
+  config would let clients time out first (F8).
+- A correlated response whose sender cannot be resolved is dropped, not trusted
+  (`*_unresolvable_responder`), and a request to a target not yet on the roster fails at once
+  (F9).
+- Inbound connections no longer write the paired store (F10); a `client_hello` reads it twice,
+  not four times.
+- Both pairing rate limits are audited, `path: "sas"` or `"invite"` (F11).
+- `audit.log` is tightened to `0600` on open, a failure to do so is reported by `doctor`, and
+  the in-agent views read only its tail (F13).
+- `saveConfig` never lowers a newer file's `configVersion` (F14).
+- `GET /status` is rate limited to 30 requests a minute per address (`429` with
+  `Retry-After`), and `pairingAvailable` is measured rather than always `true` (F15).
+- Roster broadcasts get unique ids, a stalled file stream stops at the first refused chunk, an
+  `exec` child holds its concurrency slot until it exits, a failed inbox creation answers the
+  sender, identity `metadata.json` keeps its `createdAt`, and a file received by a client is
+  audited `file_transfer_received`.
+- New `timings` keys `compactTimeoutMs` (180 s), `fileAckTimeoutMs` (60 s) and `execTimeoutMs`
+  (15 s) replace constants.
+- Seven identity and lock events that were emitted without being declared are now in the
+  closed `AuditEventType` union, fifteen undocumented types are in the `docs/security.md` table,
+  and a test keeps union, emitters and table in step.
+- **A remembered host whose key changed is now a pin mismatch, not a silent TLS error.** The
+  stored certificate is the connection's only CA, so node still refuses the new key inside chain
+  verification before omp-link's own checks run — but `connectToHub` now recognises that failure
+  as the pin mismatch it is: it audits `hub_pin_mismatch` (a new `tlsErrorCode` field names the
+  chain-trust error; `actualFingerprint` is the presented certificate, read off the socket when
+  it can be) and rejects with the same "SPKI fingerprint mismatch" wording an ordinary mismatch
+  gets, so `/link` shows `Blocked` and the MCP server reports the identity change instead of an
+  unreachable room to retry. An expired certificate or a transport error is unaffected.
+- `/link doctor`'s "bind decided by" line now names the channel that actually decided the bind —
+  the flag, environment variable or config option that supplied an address — instead of always
+  reporting `option` once a node exists, or `default` for an address-derived mode before one
+  does; a terminal launched with `--bind 0.0.0.0` no longer reads as running on the default.
+- `/link doctor` prints an `AUDIT LOG MODE` line, with how to fix it, whenever the audit log's
+  mode could not be tightened to `0600` — previously this surfaced only as a writability check,
+  so a log other users could read showed nothing wrong as long as writes still succeeded (F13
+  follow-up).
+- MCP guidance (`link_status`, `link_send`, `link_discover`, `omp-link-mcp --help`, and every
+  "no room"/"host is down"/"pinned identity changed" detail) now tells the user to run
+  `/link create <name>`, `/link join <ip:port>` or `/link on` **in an omp or pi terminal**,
+  instead of `omp-link create`/`omp-link join`/`omp-link on`, which the CLI refuses.
+- The grant advisory (`MUTATION_GUARD_ADVISORY`) no longer names a "Mutation Guard": it says
+  plainly that the command runs verbatim through the shell, nothing filters or checks it, and
+  the grant is the only control.
+- `sendFile` stops streaming a transfer once the receiver has refused it, instead of pushing
+  every remaining chunk into a refusal already given (about 800 redundant `authorization_denied`
+  lines for one refused 50 MB transfer); the caller now gets the receiver's actual refusal, an
+  ack timeout, or the disconnect reason, instead of a generic "peer is no longer reachable".
+- **The state-directory deny (F5, above) now runs on the path that is actually streamed.**
+  `path.resolve` leaves a backslash as an ordinary filename character on POSIX, while the path
+  `sendFile` streams had already had its separators normalised — so `.omp\paired-devices.json`,
+  an absolute backslash path, or `x/..\.omp\audit.log` passed the deny and were sent, defeating
+  the exact exfiltration F5 was meant to close. The deny is now checked on the same
+  separator-normalised, realpath-resolved path that is streamed, and again on its
+  `realpath.native` form.
+- **A refusal can no longer be refused in turn.** A client used to answer *every* refused frame
+  in the relayed origin's direction, including a `chat`, `direct_message` or `status_update` —
+  as an `"[Access Denied]"` chat with a fresh id. Two clients that had each denied their hub
+  `message` (which every terminal of one device shares) then refused each other's refusal, back
+  and forth at network speed: one send produced about 20,000 `authorization_denied` lines a
+  second and tens of megabytes of `audit.log` within seconds, stopping only when one side
+  disconnected. A refusal is now sent only for a request that waits for an answer
+  (`rpc_request`, `compact_request`, a transfer's `file_offer`/`file_chunk`) and only once per
+  request; a `chat`, `direct_message` or `status_update` refusal is still audited but gets no
+  reply.
+- **`/link off`, `/link create`, and `/link join` naming or picking an address now clear a
+  pin-mismatch `Blocked` state.** A remembered room whose host key changed (`/link on`, or the
+  `--link` startup path) used to leave the terminal `Blocked` even after standing down, hosting,
+  or joining a different room — every link tool kept refusing with the old room's mismatch text,
+  and only a restart cleared it. The block belongs to the room that mismatched: standing down or
+  choosing another room now ends it; retrying the *same* remembered room keeps it blocked until
+  that room verifies.
+- **A remembered host presenting a different key is a pin mismatch whatever its certificate's
+  dates.** Classification used to depend on the bare TLS chain-trust code, which deliberately
+  excludes `CERT_HAS_EXPIRED`/`CERT_NOT_YET_VALID` (the same certificate merely past its date is
+  not a different host) — but OpenSSL can also report one of those two codes for an *impostor's*
+  key once it is wrapped in an expired or not-yet-valid certificate, letting that impostor evade
+  `hub_pin_mismatch` and the `Blocked` card and read as an ordinary, unaudited connection
+  failure. The presented certificate's key now decides whenever it can be read, whatever the TLS
+  code; only when no certificate could be read at all does the bare chain-trust code decide.
+- **A file transfer now stops only on the receiver's refusal or the loss of the target's own
+  link.** The previous fix (above) stopped a stream as soon as its pending ack entry
+  disappeared, which also happened when the ack timer — armed before the first chunk — expired
+  mid-stream on a slow link (`fileAckTimeoutMs` capped the *whole* transfer instead of just the
+  wait for the final ack), and when a hub rejected every pending entry of a principal because a
+  different terminal of the same device disconnected, aborting a transfer to a live sibling and
+  naming the wrong peer in the error. The ack timer now arms after the last chunk, and a hub's
+  pending file ack is bound to the target terminal's `agentInstanceId`, so a sibling's disconnect
+  no longer touches it.
+- **Default-named sibling terminals get routing names distinct from the hub and each other.**
+  `uniqueDisplayName` never compared a joining terminal against the hub's own `terminalName`, so
+  in the default configuration (every terminal of a device names itself the same way) the first
+  sibling kept the hub's name and the router read that name as the hub itself — every reply
+  addressed to that sibling was swallowed by the hub. A third terminal also collided with the
+  second's `@<fp6>` suffix, since siblings share the fingerprint. The hub's own name now counts
+  as taken, and a repeated collision is disambiguated further, to `<name>@<fp6>-2`, `-3`, and so
+  on.
+- **The two LAN/discovery regression cases gated behind `OMP_LINK_TEST_NETWORK=1` now also run
+  in CI.** No CI job or npm script ever set that variable, so a real `lan` bind and the real LAN
+  discovery sweep were skipped on every push and pull request since it was introduced. The
+  shared gate (`tests/helpers/network-opt-in.mjs`) now also opens under `CI=true`, which GitHub
+  Actions sets on its throwaway runners; local and sandbox runs are unaffected.
+- **A frame addressed by name to a sibling terminal reaches that terminal.** Before, a hub
+  sharing its principal with an unnamed sibling answered a sibling-to-sibling request itself and
+  the reply was lost; routing reads the frame's `to` name to pick the right live connection
+  among several holding the same principal (see the naming fix above for the default
+  configuration, where this used to matter for every setup).
+- **A client's relayed refusal reaches the requester directly, and only for a request that
+  expects an answer.** `rpc_request`, `compact_request` and a transfer's `file_offer`/
+  `file_chunk` are addressed back to the frame's real origin, not the hub, so a denied relayed
+  action fails at once instead of after `rpcTimeoutMs`/`compactTimeoutMs`/`fileAckTimeoutMs`. A
+  refused `chat`, `direct_message` or `status_update` gets no reply at all (see the denial-loop
+  fix above) — only `authorization_denied` on the receiving machine.
+- `omp-link shared` and `/link shared` list `pairing_rate_limited` and
+  `hub_claimed_known_identity_unverified` among their event types; the CLI's peer column falls
+  back to `hubPrincipalId` or `remoteAddress` for them instead of printing `(unknown peer)`.
+
+#### Docs
+
+- Every shipped document was checked against the code, and the false or overstated claims
+  (auto-hosting, batched delivery, a "Mutation Guard", peers' context usage, pin enforcement,
+  grant visibility) were corrected. `SECURITY.md` states the relayed-origin model and the joiner
+  limitation.
+- A second pass caught two copies the first missed: `AGENT.md` still claimed `/link peers` and
+  `link_list` show agent state and context usage (neither does) and a 5-minute invite (it is 2),
+  and both shipped `SKILL.md` files still named the "Mutation Guard" the advisory text no longer
+  mentions. `docs/mcp.md`, `docs/getting-started.md`, `docs/troubleshooting.md` and
+  `docs/security.md` now describe the remembered-host pin-mismatch fix above, and the audit
+  table's `hub_pin_mismatch` and `hub_claimed_known_identity_unverified` rows name their new and
+  previously-undocumented fields (`tlsErrorCode`, `inviteSecretSent`).
+- A final review pass found the relayed-origin model was still misdescribed after the docs above:
+  a relayed request needs **both** this machine's own record of the hub **and** its record of
+  the true origin, not the origin's record alone, and a sibling's full access holds only when
+  the hub relaying the frame is also that device. `SECURITY.md` §2, `docs/security.md`,
+  `docs/concepts.md`, `README.md` and `AGENTS.md` invariant 1 now say so, `SECURITY.md` §2 states
+  plainly that this attribution trusts the hub's own attestation (a malicious hub can act as any
+  device on its roster with the permissions this machine granted that device), and the
+  `SECURITY.md`/`AGENTS.md` passages that still named the `omp-link` CLI as a surface for
+  `create`/`join`/`accept` (which it refuses) now name `/link` instead. The status card's
+  `UNBOUND: any command` marking, and the CLI receipt's `hubPrincipalId`/`remoteAddress` peer
+  fallbacks, are now documented where they previously were not. `docs/troubleshooting.md` and
+  `docs/getting-started.md` drop "nothing was sent"-style overclaims where mutual TLS had, in
+  fact, already sent this machine's own certificate, and describe the round-4 fixes above: no
+  `"[Access Denied]"` reply for a refused chat/status update, how a `Blocked` state now clears,
+  and the date-independent pin-mismatch rule. `docs/scenarios.md` covers a third sibling's
+  `-2` suffix. The feature-request issue template no longer names a "Mutation Guard" (F4).
+
 ## 3.5.0 — 2026-09-10
 
 ### Liveness, Standardised Configuration, Structured Audit & an MCP Server
@@ -15,7 +254,7 @@ Released the same day as 3.4.0, from the pass that followed it. **No wire change
 - **Liveness and TTL, where there was none.** There was previously no heartbeat, no TTL and no idle detection: a suspended laptop or a dropped Wi-Fi link left a socket that neither end noticed, and the hub kept naming a dead agent in `link_list` indefinitely. Now every authenticated connection is pinged each `heartbeatIntervalMs`; any inbound frame or pong counts as alive; a peer silent for `heartbeatIntervalMs * heartbeatMissesBeforeDrop` (30 s by default) is closed `4408`, audited `peer_liveness_timeout` and torn down through the ordinary path — grants revoked, transfers and pending requests failed with a real reason, roster rebroadcast. Clients run the mirror check against the hub (`clientHubSilenceTimeoutMs`, 45 s, audited `hub_liveness_timeout`) and go `disconnected`, which is what triggers local hub succession. The client's deadline is deliberately the longer of the two: a spurious takeover is worse than a briefly stale roster.
 - **A reconnecting terminal no longer appears twice.** A terminal returning after a crash, a sleep or a network flap presents the same `agentInstanceId`; the hub evicts its own stale connection (`4409 Superseded by a newer connection from the same agent`, audited `peer_connection_superseded`) instead of double-counting the agent, splitting routing by display name and keeping the dead connection's exec grants.
 - **`src/config.ts`: one place for configuration and tunables.** `LinkConfig` (now carrying `configVersion`), `LinkTimings` with `DEFAULT_TIMINGS` and per-key floors, `loadConfig()` (never throws), `saveConfig()` and `getTimings()`. Ten timings that used to be `const`s scattered across four modules are now config keys, each read at its call site: `handshakeTimeoutMs`, `pairingWindowMs`, `heartbeatIntervalMs`, `heartbeatMissesBeforeDrop`, `clientHubSilenceTimeoutMs`, `rpcTimeoutMs`, `transferInactivityMs`, `transferAbsoluteMs`, `discoveryProbeMs` and `grantDefaultMs`. `discoveryProbeMs` also unifies every discovery sweep — `link_discover`, `/link scan` and the scan inside `/link join` — which each used to pass a different literal. **Retuning is a config edit, not a recompilation** — and the strings follow the setting: the close reason is now `Handshake timeout (<n>s)` and a stalled transfer aborts with `Absolute transfer timeout exceeded (<n>s)`, both interpolating the configured value instead of a baked-in `10s`/`120s`. Validation is per key with a floor, so one bad entry never poisons its neighbours.
-- **`omp-link-mcp`: omp-link stops being Pi-only.** A new MCP stdio server (`src/mcp-server.ts`, `bin/omp-link-mcp.mjs`) makes the mesh usable from **Claude Code CLI, Codex CLI and anything else that speaks MCP** — hand-rolled JSON-RPC 2.0 over stdio, **no new dependency** (`ws` is still the only runtime dep). Six tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`; parameter schemas are identical to the extension's and a regression test compares them. `link_compact` is deliberately excluded — compaction is meaningful only where the host exposes a compaction API for the agent's own context, and a tool that reports success while doing nothing is worse than an absent one. The server attaches to the room in `link.json`, re-attaches on a later call if a room appears while it runs, never hosts, never creates or joins a room, and never enables remote exec. `tools/list` works with the link down; every call made with no room names `omp-link create <name>` / `omp-link join <ip:port>`. It runs under bare `node` through a three-tier loader: Node 22.18+ type stripping, `tsx` when installed, or a re-exec with `--experimental-strip-types` for 22.6–22.17. Wiring for both hosts: [`docs/mcp.md`](docs/mcp.md).
+- **`omp-link-mcp`: omp-link stops being Pi-only.** A new MCP stdio server (`src/mcp-server.ts`, `bin/omp-link-mcp.mjs`) makes the mesh usable from **Claude Code CLI, Codex CLI and anything else that speaks MCP** — hand-rolled JSON-RPC 2.0 over stdio, **no new dependency** (`ws` is still the only runtime dep). Six tools: `link_status`, `link_send`, `link_list`, `link_discover`, `link_exec`, `link_send_file`; parameter schemas are identical to the extension's and a regression test compares them. `link_compact` is deliberately excluded — compaction is meaningful only where the host exposes a compaction API for the agent's own context, and a tool that reports success while doing nothing is worse than an absent one. The server attaches to the room in `link.json`, re-attaches on a later call if a room appears while it runs, never hosts, never creates or joins a room, and never enables remote exec. `tools/list` works with the link down; every call made with no room names `/link create <name>` / `/link join <ip:port>`, run in an omp or pi terminal. It runs under bare `node` through a three-tier loader: Node 22.18+ type stripping, `tsx` when installed, or a re-exec with `--experimental-strip-types` for 22.6–22.17. Wiring for both hosts: [`docs/mcp.md`](docs/mcp.md).
 
 #### Changed
 
@@ -105,6 +344,7 @@ Released the same day as 3.4.0, from the pass that followed it. **No wire change
 - **Ephemeral Peer Execution Elevation**:
   - Removed persistent global `execMode: "allow"`.
   - Hosts grant temporary (1–60 min) shell elevation via `/link grant <peer> [minutes]`. Grants auto-expire, revoke on disconnect, and log to `~/.omp/audit.log`.
+    *(Superseded: `/link grant` now takes `--command "<cmd>"` or `--unbound`, and the lifetime is `--for`; see Unreleased.)*
   - Read-only git commands transparently route to `safeGitExecFile` without requiring elevation.
 - **Consolidated Slash Command Interface**:
   - Consolidated 15+ disparate slash commands into a single master command `/link [subcommand]` (`on`, `off`, `join`, `leave`, `start`, `accept`, `deny`, `requests`, `devices`, `grant`, `revoke-grant`, `network`, `pin`, `mutation`, `doctor`, `help`).

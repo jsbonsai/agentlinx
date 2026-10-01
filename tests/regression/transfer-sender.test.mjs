@@ -177,3 +177,72 @@ describe("REGRESSION R33: the bytes on the wire come from the file that was hash
     await assert.rejects(() => stream(link, info, recorder()), /not a regular file/i);
   });
 });
+
+// ── R67: a vanished peer stops the stream (LHF 3) ──────────────────────────────────────────
+//
+// The sender contract is `sendChunk: (chunk) => boolean | Promise<boolean>`, and `LinkNode`'s
+// implementation returns false when the target socket is gone or unauthenticated. The loop
+// discarded the result, so a peer that died at chunk 1 of 800 caused the sender to keep reading
+// the file and base64-encoding 64 KiB at a time for the whole 50 MB into a no-op before finally
+// reaching the rejection that had been available immediately.
+
+describe("REGRESSION R67: streamFileChunks honours a false from sendChunk (LHF 3)", () => {
+  /** A sink that goes deaf after `accepts` chunks. */
+  function flakySink(accepts) {
+    const attempted = [];
+    return {
+      attempted,
+      send: async (msg) => {
+        attempted.push(msg.chunkIndex);
+        return attempted.length <= accepts;
+      },
+    };
+  }
+
+  test("the stream stops at the first false instead of pushing the whole file into a dead socket", async () => {
+    const filePath = makeFile("lhf3-big.bin", CHUNK_SIZE * 8 + 128);
+    const info = await computeFileHashStreaming(filePath);
+    const sink = flakySink(1);
+
+    const started = Date.now();
+    await assert.rejects(
+      () => stream(filePath, info, sink),
+      (err) => {
+        assert.match(err.message, /no longer reachable/);
+        assert.match(err.message, /after 1 chunk\(s\)/);
+        return true;
+      },
+      "a false from the sender must abort the transfer",
+    );
+    const elapsed = Date.now() - started;
+
+    assert.deepStrictEqual(sink.attempted, [0, 1], "nothing may be attempted after the refusal");
+    assert.ok(
+      sink.attempted.length < info.totalChunks,
+      `the whole file was still pushed: ${sink.attempted.length} of ${info.totalChunks} chunks`,
+    );
+    assert.ok(elapsed < FAIL_FAST_BUDGET_MS, `aborted after ${elapsed} ms, not fast`);
+  });
+
+  test("a peer that dies before the first chunk aborts immediately", async () => {
+    const filePath = makeFile("lhf3-dead.bin", CHUNK_SIZE * 4);
+    const info = await computeFileHashStreaming(filePath);
+    const sink = flakySink(0);
+
+    await assert.rejects(
+      () => stream(filePath, info, sink),
+      /no longer reachable/,
+      "a dead target must not leave the caller waiting on the ack timer",
+    );
+    assert.deepStrictEqual(sink.attempted, [0], "exactly one attempt, then stop");
+  });
+
+  test("a healthy sink still streams every chunk (control)", async () => {
+    const filePath = makeFile("lhf3-ok.bin", CHUNK_SIZE * 3 + 7);
+    const info = await computeFileHashStreaming(filePath);
+    const sink = recorder();
+    await stream(filePath, info, sink);
+    assert.strictEqual(sink.sent.length, info.totalChunks);
+    assert.deepStrictEqual(sink.sent.map((m) => m.chunkIndex), [...Array(info.totalChunks).keys()]);
+  });
+});

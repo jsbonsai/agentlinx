@@ -206,6 +206,30 @@ export function normalizeFingerprint(fp: string): string {
   return cleaned.match(/.{2}/g)!.join(":");
 }
 
+/**
+ * Recognise a principal id of the form `<keytype>-sha256:<32 octets of colon hex>` and return
+ * it in canonical form, or null when `value` is not one.
+ *
+ * The key type is matched as a class rather than as a literal because `identityFromCertificate`
+ * accepts ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
+ * openssl invocation fails — so `ec-sha256:…` is an ordinary principal in the field, and any
+ * check that special-cases one key type silently breaks principal-addressed routing for the
+ * other. Never throws: a non-principal is an ordinary answer here.
+ */
+export function canonicalPrincipalId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  // The separator is optional so a pasted `ec-sha256<64 hex>` is recognised too; what makes it
+  // a principal is the shape plus a real 32-octet fingerprint, which `normalizeFingerprint`
+  // insists on.
+  const m = /^([a-z0-9]+)-sha256[:-]?(.+)$/.exec(value);
+  if (!m) return null;
+  try {
+    return `${m[1]}-sha256:${normalizeFingerprint(m[2])}`;
+  } catch {
+    return null;
+  }
+}
+
 export interface CertificateIdentity {
   cert: crypto.X509Certificate;
   certDer: Buffer;
@@ -587,30 +611,56 @@ export function getOrCreateDeviceIdentity(customOmpDir?: string): DeviceIdentity
 
   const { certPem, keyPem, info } = loaded;
   let deviceName = os.hostname() || "omp-node";
+  type StoredIdentityMeta = {
+    deviceName?: unknown;
+    createdAt?: unknown;
+    principalId?: unknown;
+    fingerprint?: unknown;
+  };
+  let existingMeta: StoredIdentityMeta | null = null;
 
   if (fs.existsSync(metaPath)) {
     try {
       const meta: unknown = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-      if (typeof meta === "object" && meta !== null && "deviceName" in meta) {
-        const stored = meta.deviceName;
+      if (typeof meta === "object" && meta !== null) {
+        existingMeta = meta as StoredIdentityMeta;
+        const stored = existingMeta.deviceName;
         if (typeof stored === "string" && stored) deviceName = stored;
       }
     } catch {}
   }
 
-  atomicWriteSecureFile(
-    metaPath,
-    JSON.stringify(
-      {
-        deviceName,
-        createdAt: Date.now(),
-        principalId: info.principalId,
-        fingerprint: info.fingerprint,
-      },
-      null,
-      2,
-    ),
-  );
+  // Write only when there is something to record. This function runs on every node start and on
+  // every `/link doctor` and `/link status --verbose`, and rewriting the file each time meant
+  // `createdAt` never meant "when this device identity was created" — it meant "when something
+  // last asked" — while churning a tmp + chmod + rename through the directory that holds the
+  // private key.
+  const storedCreatedAt = existingMeta && typeof existingMeta.createdAt === "number"
+    ? existingMeta.createdAt
+    : null;
+  const metaMatches = existingMeta !== null
+    && existingMeta.deviceName === deviceName
+    && existingMeta.principalId === info.principalId
+    && existingMeta.fingerprint === info.fingerprint
+    && storedCreatedAt !== null;
+
+  if (!metaMatches) {
+    atomicWriteSecureFile(
+      metaPath,
+      JSON.stringify(
+        {
+          deviceName,
+          // Preserve the original timestamp across a rewrite (a renamed device, a repaired file);
+          // only a first write gets a new one.
+          createdAt: storedCreatedAt ?? Date.now(),
+          principalId: info.principalId,
+          fingerprint: info.fingerprint,
+        },
+        null,
+        2,
+      ),
+    );
+  }
 
   return {
     certPem,

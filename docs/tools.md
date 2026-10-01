@@ -198,6 +198,14 @@ Failed to deliver message to "mac-mini". Peer not found or offline.
 The return value is `LinkNode.sendMessage`'s boolean: on a hub it is `false` when no
 authenticated connection matches `to`; on a **client** it is `true` as soon as the frame is
 handed to the hub. So a `true` here means "sent to the hub for routing", not "delivered".
+An OMP/Pi receiver gets the message as it arrives; an MCP receiver holds it until its agent
+next calls `link_status` (up to 100 buffered, oldest dropped — [mcp.md](mcp.md)).
+
+A `message` longer than 64 000 characters is refused before anything is sent, not truncated:
+
+```
+Nothing was sent: the message is 70000 characters and the limit is 64000. Shorten it, or send the file itself with link_send_file.
+```
 
 `*` becomes a `chat` frame broadcast to every other authenticated connection; a named
 target becomes `direct_message`. Both require the receiver to have granted you `message`.
@@ -217,6 +225,9 @@ and `originPrincipalId` were overwritten by the hub from the authenticated TLS c
 
 > Ask one other Pi terminal on the link to compact its context. Blocks until compaction
 > completes, fails, or times out (up to 180s).
+
+The wait is `compactTimeoutMs` (180 s by default, [concepts.md](concepts.md#timings)); the
+description and the timeout message quote the configured value.
 
 | Parameter | Type |
 |---|---|
@@ -296,8 +307,8 @@ find the file in its repo. See
 
 ## link_discover
 
-> Discover reachable omp-link hubs on LAN and Tailscale. Results are unverified
-> candidates, not trusted peers.
+> Discover reachable omp-link hubs on <network mode>. Results are unverified candidates,
+> not trusted peers.
 
 No parameters. Does not require a usable link — this is how you find one.
 
@@ -324,7 +335,7 @@ Reachable hubs (1). These are candidates only — joining requires verification:
 ```
 
 ```
-No omp-link hubs responded on LAN or Tailscale.
+No omp-link hubs responded on loopback. This terminal scans loopback only while networkMode is unset; set "network": "lan" or "tailscale" in link.json (or pass --bind <addr>) to look further.
 ```
 
 `source` is `local`, `lan` or `tailscale`. Every field here is a **claim by an
@@ -333,7 +344,9 @@ unauthenticated endpoint** — `fetchPublicHubStatus` probes with
 from this payload as if it were verified, and do not join a hub because it was the only
 result. Joining is a human decision (`/link join`), and no tool joins for you.
 
-The probe skips Tailscale in `lan` mode and skips the LAN UDP sweep in `tailscale` mode.
+The sweep follows the network mode: `loopback` (the default) probes this machine only, `lan`
+skips Tailscale, `tailscale` skips the LAN UDP sweep
+([README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
 ---
 
@@ -382,9 +395,10 @@ link_exec to="mac-mini" action="exec" command="git commit -am wip"
 link_send to="mac-mini" message="Your working tree has uncommitted changes to src/tls.ts. Please review and commit them if intended. [FINAL ANSWER - No reply needed]"
 ```
 
-Before dispatching anything, call `link_list`. If a peer is above 75 % context, call
-`link_compact` first. End a terminal reply with `[FINAL ANSWER - No reply needed]` so the
-other agent does not answer an acknowledgment.
+Before dispatching anything, call `link_list`. It carries no peer context usage — the mesh
+does not observe that — so call `link_compact` on a peer before a large payload rather than
+guessing whether it needs it. End a terminal reply with `[FINAL ANSWER - No reply needed]` so
+the other agent does not answer an acknowledgment.
 
 ## The shared preflight
 

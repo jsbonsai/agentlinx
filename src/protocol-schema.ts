@@ -234,14 +234,36 @@ export const APPLICATION_MESSAGE_TYPES = new Set([
 ]);
 
 /**
+ * Bidi overrides, isolates and zero-width format characters.
+ *
+ * `\p{Cf}` already covers every code point in this class; the explicit set is spelled out so the
+ * dangerous ones are visible at the call site instead of hidden behind a general-category
+ * property, and so the class keeps working if a future Unicode revision reclassifies one.
+ */
+const BIDI_AND_FORMAT_CHARS = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+
+/**
  * Returns the safe rendering of a peer-supplied name, or null when nothing renderable survives.
  * A name that sanitises to empty must not reach an operator: approving `Device ""` is a prompt
- * nobody can answer. Identity is the SPKI pin; the name is only a label.
+ * nobody can answer. Identity is the SPKI pin; the name is only a label — but it is the label a
+ * human reads while deciding what to approve, so it must render as exactly what it is.
+ *
+ * Unicode format characters (`\p{Cf}`) are invisible and change how the surrounding text lays
+ * out: U+202E RIGHT-TO-LEFT OVERRIDE renders `hub` as `buh`, and `alice\u202Egnp` renders as
+ * `png‡ecila`. `uniqueDisplayName()` in `link-node.ts` normalises them away for its collision
+ * test on the correct reasoning that `alice` and `alice\u200b` are the same name to a human —
+ * so the normalisation has to happen here, at the boundary, or the string the operator reads is
+ * not the string the collision test compared, and a peer can look visually like another terminal.
  */
 export function sanitizeDisplayName(name: string): string | null {
   const clean = name
     .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/[\x00-\x1F\x7F-\x9F]/g, "")
+    // Compatibility-normalise first so a fullwidth or composed spelling cannot smuggle a
+    // lookalike, then drop the format characters NFKC may have just produced (U+FEEF → U+FEFF).
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(BIDI_AND_FORMAT_CHARS, "")
     .trim()
     .slice(0, 64);
   return clean.length > 0 ? clean : null;
@@ -249,15 +271,66 @@ export function sanitizeDisplayName(name: string): string | null {
 
 /** Peer-supplied free text that ends up on an operator's screen or in a model's context. */
 const PEER_TEXT_FIELDS = ["error", "reason", "text"] as const;
+/** Tight bound on `error`/`reason`: these are rendered straight into a terminal. */
 const MAX_PEER_TEXT_LENGTH = 2_000;
+/**
+ * `text` is the agent-to-agent payload channel (`link_send`), not an operator receipt, so it
+ * gets a wider bound. The old single 2 000-char ceiling ate 3 KB of a 5 KB message with no
+ * signal at either end — the sender was told "Message sent", the receiver held a partial
+ * payload with no `truncated` flag. Still far below the 2 MiB frame cap.
+ */
+export const MAX_PEER_MESSAGE_LENGTH = 64_000;
 
-/** Strip control characters and ANSI escapes, and bound the length. Never throws. */
-function sanitizePeerText(value: string): string {
+/** Strip control characters and ANSI escapes. Never throws. */
+function stripControlChars(value: string): string {
   return value
     .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "")
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, "")
-    .slice(0, MAX_PEER_TEXT_LENGTH);
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, "");
+}
+
+/**
+ * Strip control characters and ANSI escapes, and bound the length. Never throws.
+ *
+ * Exported: `parseWireMessage` applies it to `error`/`reason`/`text`, but a peer also controls
+ * strings that arrive inside an `rpc_request`'s `params` bag and are written straight into the
+ * audit log. Anything a peer authored that can reach a terminal must pass through here.
+ */
+export function sanitizePeerText(value: string, maxLength = MAX_PEER_TEXT_LENGTH): string {
+  return stripControlChars(value).slice(0, maxLength);
+}
+
+/**
+ * Sanitise and bound a field, reporting whether anything was lost.
+ *
+ * Truncation must never be silent. A receiver holding a partial payload has to be able to see
+ * it is partial, and a sender that was promised delivery must not be told "sent" about a
+ * message the wire cut down. The marker says how much was there.
+ *
+ * The marker counts against the bound, so the result is itself within it. Every hop parses: a
+ * hub parses the frame, relays the parsed object, and the client parses it again. When the
+ * marker was appended past the bound, that second parse truncated again and replaced the real
+ * original size with the first hop's output length (`…[truncated from 64035 characters]` for a
+ * 100 000-character message). A bound too small to hold the marker at all keeps the old shape;
+ * no wire bound is that small.
+ */
+export function sanitizePeerTextReporting(
+  value: string,
+  maxLength = MAX_PEER_TEXT_LENGTH,
+): { text: string; truncated: boolean } {
+  const clean = stripControlChars(value);
+  if (clean.length <= maxLength) return { text: clean, truncated: false };
+  const marker = `\n…[truncated from ${clean.length} characters]`;
+  const keep = marker.length < maxLength ? maxLength - marker.length : maxLength;
+  return {
+    text: `${clean.slice(0, keep)}${marker}`,
+    truncated: true,
+  };
+}
+
+/** The bound that applies to a given frame-level peer text field. */
+export function peerTextLimitFor(field: string): number {
+  return field === "text" ? MAX_PEER_MESSAGE_LENGTH : MAX_PEER_TEXT_LENGTH;
 }
 
 export function parseWireMessage(
@@ -402,7 +475,7 @@ export function parseWireMessage(
   for (const field of PEER_TEXT_FIELDS) {
     const value = obj[field];
     if (typeof value === "string") {
-      obj[field] = sanitizePeerText(value);
+      obj[field] = sanitizePeerTextReporting(value, peerTextLimitFor(field)).text;
     } else if (value !== undefined) {
       delete obj[field];
     }

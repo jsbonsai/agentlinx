@@ -197,7 +197,20 @@ What the star *does* buy you:
   hub (`AGENTS.md` invariant 2).
 - Being the hub is a role, not a permission. A hub's `read_file` against a client is
   authorized against the capabilities *that client* stored for it. Both roles run
-  `gateInboundApplicationMessage`.
+  `gateInboundApplicationMessage`, and that gate runs first even for a relayed frame — see next.
+- Relaying is not a permission either, but it does not bypass the gate above either. When C asks
+  B for a `read_file` through the hub H, the frame must first clear B's record of **H** (the
+  same gate any H-originated frame clears; a refusal here is audited against H, not C), and only
+  then does B separately authorize C's device against **B's own record of C** — the origin H
+  attested. Both records must allow it. The same holds for `compact_request` and file transfers.
+  So in a three-machine room, C can inspect B only if B's record of H allows it *and* B and C
+  have paired with each other directly; granting the hub more does not, by itself, reach past
+  it, and pairing directly does not either if B's record of H denies it. Terminals of one device
+  (siblings) have full access to each other **only when the hub relaying the frame is also that
+  device** — through a foreign hub a sibling has no paired record for "self" and is refused like
+  any other unpaired origin. Chat and direct messages stay room-wide (`SECURITY.md` §2). This
+  model trusts H's attestation of origin: a malicious hub can claim any of its roster as a
+  frame's origin and inherit whatever permissions this machine granted that principal.
 
 What it costs you: choose your host to be a machine you would trust with the contents of
 the conversation, because it has them.
@@ -303,7 +316,7 @@ room list and the terminal name, nothing cryptographic.
 {
   "configVersion": 1,               // CONFIG_SCHEMA_VERSION; absent in files written by 3.4.0 and earlier
   "terminalName": "mac-studio",     // display name; --link-name still wins for one launch
-  "network": "lan",                 // "lan" | "tailscale"
+  "network": "lan",                 // "loopback" | "lan" | "tailscale"; absent means "loopback"
   "currentRoomId": "…uuid…",        // must match a rooms[] entry to be usable
   "rooms": [
     { "roomId": "…", "label": "backend", "hubPrincipalId": "…", "hubFingerprint": "…",
@@ -330,6 +343,9 @@ raised to the floor; a typo must degrade to "slow", never to "unusable".
 | `transferAbsoluteMs` | 120 000 | 1 000 | Hard ceiling on one transfer, and the idle age before another process may reclaim an orphaned `.part` |
 | `discoveryProbeMs` | 1 200 | 100 | Budget for one discovery sweep — `link_discover`, `/link scan`, and the scan inside `/link join` |
 | `grantDefaultMs` | 600 000 | 1 000 | Lifetime of an exec grant when the approver gives none |
+| `compactTimeoutMs` | 180 000 | 1 000 | Wait for a `link_compact` peer's `compact_response` |
+| `fileAckTimeoutMs` | 60 000 | 1 000 | Wait for a sent file's final `file_ack` |
+| `execTimeoutMs` | 15 000 | 1 000 | Ceiling on one remote `exec` child before it is killed |
 
 Every key is consumed at its call site: nothing in `src/` keeps a private copy of a value
 that also lives here. The user-visible strings follow the setting, so a shortened handshake
@@ -385,5 +401,5 @@ connection. An authenticated connection is then held to the liveness deadlines a
 Close codes you will see in logs: `4400` schema/protocol, `4403` authorization/phase/SAS,
 `4408` timeout (handshake, pairing, or a peer that stopped answering), `4409` frame too
 large, pairing unsupported, or a connection superseded by the same agent reconnecting,
-`4429` rate limit (60 connections/min per IP, 10 pairings/min per IP, pairing queue capped
-at 16).
+`4429` rate limit (60 connections/min per IP, 10 pairings/min per IP, 5 invite submissions/min
+per IP, pairing queue capped at 16).

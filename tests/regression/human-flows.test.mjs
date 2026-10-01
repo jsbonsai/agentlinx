@@ -299,7 +299,7 @@ describe("HUMAN: /link answers the state the user is actually in", () => {
   test("H9: off when already off is idempotent, and still takes any live grant with it", async () => {
     // A grant outliving the /link off that was supposed to stand this agent down is the whole
     // point of the verb; "already off" must not become a reason to skip the revocation.
-    createExecGrant("ed25519-sha256:HUMAN_FLOWS_H9", "agent-h9", "phantom-peer", {
+    createExecGrant("ed25519-sha256:HUMAN_FLOWS_H9", "agent-h9", "phantom-peer", { allowUnboundCommand: true,
       maxUses: 5,
       durationMs: 60_000,
     });
@@ -958,7 +958,7 @@ describe("HUMAN: changing your mind while the peer is using what you gave it", (
       hub.updatePeerPermissions(client.identity.principalId, { inspectMetadata: true }),
       true,
     );
-    createExecGrant(client.identity.principalId, client.agentInstanceId, "client-regret", {
+    createExecGrant(client.identity.principalId, client.agentInstanceId, "client-regret", { allowUnboundCommand: true,
       maxUses: 2,
       durationMs: 30_000,
     });
@@ -999,7 +999,7 @@ describe("HUMAN: changing your mind while the peer is using what you gave it", (
   });
 
   test("H26: stopping the hub takes every live exec grant with it", async () => {
-    createExecGrant("ed25519-sha256:HUMAN_FLOWS_H26", "agent-h26", "held-elsewhere", {
+    createExecGrant("ed25519-sha256:HUMAN_FLOWS_H26", "agent-h26", "held-elsewhere", { allowUnboundCommand: true,
       maxUses: 5,
       durationMs: 60_000,
     });

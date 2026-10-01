@@ -300,7 +300,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.strictEqual(res.result.isError, true, "a call on a dead link must be flagged as an error");
     const text = res.result.content[0].text;
     assert.match(text, /No room is configured/);
-    assert.match(text, /omp-link create <name>/, "the failure must name the next action");
+    assert.match(text, /\/link create <name>/, "the failure must name the next action");
     assert.ok(!/\n\s+at /.test(text), `a stack trace leaked into a user-facing string: ${text}`);
   });
 
@@ -312,7 +312,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.strictEqual(res.result.structuredContent.usable, false);
     assert.strictEqual(res.result.structuredContent.room, null);
     assert.match(res.result.content[0].text, /^Link is off\./);
-    assert.match(res.result.content[0].text, /omp-link (create|join)/);
+    assert.match(res.result.content[0].text, /\/link (create|join)/);
   });
 
   test("malformed and unknown frames produce proper JSON-RPC errors, never a crash", async () => {
@@ -401,7 +401,7 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
     savePairedDevice(deviceRecord(mcpIdentity, MCP_NAME, FULL_PERMISSIONS), hubDir);
     savePairedDevice(deviceRecord(hub.identity, HUB_NAME, FULL_PERMISSIONS), mcpDir);
 
-    // The room the operator would have created with `omp-link create`. The MCP server attaches
+    // The room the operator would have created with `/link create`. The MCP server attaches
     // to whatever this says and never creates a room of its own.
     const room = {
       roomId: hub.roomId,
@@ -534,7 +534,7 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
 // ── Attaching to a room created after the host started the server ────────────
 
 // An MCP host starts its servers once, when the session opens — normally before the operator has
-// run `omp-link create`. If the server only ever attached at startup, that ordering would leave
+// run `/link create`. If the server only ever attached at startup, that ordering would leave
 // every tool permanently dead with no way back but restarting the editor, which is a wedge a
 // viewer cannot debug and cannot fix from inside the host.
 describe("REGRESSION R30: a room created after the MCP server started is picked up without a restart", () => {
@@ -595,7 +595,7 @@ describe("REGRESSION R30: a room created after the MCP server started is picked 
       assert.strictEqual(res.result.isError, true, `${name} must report the dead link`);
       const text = res.result.content[0].text;
       assert.match(text, /No room is configured/, `${name} must say why, not just fail: ${text}`);
-      assert.match(text, /omp-link create <name>/, `${name} must name the next action: ${text}`);
+      assert.match(text, /\/link create <name>/, `${name} must name the next action: ${text}`);
       assert.ok(!/\n\s+at /.test(text), `${name} leaked a stack trace: ${text}`);
     }
   });
@@ -628,5 +628,147 @@ describe("REGRESSION R30: a room created after the MCP server started is picked 
 
   test("stdout stayed pure across the off-then-on transition", () => {
     assertStdoutIsPureJsonRpc(mcp);
+  });
+});
+
+// ── R61: the SAS code is not a model-consumable field (F12) ────────────────────────────────
+
+describe("REGRESSION R61: MCP never publishes the SAS code as structured content (F12)", () => {
+  const MCP_NAME = "mcp-unpaired";
+  let root, hubDir, mcpDir, hub, mcp;
+  const pairingRequests = [];
+
+  before(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-mcp-sas-"));
+    hubDir = path.join(root, "hub");
+    mcpDir = path.join(root, "mcp");
+    for (const dir of [hubDir, mcpDir]) fs.mkdirSync(dir, { recursive: true });
+    setCustomAuditLogPath(path.join(root, "audit.log"));
+
+    hub = new LinkNode({
+      port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir,
+      terminalName: "sas-hub", workspaceRoot: hubDir,
+    });
+    hub.onPairingRequested = (req) => pairingRequests.push(req);
+    await hub.startHub();
+
+    // Deliberately NOT pre-paired on the hub: the MCP node must land in the pairing phase, the
+    // one state that carries a live SAS.
+    const mcpIdentity = getOrCreateDeviceIdentity(mcpDir);
+    const room = {
+      roomId: hub.roomId,
+      label: "sas-room",
+      hubPrincipalId: hub.identity.principalId,
+      hubFingerprint: hub.identity.fingerprint,
+      endpoint: `127.0.0.1:${hub.port}`,
+      lastJoinedAt: Date.now(),
+    };
+    fs.writeFileSync(
+      path.join(mcpDir, "link.json"),
+      `${JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION, currentRoomId: room.roomId, rooms: [room] }, null, 2)}\n`,
+    );
+
+    mcp = new McpChild(mcpDir, ["--name", MCP_NAME]);
+    await mcp.handshake();
+    assert.ok(
+      await pollUntil(() => pairingRequests.length >= 1),
+      `test setup: the hub never saw a pairing request\nstderr:\n${mcp.stderrRaw}`,
+    );
+  });
+
+  after(async () => {
+    await mcp?.close();
+    if (hub) await hub.stop();
+    setCustomAuditLogPath(null);
+    if (root && fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("link_status exposes availability, not the code, while pairing", async () => {
+    const res = await mcp.callTool("link_status", {});
+    assert.ok(res.result, JSON.stringify(res.error));
+    const attach = res.result.structuredContent.attach;
+    assert.strictEqual(attach.phase, "pairing", `expected the pairing phase: ${JSON.stringify(attach)}`);
+    assert.ok(
+      !Object.hasOwn(attach, "sasCode"),
+      "`sasCode` must not be a structured field: structuredContent is delivered to the model, and "
+      + "a machine-readable verification token is exactly what must not be there",
+    );
+    assert.strictEqual(attach.sasAvailable, true, "the operator must still be told a code awaits");
+  });
+
+  test("the code is still readable by a human, so pairing remains completable", async () => {
+    const res = await mcp.callTool("link_status", {});
+    const sas = pairingRequests[0].sasCode;
+    const detail = res.result.structuredContent.attach.detail;
+    assert.ok(detail.includes(sas), "the human-readable detail must still carry the code to compare");
+    assert.ok(res.result.content[0].text.includes(sas), "the text content must still show it too");
+  });
+});
+
+// ── r3 K1: a remembered host whose key changed is reported as blocked, not unreachable ───────
+
+describe("REGRESSION r3 K1: the MCP server reports a changed host key as a pin mismatch", () => {
+  const MCP_NAME = "mcp-rekeyed";
+  let root, mcpDir, hubA, hubB, mcp;
+
+  before(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-mcp-rekey-"));
+    const hubADir = path.join(root, "hub-a");
+    const hubBDir = path.join(root, "hub-b");
+    mcpDir = path.join(root, "mcp");
+    for (const dir of [hubADir, hubBDir, mcpDir]) fs.mkdirSync(dir, { recursive: true });
+    setCustomAuditLogPath(path.join(root, "audit.log"));
+
+    // The host this machine paired with: its certificate is on record and the room points at it.
+    hubA = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubADir, terminalName: "rekey-hub" });
+    await hubA.startHub();
+    const port = hubA.port;
+    const mcpIdentity = getOrCreateDeviceIdentity(mcpDir);
+    savePairedDevice(deviceRecord(mcpIdentity, MCP_NAME, FULL_PERMISSIONS), hubADir);
+    savePairedDevice(deviceRecord(hubA.identity, "rekey-hub", FULL_PERMISSIONS), mcpDir);
+    const room = {
+      roomId: hubA.roomId,
+      label: "rekey-room",
+      hubPrincipalId: hubA.identity.principalId,
+      hubFingerprint: hubA.identity.fingerprint,
+      endpoint: `127.0.0.1:${port}`,
+      lastJoinedAt: Date.now(),
+    };
+    fs.writeFileSync(
+      path.join(mcpDir, "link.json"),
+      `${JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION, currentRoomId: room.roomId, rooms: [room] }, null, 2)}\n`,
+    );
+    await hubA.stop();
+
+    // The same address now answers with a different key.
+    hubB = new LinkNode({ port, bindHost: "127.0.0.1", customOmpDir: hubBDir, terminalName: "rekey-hub" });
+    await hubB.startHub();
+
+    mcp = new McpChild(mcpDir, ["--name", MCP_NAME]);
+    await mcp.handshake();
+  });
+
+  after(async () => {
+    await mcp?.close();
+    for (const hub of [hubA, hubB]) { try { await hub?.stop(); } catch {} }
+    setCustomAuditLogPath(null);
+    if (root && fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("link_status says the pinned identity changed instead of 'Could not reach'", async () => {
+    const res = await mcp.callTool("link_status", {});
+    assert.ok(res.result, JSON.stringify(res.error));
+    const { state, attach } = res.result.structuredContent;
+    assert.strictEqual(state, "off");
+    assert.strictEqual(attach.phase, "unavailable", JSON.stringify(attach));
+    assert.match(attach.detail, /no longer matches the identity pinned/, `blocked, not unreachable: ${attach.detail}`);
+    assert.doesNotMatch(attach.detail, /Could not reach/);
+  });
+
+  test("the refusal is audited as hub_pin_mismatch on the MCP server's machine", () => {
+    const lines = fs.readFileSync(path.join(mcpDir, "audit.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const mismatch = lines.filter((r) => r.type === "hub_pin_mismatch");
+    assert.ok(mismatch.length >= 1, `no hub_pin_mismatch in ${JSON.stringify(lines.map((r) => r.type))}`);
+    assert.strictEqual(mismatch[0].actualFingerprint, hubB.identity.fingerprint);
   });
 });

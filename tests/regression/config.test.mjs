@@ -24,6 +24,7 @@ import {
   readAuditLogs,
 } from "../../src/audit.js";
 import extension from "../../index.js";
+import { networkTestsEnabled } from "../helpers/network-opt-in.mjs";
 import { LinkNode } from "../../src/link-node.js";
 import { getOrCreateDeviceIdentity } from "../../src/identity.js";
 import { TransferReceiver, CHUNK_SIZE } from "../../src/transfer-receiver.js";
@@ -527,7 +528,7 @@ describe("tunables: handshake, transfer and grant deadlines are read from link.j
     const grantDir = fs.mkdtempSync(path.join(root, "grant-"));
     writeTimings(grantDir, { grantDefaultMs: 5_000 });
 
-    const grant = createExecGrant(GRANT_PRINCIPAL, "agent-timings", "timings-peer", { customOmpDir: grantDir });
+    const grant = createExecGrant(GRANT_PRINCIPAL, "agent-timings", "timings-peer", { allowUnboundCommand: true, customOmpDir: grantDir });
     const lifetimeMs = grant.expiresAt - grant.createdAt;
     assert.ok(
       Math.abs(lifetimeMs - 5_000) <= 50,
@@ -536,7 +537,7 @@ describe("tunables: handshake, transfer and grant deadlines are read from link.j
     assert.notStrictEqual(lifetimeMs, DEFAULT_TIMINGS.grantDefaultMs);
 
     // An explicit duration still wins: the tunable is the default, not a ceiling.
-    const explicit = createExecGrant(GRANT_PRINCIPAL, "agent-explicit", "timings-peer", {
+    const explicit = createExecGrant(GRANT_PRINCIPAL, "agent-explicit", "timings-peer", { allowUnboundCommand: true,
       customOmpDir: grantDir,
       durationMs: 30_000,
     });
@@ -559,6 +560,13 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
     process.env.OMP_DIR = dir;
     setCustomAuditLogPath(path.join(dir, "audit.log"));
     clearTimingsCache();
+    // F15 made the default networkMode `loopback`, and a loopback sweep is one probe that
+    // returns in milliseconds — the budget under test would never be exercised and the case
+    // would skip. The sweep this test was written against is the LAN sweep, so it opts in
+    // explicitly and must be written before the extension resolves its mode. Nothing is sent
+    // until the case below calls the tool, and it does so only under OMP_LINK_TEST_NETWORK=1
+    // or in CI (tests/helpers/network-opt-in.mjs).
+    fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan" }));
 
     const tools = new Map();
     const pi = {
@@ -588,6 +596,13 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
   });
 
   test("a short discoveryProbeMs shortens the real link_discover sweep", async (t) => {
+    // The LAN sweep broadcasts to 255.255.255.255:9901 and every subnet broadcast address, then
+    // HTTPS-probes whatever answers: real traffic on whatever network the developer is on. It
+    // runs only when the operator running the suite has opted in, or in CI.
+    if (!networkTestsEnabled()) {
+      t.skip("the LAN discovery sweep broadcasts to this host's networks; set OMP_LINK_TEST_NETWORK=1 to run it");
+      return;
+    }
     // Observable effect: the tool is the consumer, and the sweep's own duration is the only
     // thing the budget changes. The default run is measured first and doubles as the guard: an
     // environment where UDP broadcast cannot be sent resolves the sweep immediately, and there
@@ -599,7 +614,9 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
       return;
     }
 
-    writeTimings(dir, { discoveryProbeMs: 100 });
+    // Same as `writeTimings` but keeping the LAN opt-in set in `before()`.
+    fs.writeFileSync(path.join(dir, "link.json"), JSON.stringify({ network: "lan", timings: { discoveryProbeMs: 100 } }));
+    clearTimingsCache();
     const configuredMs = await harness();
 
     assert.ok(
@@ -608,4 +625,280 @@ describe("tunables: discoveryProbeMs bounds the sweep the extension runs", () =>
       + `default 1200: the call site is still passing its own literal`,
     );
   });
+});
+
+// ── R57: cross-key timing invariant (F8) ───────────────────────────────────────────────────
+//
+// Every timing is validated against its own floor, but two of them are a *relationship*, not two
+// numbers: the hub drops a silent peer after heartbeatIntervalMs x heartbeatMissesBeforeDrop,
+// and a client that gives up on its hub before that fires a local hub succession. A client tuned
+// below the hub's own budget therefore arms every terminal on the machine to declare a working
+// hub dead — spurious takeovers, roster churn, and `peer_connection_superseded` evictions of
+// healthy connections. The invariant is stated in AGENTS.md #26 and was enforced nowhere.
+
+describe("REGRESSION R57: clientHubSilenceTimeoutMs must stay above the hub's drop budget (F8)", () => {
+  let dir;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-cross-"));
+    setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+  });
+
+  beforeEach(() => {
+    clearTimingsCache();
+    const file = path.join(dir, "link.json");
+    if (fs.existsSync(file)) fs.rmSync(file);
+  });
+
+  after(() => {
+    setCustomAuditLogPath(null);
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("the shipped defaults satisfy the invariant, so nothing is adjusted", () => {
+    const t = DEFAULT_TIMINGS;
+    assert.ok(
+      t.clientHubSilenceTimeoutMs > t.heartbeatIntervalMs * t.heartbeatMissesBeforeDrop,
+      "the built-in defaults must already keep the client's budget longer than the hub's",
+    );
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.warning, null);
+    assert.deepStrictEqual(loaded.timings, { ...DEFAULT_TIMINGS });
+  });
+
+  test("a client timeout below the hub's budget is raised, and the warning names both keys", () => {
+    // The exact misconfiguration from the finding: slow-link heartbeats, short client fuse.
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const loaded = loadConfig(dir);
+    // 60000 x 2 = 120000 budget, plus one interval of margin.
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 180_000);
+    assert.ok(loaded.warning, "the correction must be reported");
+    assert.match(loaded.warning, /clientHubSilenceTimeoutMs/);
+    assert.match(loaded.warning, /heartbeatIntervalMs/);
+    assert.match(loaded.warning, /heartbeatMissesBeforeDrop/);
+    assert.match(loaded.warning, /raised to 180000ms/);
+    assert.ok(
+      loaded.timings.clientHubSilenceTimeoutMs > loaded.timings.heartbeatIntervalMs * loaded.timings.heartbeatMissesBeforeDrop,
+      "the effective values must satisfy the invariant",
+    );
+  });
+
+  test("equality with the hub budget is still a violation (strictly greater)", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 10_000, heartbeatMissesBeforeDrop: 3, clientHubSilenceTimeoutMs: 30_000 });
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 40_000);
+    assert.match(loaded.warning, /raised to 40000ms/);
+  });
+
+  test("a deliberately fast but consistent configuration is left alone", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 1_000, heartbeatMissesBeforeDrop: 1, clientHubSilenceTimeoutMs: 5_000 });
+    const loaded = loadConfig(dir);
+    assert.strictEqual(loaded.timings.heartbeatIntervalMs, 1_000);
+    assert.strictEqual(loaded.timings.heartbeatMissesBeforeDrop, 1);
+    assert.strictEqual(loaded.timings.clientHubSilenceTimeoutMs, 5_000);
+    assert.strictEqual(loaded.warning, null, "a consistent file must not be lectured about");
+  });
+
+  test("the correction reaches getTimings(), which is what the node actually reads", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const t = getTimings(dir);
+    assert.strictEqual(t.clientHubSilenceTimeoutMs, 180_000);
+    assert.ok(t.clientHubSilenceTimeoutMs > t.heartbeatIntervalMs * t.heartbeatMissesBeforeDrop);
+  });
+
+  test("a rejected per-key value and a cross-key correction are both reported", () => {
+    writeTimings(dir, {
+      heartbeatIntervalMs: 60_000,
+      clientHubSilenceTimeoutMs: "fast",
+      rpcTimeoutMs: 5_000,
+    });
+    const loaded = loadConfig(dir);
+    // The bad key falls back to its default (45000), which then violates the cross-key rule and
+    // is corrected too: one bad value must not leave the pair inconsistent.
+    assert.match(loaded.warning, /clientHubSilenceTimeoutMs/);
+    assert.ok(
+      loaded.timings.clientHubSilenceTimeoutMs > loaded.timings.heartbeatIntervalMs * loaded.timings.heartbeatMissesBeforeDrop,
+      `effective timings still violate the invariant: ${JSON.stringify(loaded.timings)}`,
+    );
+    assert.strictEqual(loaded.timings.rpcTimeoutMs, 5_000, "a good neighbour is untouched");
+  });
+
+  test("a node's live timings honour the invariant with a hostile config on disk", () => {
+    writeTimings(dir, { heartbeatIntervalMs: 60_000, clientHubSilenceTimeoutMs: 5_000 });
+    const node = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "cross-key-node" });
+    // The node reads getTimings() once; what it holds must be safe, not what the file said.
+    const hubBudget = node.timings.heartbeatIntervalMs * node.timings.heartbeatMissesBeforeDrop;
+    assert.ok(
+      node.timings.clientHubSilenceTimeoutMs > hubBudget,
+      `node would time out against a healthy hub: silence ${node.timings.clientHubSilenceTimeoutMs} vs budget ${hubBudget}`,
+    );
+  });
+});
+
+// ── R63: the version field never lies backwards (F14) ──────────────────────────────────────
+//
+// Rule 4 says a file from a newer build is preserved, not eaten. Preserving the keys while
+// stamping this build's lower `configVersion` over them made the file *claim* to be a schema it
+// is not, and destroyed the very signal the rule exists to keep: the next upgrade reads the
+// rolled-back number and "migrates" a file an older build had quietly downgraded.
+
+describe("REGRESSION R63: saveConfig never lowers a declared configVersion (F14)", () => {
+  let dir;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-version-"));
+    setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+  });
+
+  beforeEach(() => {
+    clearTimingsCache();
+    const file = path.join(dir, "link.json");
+    if (fs.existsSync(file)) fs.rmSync(file);
+  });
+
+  after(() => {
+    setCustomAuditLogPath(null);
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const readVersion = () => JSON.parse(fs.readFileSync(path.join(dir, "link.json"), "utf8")).configVersion;
+
+  test("loadConfig reports the version the file itself declared", () => {
+    writeConfig(dir, JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION + 7, terminalName: "future" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, CONFIG_SCHEMA_VERSION + 7);
+
+    writeConfig(dir, JSON.stringify({ terminalName: "legacy" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, 0, "a file with no version declares 0");
+
+    writeConfig(dir, JSON.stringify({ configVersion: "not-a-number" }));
+    assert.strictEqual(loadConfig(dir).declaredVersion, 0, "a garbage version is not a version");
+  });
+
+  test("saving from an older build keeps the higher declared version and the newer keys", () => {
+    const NEWER = CONFIG_SCHEMA_VERSION + 7;
+    writeConfig(dir, JSON.stringify({
+      configVersion: NEWER,
+      terminalName: "from-the-future",
+      rooms: [VALID_ROOM],
+      futureOnlyKey: { keep: "me" },
+    }));
+
+    saveConfig({ terminalName: "rewritten-by-old-build" }, dir);
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, "link.json"), "utf8"));
+    assert.strictEqual(onDisk.configVersion, NEWER,
+      "an older build must not roll the version back: the file would then claim a schema it is not");
+    assert.strictEqual(onDisk.terminalName, "rewritten-by-old-build", "the write itself still lands");
+    assert.deepStrictEqual(onDisk.rooms, [VALID_ROOM], "rule 4: the rooms survive");
+    assert.deepStrictEqual(onDisk.futureOnlyKey, { keep: "me" }, "unknown keys survive");
+  });
+
+  test("a file with no version or an older version is stamped with this build's", () => {
+    writeConfig(dir, JSON.stringify({ terminalName: "legacy" }));
+    saveConfig({ terminalName: "upgraded" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION);
+
+    writeConfig(dir, JSON.stringify({ configVersion: 0, terminalName: "ancient" }));
+    saveConfig({ terminalName: "upgraded" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION);
+  });
+
+  test("an explicit higher version in the partial is honoured, not overwritten", () => {
+    saveConfig({ configVersion: CONFIG_SCHEMA_VERSION + 3, terminalName: "ahead" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION + 3);
+    // And it stays ahead across a later ordinary save from this build.
+    saveConfig({ terminalName: "still-ahead" }, dir);
+    assert.strictEqual(readVersion(), CONFIG_SCHEMA_VERSION + 3);
+  });
+
+  test("the newer-build warning still fires after the version is preserved", () => {
+    writeConfig(dir, JSON.stringify({ configVersion: CONFIG_SCHEMA_VERSION + 2, terminalName: "future" }));
+    saveConfig({ terminalName: "touched" }, dir);
+    assert.match(loadConfig(dir).warning, /newer omp-link/,
+      "the operator must still be told this build is behind the file it just wrote");
+  });
+});
+
+// ── R73: the last three timeouts live here too (LHF 9) ──────────────────────────────────────
+//
+// Invariant 27: `src/config.ts` is the only place a tunable is defined. The compact wait, the
+// file-ack wait and the remote-exec ceiling were the leftovers — hardcoded millisecond literals
+// with the second count hardcoded into the user-facing message, and `link_compact`'s own tool
+// description quoting "up to 180s" at the operator.
+
+describe("REGRESSION R73: the last three timeouts live in config too (LHF 9)", () => {
+let dir;
+
+before(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-config-lhf9-"));
+  setCustomAuditLogPath(path.join(dir, "test-audit.log"));
+});
+
+beforeEach(() => {
+  clearTimingsCache();
+  const file = path.join(dir, "link.json");
+  if (fs.existsSync(file)) fs.rmSync(file);
+});
+
+after(() => {
+  setCustomAuditLogPath(null);
+  if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("compact / file-ack / exec timeouts have defaults, floors and per-key overrides", () => {
+  assert.strictEqual(DEFAULT_TIMINGS.compactTimeoutMs, 180_000);
+  assert.strictEqual(DEFAULT_TIMINGS.fileAckTimeoutMs, 60_000);
+  assert.strictEqual(DEFAULT_TIMINGS.execTimeoutMs, 15_000);
+
+  // Each has a floor, and a typo degrades to slow rather than unusable.
+  writeConfig(dir, JSON.stringify({
+    timings: { compactTimeoutMs: 1, fileAckTimeoutMs: 1, execTimeoutMs: 1 },
+  }));
+  clearTimingsCache();
+  const t = getTimings(dir);
+  assert.ok(t.compactTimeoutMs >= 1_000, `compact floor ${t.compactTimeoutMs}`);
+  assert.ok(t.fileAckTimeoutMs >= 1_000, `file ack floor ${t.fileAckTimeoutMs}`);
+  assert.ok(t.execTimeoutMs >= 1_000, `exec floor ${t.execTimeoutMs}`);
+
+  // And an explicit value is honoured per key.
+  writeConfig(dir, JSON.stringify({
+    timings: { compactTimeoutMs: 4_500, fileAckTimeoutMs: 2_500, execTimeoutMs: 900 },
+  }));
+  clearTimingsCache();
+  const u = getTimings(dir);
+  assert.strictEqual(u.compactTimeoutMs, 4_500);
+  assert.strictEqual(u.fileAckTimeoutMs, 2_500);
+  assert.strictEqual(u.execTimeoutMs, 1_000, "floored, not rejected");
+});
+
+test("no bare timeout literals survive at the call sites", () => {
+  const src = fs.readFileSync(
+    path.join(new URL(".", import.meta.url).pathname, "../../src/link-node.ts"),
+    "utf8",
+  );
+  for (const pattern of [/\}, 180_000\)/, /\}, 60_000\)/, /timeout: 15_000/]) {
+    assert.ok(
+      !pattern.test(src),
+      `${pattern} is a tunable that bypasses src/config.ts; read it from this.timings instead`,
+    );
+  }
+  assert.match(src, /timeout: this\.timings\.execTimeoutMs/);
+  assert.match(src, /\}, this\.timings\.compactTimeoutMs\)/);
+  assert.match(src, /\}, this\.timings\.fileAckTimeoutMs\)/);
+
+  // The user-facing strings interpolate the seconds rather than quoting them.
+  assert.ok(
+    !/timed out after 180s/.test(src),
+    "the compact timeout message must name the configured value, not 180s",
+  );
+  const ext = fs.readFileSync(
+    path.join(new URL(".", import.meta.url).pathname, "../../index.ts"),
+    "utf8",
+  );
+  assert.ok(
+    !/times out \(up to 180s\)/.test(ext),
+    "the link_compact tool description must interpolate compactTimeoutMs",
+  );
+  assert.match(ext, /up to \$\{Math\.round\(getTimings\(\)\.compactTimeoutMs \/ 1000\)\}s/);
+});
 });

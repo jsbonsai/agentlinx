@@ -25,9 +25,12 @@ inspect and message each other. **No pairing prompt appears** — and that is in
 ```
 
 ```
-Hosting room "backend" on 192.168.1.42:9900.
+Hosting room "backend" on 127.0.0.1:9900.
+Listening on 127.0.0.1:9900 only: other machines cannot join. To allow LAN peers set networkMode lan ("network": "lan" in link.json) or pass --bind <addr>.
 No peer is admitted until you approve it. Share access with /link invite.
 ```
+
+Loopback is the default and exactly right here: both terminals are on this machine.
 
 ### Terminal 2 — `~/work/web`
 
@@ -93,10 +96,11 @@ Link · Connected
 Room          backend
 This agent    mac-mini · web (this)
 Other agents  1
-Network       lan · host 127.0.0.1:9900 · SPKI verified
+Network       loopback · host 127.0.0.1:9900
+Verification  host SPKI pinned for this room
 
 Agent                Workspace        Identity
-mac-mini@a1b2c3      api              ed25519-sha256:AA:BB:C…
+mac-mini             api              ed25519-sha256:AA:BB:C…
 
 [verbose]
   device principal  ed25519-sha256:AA:BB:...:FF
@@ -110,13 +114,17 @@ Two things to read off that card:
 
 - `Workspace` is `path.basename(msg.cwd)` from `client_hello`, so the two terminals are
   distinguishable as `api` and `web`.
-- The display name was disambiguated to `mac-mini@a1b2c3` because both terminals default
-  `terminalName` to `os.hostname()`. `uniqueDisplayName`, called from
+- The joining terminal (`web`) is known to the room as `mac-mini@a1b2c3`, because both
+  terminals default `terminalName` to `os.hostname()`; its own card still shows its local name. `uniqueDisplayName`, called from
   `handleHubClientHello`, appends the `@<6 hex>` stub only when the *agent instance*
   differs — i.e. exactly when they are genuinely two terminals — and audits every
-  collision as `display_name_collision`. These two are siblings with no paired record, so
-  the name they send is used; for a device the hub has already paired, the locally stored
-  `deviceName` is authoritative and the name on the wire is ignored.
+  collision as `display_name_collision`. The hub's own name counts as taken too, which is
+  why `web` (the joining client) gets the suffix and `api` (the hub) keeps `mac-mini`. These two are
+  siblings with no paired record, so the name they send is used; for a device the hub has
+  already paired, the locally stored `deviceName` is authoritative and the name on the wire
+  is ignored. A third terminal of the same device collides with that stub in turn — siblings
+  share the fingerprint, so the `@<6 hex>` alone repeats — and is disambiguated further, to
+  `mac-mini@a1b2c3-2`, then `-3`, and so on.
 
 To avoid the suffix, name them at launch. `--link-name` wins over `link.json`'s
 `terminalName`, which wins over `os.hostname()`; there is still no slash command to set it:
@@ -168,9 +176,10 @@ device-wide on purpose (it also unpairs).
 
 ## (b) Two machines on a LAN
 
-Machine A hosts, machine B joins. Full first-run flow with output:
-[getting-started.md](getting-started.md). This section covers the invite shortcut and what
-to check afterwards.
+Machine A hosts, machine B joins. A must be opted in to LAN reach first (`"network": "lan"`
+in its `link.json`); B needs no setting to join by address. Full first-run flow with output:
+[getting-started.md](getting-started.md). This section covers the invite, which is also the
+safer first join, and what to check afterwards.
 
 ### Invite instead of reading a code aloud
 
@@ -181,21 +190,25 @@ On the host:
 ```
 
 ```
-One-time invite, expires in 5 minutes. Single use.
+One-time invite, expires in 2 minutes. Single use.
+  WARNING: the secret below IS the credential. Anyone who reads it before it is used can join this room with default permissions, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
   On the other machine run:
   /link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
 ```
 
-The three positionals are `<endpoint> <invite-secret> <fingerprint>`. The secret is 32
-random bytes hex from `createInvite`, held **in memory only** (`activeInvites`), single-use
-(`verifyAndConsumeInvite` sets `used` and deletes), 5 minute expiry. It dies with the
-hosting process.
+The three positionals are `<endpoint> <invite-secret> <fingerprint>`; paste all three. The
+secret is 32 random bytes hex from `createInvite`, held **in memory only** (`activeInvites`),
+single-use (`verifyAndConsumeInvite` sets `used` and deletes), 2 minute expiry. It dies with
+the hosting process. The fingerprint is what makes this the safer first join: the joiner
+refuses any host whose key differs before it sends the secret, and `/link join` refuses a
+secret given without one.
 
 An invite trades the SAS comparison for possession of the secret: `handleHubClientHello`
 sees `msg.inviteSecret`, validates it, writes a `PairedDevice` with
 `DEFAULT_PERMISSIONS`, sends `server_hello{requiresPairing:false}` and moves straight to
-`authenticated`. Use it when you can paste over an already-trusted channel; use the SAS
-when you cannot.
+`authenticated`. Use it when you can paste over an already-trusted channel. With the SAS
+alone only the host checks the code, so the joiner trusts whoever answered
+([../SECURITY.md](../SECURITY.md) §8).
 
 Rejection reasons, verbatim from `verifyAndConsumeInvite`: `Invitation not found`,
 `Invitation already consumed`, `Invitation expired`. An invalid invite does not fail the
@@ -224,10 +237,10 @@ Only `9900` is required. `9901` is discovery convenience; you can always
 
 ### What changes
 
-**1. `networkMode` must be `tailscale`.** There is no command for this — the only reader
-is `config.network` in `index.ts`, and the `link-network` verb was removed in 3.4.0 with
-no replacement (`REMOVED_COMMANDS["link-network"] = null`). Edit the config directly,
-before launching the agent:
+**1. The network mode must be `tailscale`.** There is no command for this — the
+`link-network` verb was removed in 3.4.0 with no replacement
+(`REMOVED_COMMANDS["link-network"] = null`). Set `"network": "tailscale"` in `link.json`
+(or `OMP_LINK_NETWORK=tailscale` for one launch) before launching the agent:
 
 ```bash
 node -e '
@@ -305,7 +318,7 @@ in `/link scan` even if it is actually reachable. Join it by address instead.
 | Unchanged | Why |
 |---|---|
 | Pairing and the 4-word SAS | `initiatePairingForSocket` is transport-agnostic; the SAS is bound to the TLS session, not to the network |
-| SPKI pinning | `getClientTlsOptions.checkServerIdentity` compares fingerprints regardless of mode |
+| SPKI pinning | Checked the same way in every mode: TLS chain verification against the stored certificate for a remembered host, `verifyPinnedSpkiAfterHandshake` for every pinned connect that opens |
 | Capabilities | `isActionPermitted` never consults `networkMode` |
 | Quarantine, path confinement, exec gates | Same code paths |
 | Port 9900 | Hardcoded `DEFAULT_PORT`; Tailscale changes the address, not the port |
@@ -324,6 +337,10 @@ address explicitly:
 ```
 /link join 100.94.12.7:9900
 ```
+
+And before chasing a peer that "cannot see" your hub, check the hub's mode: with no setting
+it is `loopback`, bound to `127.0.0.1`, and no other machine can reach it
+([Who can reach your hub](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
 ---
 
@@ -385,9 +402,11 @@ happened:
 grep local_hub_succession ~/.omp/audit.log
 ```
 
-Two limits, both deliberate. A `/link off` sets `intentionalDisconnect` in the terminal
-that typed it, so releasing the port on purpose never triggers a takeover there. And
-succession is **local only**: when the last terminal on the hosting machine exits there is
+Three limits, all deliberate. A `/link off` sets `intentionalDisconnect` in the terminal
+that typed it, so releasing the port on purpose never triggers a takeover there. The
+successor binds by **its own** network settings, so a reach that came only from the old host
+terminal's `--bind` or environment does not carry over — keep it in `link.json` if remote
+peers must be able to come back. And succession is **local only**: when the last terminal on the hosting machine exits there is
 nobody to claim the port and the room ends. Remote peers are not woken either — there is no
 reconnect backoff in v3.5.0, so they rejoin with `/link on`.
 

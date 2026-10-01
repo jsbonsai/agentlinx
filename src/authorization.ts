@@ -3,6 +3,7 @@ import { type DevicePermissions, savePairedDevice, getPairedDevice } from "./ide
 import { type ApplicationMessage } from "./protocol-schema.js";
 import { type ConnectionContext } from "./connection-state.js";
 import { appendAuditLog } from "./audit.js";
+import { sanitizePeerText } from "./protocol-schema.js";
 import { getTimings } from "./config.js";
 
 export interface ExecGrant {
@@ -18,8 +19,10 @@ export interface ExecGrant {
   timer?: NodeJS.Timeout;
 }
 
+// There is no mutation guard: an exec the grant admits runs verbatim through the shell. The name is
+// kept for callers; the text must not imply a control that does not exist.
 export const MUTATION_GUARD_ADVISORY =
-  "Full shell access granted. Mutation Guard is advisory and does not provide containment. Treat this peer as having local-user access.";
+  "Full shell access granted. The command runs verbatim through the shell as your user: nothing filters or checks it, and this grant is the only control. Treat this peer as having local-user access.";
 
 /**
  * A grant's lifetime is `grantDefaultMs` in `link.json` unless the approver names one. There is
@@ -153,7 +156,10 @@ export function bindMessageOrigin(
     ...message,
     from: ctx.displayName,
     originPrincipalId: ctx.principalId,
-    originAgentId: ctx.agentId,
+    // `agentInstanceId`, not a hypothetical `agentId`: the hello handler writes
+    // `ctx.agentInstanceId`, and a second near-identical field that nothing ever assigns is how
+    // the agent-instance half of this attestation silently went out as `undefined`.
+    originAgentId: ctx.agentInstanceId,
   };
 }
 
@@ -173,8 +179,26 @@ export function createExecGrant(
      * the operator's real `~/.omp`.
      */
     customOmpDir?: string;
+    /**
+     * Must be explicitly `true` to create a grant with NO command digest. An undigested grant
+     * authorises any command the peer chooses, because `checkAndConsumeExecGrant` can only
+     * compare a digest that exists. Callers that mean a bound grant pass `command`; callers
+     * that knowingly mean "anything" pass `allowUnboundCommand: true`. Anything else is a
+     * caller bug and throws rather than silently widening the grant.
+     */
+    allowUnboundCommand?: boolean;
   } = {},
 ): ExecGrant {
+  if (!(typeof options.command === "string" && options.command.trim()) && options.allowUnboundCommand !== true) {
+    throw new Error(
+      "createExecGrant: a grant without a command digest authorises ANY command the peer "
+      + "chooses for the grant's lifetime. Pass `command` for a bound grant, or "
+      + "`allowUnboundCommand: true` to mean it.",
+    );
+  }
+  // Trim before digesting, so a whitespace-only `command` is read as "no command" rather than
+  // as a binding to the empty string — which would match nothing useful and say nothing true.
+  const boundCommand = typeof options.command === "string" ? options.command.trim() : "";
   // Replace only this agent instance's grant; sibling terminals on the same device keep theirs.
   revokeGrantsForPrincipal(principalId, agentInstanceId, "Replaced by new grant");
 
@@ -184,8 +208,8 @@ export function createExecGrant(
   // human-paced event and `getTimings` is memoised per directory, so this is not a hot read.
   const durationMs = options.durationMs ?? getTimings(options.customOmpDir).grantDefaultMs;
   const maxUses = options.maxUses ?? DEFAULT_GRANT_MAX_USES;
-  const commandDigest = options.command
-    ? crypto.createHash("sha256").update(options.command.trim()).digest("hex")
+  const commandDigest = boundCommand
+    ? crypto.createHash("sha256").update(boundCommand).digest("hex")
     : undefined;
 
   const grant: ExecGrant = {
@@ -226,6 +250,9 @@ export function createExecGrant(
     displayName,
     workspaceId: grant.workspaceId,
     commandDigest,
+    // Stated, not implied by a missing key: this grant authorises any command the peer chooses,
+    // and both receipt renderers print it that way.
+    unbound: commandDigest ? undefined : true,
     maxUses,
     expiresAt: grant.expiresAt,
   });
@@ -301,7 +328,7 @@ export function checkAndConsumeExecGrant(
     agentInstanceId,
     remainingUses: grant.remainingUses,
     workspaceId,
-    command: command ? `${command.slice(0, 32)}...` : undefined,
+    command: command ? sanitizePeerText(String(command).slice(0, 32)) : undefined,
   });
 
   if (grant.remainingUses <= 0) {

@@ -11,7 +11,7 @@
  * {
  *   "configVersion": 1,               // CONFIG_SCHEMA_VERSION; absent in files written by <= 3.4.0
  *   "terminalName": "mac-studio",     // display name; --link-name still wins for one launch
- *   "network": "lan",                 // "lan" | "tailscale"
+ *   "network": "lan",                 // "loopback" | "lan" | "tailscale"; absent = "loopback" (F15)
  *   "currentRoomId": "…uuid…",        // must match a rooms[] entry to be usable
  *   "rooms": [                        // RoomRecord[]; entries that cannot route are dropped
  *     { "roomId": "…", "label": "backend", "hubPrincipalId": "…", "hubFingerprint": "…",
@@ -68,6 +68,221 @@ export const CONFIG_SCHEMA_VERSION = 1;
 
 export const CONFIG_FILE_NAME = "link.json";
 
+// ── Network mode and the bind decision (F15) ─────────────────────────────────
+
+/**
+ * How a hub is reachable.
+ *
+ * - `loopback` — binds `127.0.0.1`. **The default.** Only terminals on this machine join.
+ * - `lan` — binds `0.0.0.0` (or the operator's address), reachable from the local subnet.
+ * - `tailscale` — binds this host's `100.x` address.
+ *
+ * F15 (maintainer decision, option b): a hub listens on loopback unless the operator opts in.
+ * "My coordination hub is reachable from the whole subnet" must be a decision someone made,
+ * not a side effect of a default nobody read. `lan` and `tailscale` behave exactly as before.
+ */
+export type NetworkMode = "lan" | "tailscale" | "loopback";
+
+export const NETWORK_MODES: readonly NetworkMode[] = Object.freeze(["loopback", "lan", "tailscale"]);
+
+/** The safe default: nothing off this machine can reach the hub. */
+export const DEFAULT_NETWORK_MODE: NetworkMode = "loopback";
+
+/** What `lan` mode binds when the operator names no address of its own. */
+export const LAN_BIND_HOST = "0.0.0.0";
+export const LOOPBACK_BIND_HOST = "127.0.0.1";
+
+/** Launch flag (`--bind <addr>`) and environment channels for the same two decisions. */
+export const BIND_HOST_FLAG = "bind";
+export const BIND_HOST_ENV = "OMP_LINK_BIND";
+export const NETWORK_MODE_ENV = "OMP_LINK_NETWORK";
+
+export function normalizeNetworkMode(value: unknown): NetworkMode | null {
+  if (typeof value !== "string") return null;
+  const lowered = value.trim().toLowerCase();
+  return NETWORK_MODES.find((mode) => mode === lowered) ?? null;
+}
+
+/** Loopback in any spelling a host can bind: `127.0.0.1`, `::1`, `localhost`, all of 127/8. */
+export function isLoopbackBind(host: string): boolean {
+  const value = (host || "").trim().toLowerCase();
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
+}
+
+/** Where a bind decision came from. Reported by `status`/`doctor` so the operator can see it. */
+export type BindSource = "option" | "flag" | "env" | "config" | "mode" | "default";
+
+export interface BindPlanInput {
+  /** `LinkNodeOptions.networkMode` — the programmatic channel. */
+  networkMode?: unknown;
+  /** `LinkNodeOptions.bindHost`. */
+  bindHost?: unknown;
+  /** The `--bind` launch flag. */
+  bindFlag?: unknown;
+  /** Parsed `link.json` (only `network` is read). */
+  config?: { network?: unknown } | null;
+  /** Defaults to `process.env`; injectable so the ladder is testable without a subprocess. */
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface BindPlan {
+  networkMode: NetworkMode;
+  modeSource: BindSource;
+  /**
+   * The address to bind. `startHub()` replaces it with the Tailscale address in `tailscale`
+   * mode, which is the pre-existing behaviour: the mode wins over an address there.
+   */
+  bindHost: string;
+  bindSource: BindSource;
+  /** The address an operator actually named, before any mode derived one. */
+  explicitBindHost: string | null;
+  /** No channel stated a mode or an address, so the F15 default is in force. */
+  defaulted: boolean;
+  /** The hub will accept connections from this machine only. */
+  loopbackOnly: boolean;
+  /** Values that were present but unusable, in the order found. Never fatal. */
+  rejected: string[];
+}
+
+/**
+ * Channel strength for the two ladders, strongest first, so a host and a mode that came from
+ * different channels can be compared. `mode`/`default` never name anything explicitly.
+ */
+const BIND_RANK: Readonly<Record<BindSource, number>> = Object.freeze({
+  option: 0,
+  flag: 1,
+  env: 2,
+  config: 4,
+  mode: 5,
+  default: 5,
+});
+/** `OMP_LINK_NETWORK` sits below `OMP_LINK_BIND` in the documented order. */
+const MODE_ENV_RANK = 3;
+
+function usableHost(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+/**
+ * The one place the bind default is decided.
+ *
+ * Precedence, highest first: programmatic option, launch flag, environment, `link.json`,
+ * default. Every entry point (`LinkNode`, `index.ts`, `mcp-server.ts`, and the same ladder
+ * reimplemented in `bin/omp-link.mjs`, which cannot import TypeScript) agrees by consulting
+ * this function rather than each keeping its own `|| "lan"`.
+ *
+ * An address named without a mode is itself the opt-in: the mode exists to decide the bind, and
+ * an operator who typed `--bind 192.168.1.10` plainly means "reachable off this machine".
+ * A mode named without an address decides the address outright.
+ *
+ * Never throws, and one bad value never poisons its neighbours: an unusable channel is skipped
+ * and reported in `rejected`, so a typo falls through to the *safer* default rather than to
+ * the more exposed one.
+ */
+export function resolveBindPlan(input: BindPlanInput = {}): BindPlan {
+  const env = input.env ?? process.env;
+  const rejected: string[] = [];
+
+  let explicitBindHost: string | null = null;
+  let bindSource: BindSource = "default";
+  for (const [source, raw] of [
+    ["option", input.bindHost],
+    ["flag", input.bindFlag],
+    ["env", env[BIND_HOST_ENV]],
+  ] as Array<[BindSource, unknown]>) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const host = usableHost(raw);
+    if (!host) {
+      rejected.push(`${source} bind host is not a usable address`);
+      continue;
+    }
+    if (explicitBindHost === null) {
+      explicitBindHost = host;
+      bindSource = source;
+    }
+  }
+
+  let networkMode: NetworkMode | null = null;
+  let modeSource: BindSource = "default";
+  for (const [source, raw] of [
+    ["option", input.networkMode],
+    ["env", env[NETWORK_MODE_ENV]],
+    ["config", input.config?.network],
+  ] as Array<[BindSource, unknown]>) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const mode = normalizeNetworkMode(raw);
+    if (!mode) {
+      rejected.push(
+        `${source} network mode ${JSON.stringify(String(raw))} is not one of ${NETWORK_MODES.join(", ")}`,
+      );
+      continue;
+    }
+    if (networkMode === null) {
+      networkMode = mode;
+      modeSource = source;
+    }
+  }
+  if (networkMode === null) {
+    // An address named with no mode decided the mode, so it is also where the mode came from:
+    // reporting "default" for `--bind 0.0.0.0` told the operator nothing had been set.
+    // `defaulted` below still means "neither a mode nor an address was named".
+    networkMode = explicitBindHost ? "lan" : DEFAULT_NETWORK_MODE;
+    modeSource = explicitBindHost ? bindSource : "default";
+  }
+
+  // The documented precedence puts `--bind` / `OMP_LINK_BIND` above `OMP_LINK_NETWORK` and
+  // `link.json`. The two ladders above are resolved independently, so without this a stored
+  // `"network": "loopback"` silently beat an address the operator typed at launch. A named
+  // non-loopback address from a stronger channel than the loopback mode is the opt-in, exactly
+  // as it is when no mode is set at all. `tailscale` keeps its documented rule (the mode picks
+  // the address in `startHub()`), and an option-level mode still wins over an option-level host.
+  if (
+    networkMode === "loopback"
+    && explicitBindHost !== null
+    && !isLoopbackBind(explicitBindHost)
+    && BIND_RANK[bindSource] < (modeSource === "env" ? MODE_ENV_RANK : BIND_RANK[modeSource])
+  ) {
+    networkMode = "lan";
+    modeSource = bindSource;
+  }
+
+  let bindHost: string;
+  if (networkMode === "loopback") {
+    bindHost = LOOPBACK_BIND_HOST;
+    bindSource = "mode";
+  } else if (explicitBindHost !== null) {
+    bindHost = explicitBindHost;
+  } else {
+    // `lan` binds every interface; `tailscale` gets a placeholder here and the real `100.x`
+    // address from startHub(), which overwrites bindHost once it has looked one up.
+    bindHost = LAN_BIND_HOST;
+    bindSource = "mode";
+  }
+
+  return {
+    networkMode,
+    modeSource,
+    bindHost,
+    bindSource,
+    explicitBindHost,
+    defaulted: modeSource === "default" && explicitBindHost === null,
+    loopbackOnly: isLoopbackBind(bindHost),
+    rejected,
+  };
+}
+
+/**
+ * The one wording for "you are hosting to yourself". Startup, `/link status` and `/link doctor`
+ * all print this same sentence so an operator who saw it once can recognise it everywhere.
+ */
+export function loopbackOnlyNotice(bindHost: string, port: number): string {
+  return `Listening on ${bindHost}:${port} only: other machines cannot join. `
+    + `To allow LAN peers set networkMode lan ("network": "lan" in ${CONFIG_FILE_NAME}) `
+    + `or pass --bind <addr>.`;
+}
+
 /**
  * A room is an opaque id bound to the identity of the host that created it. The label is for
  * humans; two machines that both create "backend" have created two different rooms.
@@ -103,6 +318,12 @@ export interface LinkTimings {
   discoveryProbeMs: number;
   /** Lifetime of an execution grant when the approver does not specify one. */
   grantDefaultMs: number;
+  /** How long a `link_compact` request waits for the peer's `compact_response`. */
+  compactTimeoutMs: number;
+  /** How long a file offer waits for its final `file_ack`. */
+  fileAckTimeoutMs: number;
+  /** Ceiling on one remote `exec` child before it is killed. */
+  execTimeoutMs: number;
 }
 
 export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
@@ -116,6 +337,9 @@ export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
   transferAbsoluteMs: 120_000,
   discoveryProbeMs: 1_200,
   grantDefaultMs: 600_000,
+  compactTimeoutMs: 180_000,
+  fileAckTimeoutMs: 60_000,
+  execTimeoutMs: 15_000,
 });
 
 /** Lowest accepted value per key: a typo must degrade to "slow", never to "unusable". */
@@ -130,12 +354,16 @@ const TIMING_FLOORS: Readonly<Record<keyof LinkTimings, number>> = Object.freeze
   transferAbsoluteMs: 1_000,
   discoveryProbeMs: 100,
   grantDefaultMs: 1_000,
+  compactTimeoutMs: 1_000,
+  fileAckTimeoutMs: 1_000,
+  execTimeoutMs: 1_000,
 });
 
 export interface LinkConfig {
   configVersion?: number;
   terminalName?: string;
-  network?: "lan" | "tailscale";
+  /** Absent means `loopback` (F15). See `NetworkMode`. */
+  network?: NetworkMode;
   currentRoomId?: string;
   /** Always an array after `loadConfig`, never undefined. */
   rooms?: RoomRecord[];
@@ -157,6 +385,14 @@ export interface LoadedConfig {
   usedDefaults: boolean;
   /** A pre-`configVersion` (<= 3.4.0) file was read and forward-migrated in memory. */
   migrated: boolean;
+  /**
+   * The `configVersion` the file itself declared, before `loadConfig` normalised
+   * `config.configVersion` to this build's value. 0 when the file had none.
+   *
+   * Kept separate from `config.configVersion` because that field is rewritten on every load,
+   * which erases the information `saveConfig` needs in order not to lower it.
+   */
+  declaredVersion: number;
   /** Human-readable, already naming the next action. Null when the file was clean. */
   warning: string | null;
 }
@@ -181,13 +417,18 @@ function validRoom(value: unknown): RoomRecord | null {
 /**
  * Per-key coercion: one bad entry never poisons its neighbours, and callers are promised
  * positive integers so nobody re-clamps at the use site.
+ *
+ * `adjusted` is separate from `rejected` because the two need different sentences: a rejected key
+ * fell back to its default, an adjusted key is the operator's own value moved to the nearest
+ * value that satisfies an invariant between keys.
  */
-function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[] } {
+function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[]; adjusted: string[] } {
   const timings = { ...DEFAULT_TIMINGS } as LinkTimings;
   const rejected: string[] = [];
+  const adjusted: string[] = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     if (raw !== undefined) rejected.push("timings");
-    return { timings, rejected };
+    return { timings, rejected, adjusted };
   }
   const bag = raw as Record<string, unknown>;
   for (const key of Object.keys(DEFAULT_TIMINGS) as (keyof LinkTimings)[]) {
@@ -200,7 +441,31 @@ function coerceTimings(raw: unknown): { timings: LinkTimings; rejected: string[]
     const floored = Math.floor(value);
     timings[key] = floored < TIMING_FLOORS[key] ? TIMING_FLOORS[key] : floored;
   }
-  return { timings, rejected };
+
+  // Cross-key invariant (AGENTS.md #26): a client that declares its hub dead triggers local hub
+  // succession, and a spurious takeover is worse than a stale roster. The client's silence
+  // budget must therefore stay strictly ABOVE the hub's own drop budget
+  // (heartbeatIntervalMs x heartbeatMissesBeforeDrop). The per-key loop above cannot see this
+  // relationship, so a typo in either key silently arms every client on the network to time out
+  // against a hub that is working fine — a cascade of hub takeovers, roster churn and
+  // `peer_connection_superseded` evictions of healthy connections.
+  //
+  // The margin is one whole heartbeat interval, so clock skew and a single lost pong cannot
+  // close the gap either. Raised to the minimum that satisfies the invariant rather than to the
+  // default, so a deliberately fast link stays fast.
+  const hubDropBudget = timings.heartbeatIntervalMs * timings.heartbeatMissesBeforeDrop;
+  const minClientSilence = hubDropBudget + timings.heartbeatIntervalMs;
+  if (timings.clientHubSilenceTimeoutMs <= hubDropBudget) {
+    const requested = timings.clientHubSilenceTimeoutMs;
+    timings.clientHubSilenceTimeoutMs = minClientSilence;
+    adjusted.push(
+      `clientHubSilenceTimeoutMs ${requested}ms is not longer than the hub's own drop budget of `
+      + `${hubDropBudget}ms (heartbeatIntervalMs ${timings.heartbeatIntervalMs}ms x `
+      + `heartbeatMissesBeforeDrop ${timings.heartbeatMissesBeforeDrop}); raised to ${minClientSilence}ms`,
+    );
+  }
+
+  return { timings, rejected, adjusted };
 }
 
 function configPathFor(customOmpDir?: string): string {
@@ -215,6 +480,7 @@ function defaultsResult(file: string, warning: string | null, exists: boolean): 
     exists,
     usedDefaults: true,
     migrated: false,
+    declaredVersion: 0,
     warning,
   };
 }
@@ -272,6 +538,14 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
   }
 
   let warning: string | null = null;
+  /**
+   * Every problem is reported. Assigning `warning =` directly made the last check win and the
+   * earlier ones vanish, so a file that was both newer and partly corrupt reported only one of
+   * the two. Appending keeps each sentence the operator has to act on.
+   */
+  const addWarning = (message: string): void => {
+    warning = warning ? `${warning} ${message}` : message;
+  };
 
   // Unknown keys are preserved: this file is also written by other tools.
   const config = { ...(raw as Record<string, unknown>) } as LinkConfig;
@@ -282,7 +556,7 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
   // A pre-3.5 file has no configVersion. Its shape is a subset of v1, so it is adopted silently.
   const migrated = declaredVersion === null;
   if (declaredVersion !== null && declaredVersion > CONFIG_SCHEMA_VERSION) {
-    warning = `${file} was written by a newer omp-link (configVersion ${declaredVersion}); its settings are preserved but anything this build does not understand is ignored.`;
+    addWarning(`${file} was written by a newer omp-link (configVersion ${declaredVersion}); its settings are preserved but anything this build does not understand is ignored.`);
   }
   config.configVersion = CONFIG_SCHEMA_VERSION;
 
@@ -290,8 +564,17 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
   if (!hadTerminalName) delete config.terminalName;
   else config.terminalName = (config.terminalName as string).trim();
 
-  const hadNetwork = config.network === "lan" || config.network === "tailscale";
-  if (!hadNetwork) delete config.network;
+  const rawNetwork = config.network;
+  const hadNetwork = normalizeNetworkMode(rawNetwork) !== null;
+  if (hadNetwork) config.network = normalizeNetworkMode(rawNetwork) as NetworkMode;
+  else delete config.network;
+  // An unrecognised mode is not silently dropped into "the other default": before F15 a typo fell
+  // through to `lan`, i.e. the *more exposed* setting. It now falls through to loopback, and the
+  // operator is told, because a hub that answers nobody looks broken in a way they will notice.
+  let networkRejected: string | null = null;
+  if (rawNetwork !== undefined && !hadNetwork) {
+    networkRejected = `network ${JSON.stringify(rawNetwork)} is not one of ${NETWORK_MODES.join(", ")}`;
+  }
 
   const hadCurrentRoom = typeof config.currentRoomId === "string" && config.currentRoomId !== "";
   if (!hadCurrentRoom) delete config.currentRoomId;
@@ -299,23 +582,32 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
   const declared = Array.isArray(config.rooms) ? config.rooms : [];
   const rooms = declared.map(validRoom).filter((r): r is RoomRecord => r !== null);
   if (config.rooms !== undefined && !Array.isArray(config.rooms)) {
-    warning = `${file} has a "rooms" value that is not a list, so no room was loaded. Use /link create <name> or /link join <ip:port>.`;
+    addWarning(`${file} has a "rooms" value that is not a list, so no room was loaded. Use /link create <name> or /link join <ip:port>.`);
   } else if (rooms.length < declared.length) {
-    warning = `${file} contains ${declared.length - rooms.length} unusable room record(s); they were skipped. Use /link create <name> or /link join <ip:port>.`;
+    addWarning(`${file} contains ${declared.length - rooms.length} unusable room record(s); they were skipped. Use /link create <name> or /link join <ip:port>.`);
   }
   config.rooms = rooms;
 
-  const { timings, rejected } = coerceTimings(config.timings);
+  const { timings, rejected, adjusted } = coerceTimings(config.timings);
+  if (networkRejected) {
+    addWarning(`${file} has an unusable ${networkRejected}; the safe default (loopback) is in force, so other machines cannot join. Set "network": "lan" or "tailscale" to reach peers off this machine.`);
+  }
   if (rejected.length > 0) {
-    warning = `${file} has unusable timing value(s) (${rejected.join(", ")}); the built-in default was used for each. Timings must be positive numbers of milliseconds.`;
+    addWarning(`${file} has unusable timing value(s) (${rejected.join(", ")}); the built-in default was used for each. Timings must be positive numbers of milliseconds.`);
+  }
+  if (adjusted.length > 0) {
+    const adjustment = `${file} has timing values that contradict each other (${adjusted.join("; ")}).`
+      + ` A client that gives up on its hub before the hub would drop it triggers a local hub takeover,`
+      + ` so clientHubSilenceTimeoutMs must stay the longer of the two.`;
+    addWarning(adjustment);
   }
   if (config.timings !== undefined) config.timings = { ...(config.timings as Partial<LinkTimings>) };
 
   const usedDefaults =
     !hadTerminalName && !hadNetwork && !hadCurrentRoom && rooms.length === 0 && rejected.length === 0
-    && config.timings === undefined;
+    && adjusted.length === 0 && config.timings === undefined;
 
-  return { config, timings, path: file, exists: true, usedDefaults, migrated, warning };
+  return { config, timings, path: file, exists: true, usedDefaults, migrated, declaredVersion: declaredVersion ?? 0, warning };
 }
 
 /**
@@ -324,10 +616,22 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
  */
 export function saveConfig(partial: Partial<LinkConfig>, customOmpDir?: string): void {
   const file = configPathFor(customOmpDir);
+  const onDisk = loadConfig(customOmpDir);
+  // Never LOWER the declared version. Documented rule 4 says a newer file is preserved rather
+  // than eaten; stamping this build's `CONFIG_SCHEMA_VERSION` over a higher one while keeping
+  // every newer key made the file *claim* to be a schema it is not, and destroyed the very
+  // signal rule 4 exists to keep: the next upgrade reads the rolled-back number and "migrates"
+  // a file an older build had quietly downgraded.
+  //
+  // Read the version the FILE declared, not `onDisk.config.configVersion` — `loadConfig`
+  // normalises that field to this build's value on every read, so reading it back here would
+  // always yield the lower value and the guard would be inert.
+  const asVersion = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
   const merged: LinkConfig = {
-    ...loadConfig(customOmpDir).config,
+    ...onDisk.config,
     ...partial,
-    configVersion: CONFIG_SCHEMA_VERSION,
+    configVersion: Math.max(CONFIG_SCHEMA_VERSION, asVersion(onDisk.declaredVersion), asVersion(partial.configVersion)),
   };
   atomicWriteSecureFile(file, JSON.stringify(merged, null, 2) + "\n");
   timingsCache.delete(file);

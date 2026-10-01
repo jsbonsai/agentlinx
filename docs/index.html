@@ -337,7 +337,7 @@
       <span class="pill"><b>TLS 1.3</b> mutual auth, SPKI pinned</span>
       <span class="pill"><b>deny</b> by default, capability gated</span>
       <span class="pill"><b>MCP</b> Claude Code, Codex CLI</span>
-      <span class="pill"><b>212</b> tests, macOS + Linux</span>
+      <span class="pill"><b>478</b> tests, macOS + Linux</span>
     </div>
   </div>
 </header>
@@ -395,9 +395,19 @@ omp-link version   <span class="cm"># 3.5.0</span></pre>
       <div class="term-bar"><i></i><i></i><i></i><span>~/dev/api — omp</span></div>
 <pre><span class="p">/link</span> create backend
 
-Hosting room <span class="b">"backend"</span> on <span class="k">192.168.1.44:9900</span>.
+Hosting room <span class="b">"backend"</span> on <span class="k">127.0.0.1:9900</span>.
+<span class="w">Listening on 127.0.0.1:9900 only: other machines cannot join.</span> To allow LAN peers set
+networkMode lan ("network": "lan" in link.json) or pass --bind &lt;addr&gt;.
 No peer is admitted until you approve it. Share access with /link invite.</pre>
     </div>
+
+    <p>
+      A hub listens on loopback until you opt in, so nothing off this machine can reach one you
+      started by accident. To host for other machines, set <code>"network": "lan"</code> (or
+      <code>"tailscale"</code>) in <code>~/.omp/link.json</code>, or launch with
+      <code>--bind &lt;addr&gt;</code>, before starting the terminal. The full rules are in the
+      README, under <em>Who can reach your hub</em>.
+    </p>
 
     <p>
       When something looks wrong, ask. Every line of <code>doctor</code> is measured at the moment
@@ -534,7 +544,8 @@ No peer is admitted until you approve it. Share access with /link invite.</pre>
 Room          backend
 This agent    web-worker · web (this)
 Other agents  1
-Network       lan · host 127.0.0.1:9900 · SPKI verified</pre>
+Network       loopback · host 127.0.0.1:9900
+Verification  host SPKI pinned for this room</pre>
         </div>
       </li>
       <li>
@@ -574,6 +585,14 @@ Network       lan · host 127.0.0.1:9900 · SPKI verified</pre>
       compared by a human on two screens. The words are <strong>never transmitted</strong>: both
       sides derive them independently from the TLS session, so a match proves you share one channel
       and nobody sits in the middle.
+    </p>
+    <p>
+      Two things first. The host must be opted in to LAN reach (<code>"network": "lan"</code>);
+      a default hub listens on loopback only. And only the host types the code, so the joining
+      side trusts whoever answers at the address it typed — for a first join, prefer the full
+      line <code>/link invite</code> prints on the host, which carries its fingerprint. The
+      joiner's own <code>/link scan</code> also follows its network setting, so with none it
+      looks at loopback only; type the address, or run <code>omp-link scan</code> in a shell.
     </p>
 
     <div class="term">
@@ -626,8 +645,8 @@ denied for this device</span>
     </p>
 
     <div class="tw"><table>
-      <tr><th></th><th>LAN</th><th>Tailscale</th></tr>
-      <tr><td>Hub binds to</td><td>all interfaces</td><td>the detected <code>100.x</code> address only</td></tr>
+      <tr><th></th><th>LAN (<code>"network": "lan"</code>)</th><th>Tailscale (<code>"network": "tailscale"</code>)</th></tr>
+      <tr><td>Hub binds to</td><td>all interfaces (default with nothing set: <code>127.0.0.1</code> only)</td><td>the detected <code>100.x</code> address only</td></tr>
       <tr><td>Discovery</td><td>UDP broadcast on 9901, plus loopback</td><td><code>tailscale status --json</code>, peers in <code>100.64/10</code></td></tr>
       <tr><td>Reachability</td><td>same subnet</td><td>anywhere the tailnet reaches</td></tr>
       <tr><td>Pairing</td><td colspan="2">identical — four words, compared by a human</td></tr>
@@ -784,8 +803,8 @@ OMP_DIR = <span class="st">"/Users/you/.omp"</span></pre>
         It attaches to the room already recorded in <code>link.json</code>. It never creates a
         room, never pairs on its own and never opens a listening port: a background process
         started by an editor must not put a TLS server on your LAN because a config file remembers
-        a room. Creating and joining stay human decisions — <code>omp-link create &lt;name&gt;</code>,
-        <code>omp-link join &lt;ip:port&gt;</code> or <code>/link</code>. If a room appears while
+        a room. Creating and joining stay human decisions, made with <code>/link create &lt;name&gt;</code>
+        or <code>/link join</code> in an OMP/Pi terminal. If a room appears while
         the server is running, the next tool call attaches to it.
       </p>
       <p>
@@ -906,13 +925,13 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>join</code></td><td>agent</td><td><code>join [endpoint|invite]</code></td><td>Never creates. No target: lists candidates, does not pick</td></tr>
       <tr><td><code>off</code></td><td>agent</td><td><code>off</code></td><td>Detach this agent only. Aliases <code>leave</code>, <code>link-leave</code></td></tr>
       <tr><td><code>end</code></td><td>agent</td><td><code>end</code></td><td>Stop hosting for everyone. Hub only; names who gets dropped</td></tr>
-      <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded. Labelled unverified</td></tr>
+      <tr><td><code>scan</code></td><td>both</td><td><code>scan</code></td><td>Who responded, within this terminal's network setting (loopback by default; the shell form probes everything). Labelled unverified</td></tr>
       <tr><td><code>peers</code></td><td>agent</td><td><code>peers</code></td><td>Roster with what each peer may actually do</td></tr>
-      <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use code, 5 minutes. Hub only</td></tr>
+      <tr><td><code>invite</code></td><td>agent</td><td><code>invite</code></td><td>Single-use invite, 2 minutes, printed as the full <code>/link join</code> line including the host's fingerprint. Hub only</td></tr>
       <tr><td><code>accept</code></td><td>agent</td><td><code>accept &lt;id&gt; &lt;code&gt;</code></td><td>Code required. <code>--allow</code> sets initial capabilities</td></tr>
       <tr><td><code>deny</code></td><td>agent</td><td><code>deny &lt;id&gt;</code></td><td>Refuse a pending request</td></tr>
       <tr><td><code>devices</code></td><td>agent</td><td><code>devices [list|show|allow|deny|workspace|remove]</code></td><td>Inspect and edit trust</td></tr>
-      <tr><td><code>grant</code></td><td>agent</td><td><code>grant &lt;device&gt;</code></td><td>Single-use exec grant, bound to one agent instance</td></tr>
+      <tr><td><code>grant</code></td><td>agent</td><td><code>grant &lt;device&gt; --command "&lt;cmd&gt;" | --unbound</code></td><td>Single-use exec grant, bound to one agent instance and one exact command unless <code>--unbound</code></td></tr>
       <tr><td><code>revoke</code></td><td>agent</td><td><code>revoke [device]</code></td><td>No argument: all grants. With one: grants plus unpair</td></tr>
       <tr><td><code>shared</code></td><td>both</td><td><code>shared [--limit &lt;n&gt;]</code></td><td>Sharing receipt from the audit log</td></tr>
       <tr><td><code>doctor</code></td><td>both</td><td><code>doctor</code></td><td>Measured diagnostics, not adjectives</td></tr>
@@ -1034,6 +1053,9 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <tr><td><code>transferAbsoluteMs</code></td><td>120s</td><td>Ceiling on one transfer regardless of progress</td></tr>
       <tr><td><code>discoveryProbeMs</code></td><td>1.2s</td><td>Budget for one discovery sweep: loopback, UDP broadcast, tailscale</td></tr>
       <tr><td><code>grantDefaultMs</code></td><td>10min</td><td>Lifetime of an execution grant when the approver does not set one</td></tr>
+      <tr><td><code>compactTimeoutMs</code></td><td>180s</td><td>How long <code>link_compact</code> waits for the peer to answer</td></tr>
+      <tr><td><code>fileAckTimeoutMs</code></td><td>60s</td><td>How long a sent file waits for its final acknowledgement</td></tr>
+      <tr><td><code>execTimeoutMs</code></td><td>15s</td><td>Ceiling on one remote shell command before it is killed</td></tr>
     </table></div>
 
     <p>
@@ -1070,16 +1092,17 @@ the room; peers keep the same pinned identity and reconnect automatically.
       <div class="term-bar"><i></i><i></i><i></i><span>the sharing receipt</span></div>
 <pre><span class="p">/link</span> shared
 
-What left this machine (most recent 6):
-  14:02:11  pairing_approved         test-runner
-  14:04:37  authorization_denied     test-runner
-  14:05:02  permissions_updated      test-runner
-  14:05:19  rpc_served               test-runner
-  14:07:44  file_transfer_received   test-runner
-  14:09:03  grant_created            test-runner
+Security decisions on this machine (6 of 6 recorded):
+  14:02:11Z pairing_approved             test-runner
+  14:04:37Z authorization_denied         test-runner
+  14:05:02Z permissions_updated          test-runner
+  14:07:44Z file_transfer_received       test-runner
+  14:09:03Z grant_created                test-runner
+  14:09:40Z exec_executed                test-runner
 
+Note: a served inspection RPC is not logged individually; denials are.
 Full record: /Users/you/.omp/audit.log
-Revoke everything now: /link revoke</pre>
+Revoke every live command grant: /link revoke</pre>
     </div>
 
     <div class="tw"><table>
@@ -1097,7 +1120,9 @@ Revoke everything now: /link revoke</pre>
     <p>
       Shell execution needs <strong>three</strong> independent things: the terminal started with
       <code>--unsafe-remote-exec</code>, the device holding <code>execRequest</code>, and a live
-      single-use grant bound to one agent instance and one workspace. The flag is per-launch and
+      single-use grant bound to one agent instance and to one exact command
+      (<code>--command "npm test"</code>) unless you explicitly asked for <code>--unbound</code>.
+      Confining it to a workspace is optional. The flag is per-launch and
       never persisted, so it must be re-stated every time — and granting it is equivalent to
       handing that peer your local user account. Received files land in
       <code>~/.omp/inbox/</code> at <code>0600</code>, never in your working tree.
@@ -1127,14 +1152,24 @@ Revoke everything now: /link revoke</pre>
         <td>Stop. Confirm out of band before <code>/link devices remove</code></td>
       </tr>
       <tr>
-        <td><code>[Access Denied] Permission denied: "…" is explicitly denied</code></td>
+        <td><code>RPC execution error…</code> / <code>Compact request declined…</code> / <code>File transfer failed: Permission denied: "…" is explicitly denied</code></td>
         <td>Working as designed — capabilities start closed</td>
         <td><code>/link devices allow &lt;device&gt; &lt;capability&gt;</code></td>
+      </tr>
+      <tr>
+        <td>A <code>link_send</code> to a peer that denies you <code>message</code> just vanishes — no error, no reply</td>
+        <td>Working as designed — a chat/status refusal is audited only, never answered (it would loop if it were)</td>
+        <td>Check <em>their</em> <code>~/.omp/audit.log</code> for <code>authorization_denied</code>, or have them <code>/link devices allow &lt;you&gt; message</code></td>
       </tr>
       <tr>
         <td>A received file is not in the repo</td>
         <td>Also by design — quarantine, never the working tree</td>
         <td>Look in <code>~/.omp/inbox/&lt;workspace&gt;/rx-&lt;pid&gt;-…/</code></td>
+      </tr>
+      <tr>
+        <td><code>Listening on 127.0.0.1:9900 only: other machines cannot join</code>, and peers get <code>ECONNREFUSED</code></td>
+        <td>The default: a hub binds loopback until you opt in</td>
+        <td>Set <code>"network": "lan"</code> or <code>"tailscale"</code> in <code>link.json</code>, or launch with <code>--bind &lt;addr&gt;</code>, and restart that terminal</td>
       </tr>
       <tr>
         <td>Tailscale scan finds nothing</td>
@@ -1159,7 +1194,7 @@ Revoke everything now: /link revoke</pre>
       <tr>
         <td>An MCP tool answers that there is no room</td>
         <td>The server attaches to the room in <code>link.json</code> and never creates one</td>
-        <td><code>omp-link create &lt;name&gt;</code> or <code>omp-link join &lt;ip:port&gt;</code>, then call the tool again</td>
+        <td><code>/link create &lt;name&gt;</code> or <code>/link join</code> in an OMP/Pi terminal, then call the tool again</td>
       </tr>
     </table></div>
   </section>
@@ -1173,14 +1208,15 @@ Revoke everything now: /link revoke</pre>
     <div class="tw"><table>
       <tr><th>Not this</th><th>Why it matters to you</th></tr>
       <tr><td>Not end-to-end encrypted between clients</td><td>The hub terminates TLS and can read and log everything it routes. Host rooms on a machine you control</td></tr>
-      <tr><td>Not a sandbox</td><td>The Mutation Guard is advisory. Granting shell execution is equivalent to handing that peer your local user account</td></tr>
+      <tr><td>Not a sandbox</td><td>Nothing inspects or filters a granted command; it runs verbatim through the shell. Granting shell execution is equivalent to handing that peer your local user account</td></tr>
+      <tr><td>No code check on the joining side</td><td>Only the host enters the four words. A join by typed address or discovery pick trusts whoever answers once that endpoint approves, so make a first join with the full line <code>/link invite</code> prints: it carries the host's fingerprint</td></tr>
       <tr><td>Not resistant to local compromise</td><td>Anything that can read <code>~/.omp</code> holds your device identity. Sibling-terminal admission rests on exactly this stated boundary</td></tr>
       <tr><td>Not private source code</td><td>Granting inspect discloses non-sensitive repository contents. Sensitive paths (<code>.env</code>, keys, <code>*.pem</code>) are refused; the rest is readable</td></tr>
       <tr><td>Not authorised by network membership</td><td>Sharing a tailnet grants nothing. Only pairing does</td></tr>
       <tr><td>No host migration between machines</td><td>A different machine is a different identity. Succession is local only, by design</td></tr>
       <tr><td>No reconnect backoff yet</td><td>Liveness notices a dropped link within a bounded window, but nothing re-dials: rejoin with <code>/link on</code></td></tr>
       <tr><td>No compaction over MCP</td><td>MCP hosts expose no compaction API, so <code>link_compact</code> is absent there rather than faked</td></tr>
-      <tr><td>The MCP server never creates or joins a room</td><td>Rooms stay a human decision; a background process started by an editor must not open a port for you</td></tr>
+      <tr><td>The MCP server never creates a room or joins a new one</td><td>It only resumes the room already in <code>link.json</code>. Rooms stay a human decision; a background process started by an editor must not open a port for you</td></tr>
       <tr><td>Nested repos share the parent export</td><td>Named workspace exports are not implemented yet</td></tr>
     </table></div>
 
