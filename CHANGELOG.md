@@ -6,6 +6,10 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Added
+
+- `omp-link serve`: a headless hub run from a shell — pid file, signal handling (SIGINT/SIGTERM/SIGHUP), JSON events with `--json`, and a pairing request whose four SAS words are printed on stderr only. It binds loopback unless told otherwise, still approves nothing, and does not yet remember the room in `link.json`.
+
 ### Security hardening
 
 A pass over an external security review (F1–F15), ten low-hanging fixes and a claims check of

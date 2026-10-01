@@ -1204,6 +1204,61 @@ async function runUpdate(flags) {
   }
 }
 
+// ── Serve (headless hub) ──────────────────────────────────────────────────────
+
+/** `--port` / `--hold-every` as an integer in range, or null with a sentence printed. */
+function integerFlag(value, min, max, name, accepted) {
+  if (value === undefined || value === null || value === "") return { ok: true, value: undefined };
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    return { ok: false, error: `${name} accepts ${accepted}.` };
+  }
+  return { ok: true, value: n };
+}
+
+async function runServe(flags) {
+  // Validation before any TypeScript is loaded: `omp-link status` and a typo'd flag alike
+  // must not pay for the loader, and exit 2 must come back in milliseconds.
+  const rawNetwork = typeof flags.network === "string" ? flags.network : undefined;
+  const networkMode = rawNetwork === undefined ? undefined : normalizeNetworkMode(rawNetwork);
+  if (rawNetwork !== undefined && networkMode === null) {
+    console.error(`--network accepts one of: ${NETWORK_MODES.join(", ")}.`);
+    return EXIT.USAGE;
+  }
+  const hold = integerFlag(flags.holdEvery, 1, 49, "--hold-every", "an integer from 1 to 49");
+  if (!hold.ok) {
+    console.error(hold.error);
+    return EXIT.USAGE;
+  }
+  const port = integerFlag(flags.port, 0, 65535, "--port", "an integer from 0 to 65535");
+  if (!port.ok) {
+    console.error(port.error);
+    return EXIT.USAGE;
+  }
+
+  const { loadTypeScript } = await import("./ts-loader.mjs");
+  const { startServe } = await loadTypeScript(new URL("../src/serve.ts", import.meta.url).href, "omp-link");
+  let handle;
+  try {
+    handle = await startServe({
+      networkMode,
+      room: typeof flags.room === "string" ? flags.room : undefined,
+      terminalName: typeof flags.name === "string" ? flags.name : undefined,
+      holdEvery: hold.value,
+      port: port.value,
+      json: flags.json === true,
+    });
+  } catch (err) {
+    const code = err && typeof err.exitCode === "number"
+      && (err.exitCode === EXIT.UNAVAILABLE || err.exitCode === EXIT.REFUSED)
+      ? err.exitCode
+      : EXIT.ERROR;
+    console.error(err && err.message ? err.message : String(err));
+    return code;
+  }
+  return await handle.done;
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
@@ -1267,6 +1322,9 @@ if (!known && !removed) {
       break;
     case "cleanup":
       code = await runCleanup(flags);
+      break;
+    case "serve":
+      code = await runServe(flags);
       break;
     case "update":
       code = await runUpdate(flags);

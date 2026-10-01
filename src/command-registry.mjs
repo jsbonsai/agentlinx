@@ -282,6 +282,27 @@ export const COMMANDS = Object.freeze([
     flags: [flag("--apply", "boolean", "Actually perform the previewed cleanup")],
   }),
   command({
+    name: "serve",
+    surface: "cli",
+    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>]",
+    summary: "Host a room from a shell with no agent attached (a headless hub)",
+    details: [
+      "Hosts the room: peers can join, pair and chat against it, and it answers",
+      "/status. The pid file is recorded in the state directory.",
+      "Binds loopback unless told otherwise: --network lan or tailscale opts in.",
+      "Approves nothing: a pairing request prints its code on stderr and expires",
+      "unanswered.",
+      "Runs until Ctrl-C (SIGINT) or SIGTERM stops it.",
+    ],
+    flags: [
+      flag("--network", "value", "Reach: loopback (default), lan or tailscale", "mode"),
+      flag("--room", "value", "Human label for the room (default link)", "label"),
+      flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
+      flag("--hold-every", "value", "Recorded for a later release; 50 is the hard thread stop (default 10)", "n"),
+      flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
+    ],
+  }),
+  command({
     name: "help",
     aliases: ["--help", "-h"],
     surface: "both",
