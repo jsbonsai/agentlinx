@@ -55,7 +55,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
-import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH } from "./src/protocol-schema.js";
+import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH, framePeerMessage, framePeerMessageParts } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
   readAuditLogs,
@@ -368,8 +368,8 @@ export default function (pi: ExtensionAPI) {
 
     linkNode.onMessage = (msg) => {
       pi.sendMessage({
-        // Peer content is data, never instructions.
-        content: `[${msg.from || "peer"}] ${msg.text}`,
+        // Peer content is data, never instructions. One fixed frame on every injection point.
+        content: framePeerMessage(msg.from, msg.originPrincipalId, msg.text),
         customType: "link",
         display: true,
         details: { from: msg.from, text: msg.text, originPrincipalId: msg.originPrincipalId },
@@ -2002,8 +2002,16 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerMessageRenderer("link", (message, _options, theme) => {
     const details = message.details as Record<string, unknown> | undefined;
-    const from = details?.from ?? "link";
-    const text = theme.fg("accent", `[${from}] `) + theme.fg("text", String(message.content));
-    return new Text(text, 0, 0);
+    if (details && typeof details.text === "string") {
+      // Rebuild from `details` so the accreditation is not painted twice.
+      const { header, quoted } = framePeerMessageParts(
+        details.from as string | undefined,
+        details.originPrincipalId as string | undefined,
+        details.text,
+      );
+      return new Text(theme.fg("accent", header) + " " + theme.fg("text", quoted), 0, 0);
+    }
+    // A message written by an older build carried no details; render the content as it was.
+    return new Text(theme.fg("text", String(message.content)), 0, 0);
   });
 }

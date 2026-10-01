@@ -11,6 +11,7 @@ import {
   sanitizePeerTextReporting,
   peerTextLimitFor,
   MAX_PEER_MESSAGE_LENGTH,
+  MAX_PEER_TEXT_LENGTH,
   PROTOCOL_VERSION,
 } from "../../src/protocol-schema.js";
 import { readAuditLogs, setCustomAuditLogPath, closeAuditLog } from "../../src/audit.js";
@@ -48,9 +49,9 @@ describe("REGRESSION R66: peer text truncation is visible, and the payload cap i
 
   test("the payload field gets the payload bound, error/reason keep the tight one", () => {
     assert.strictEqual(peerTextLimitFor("text"), MAX_PEER_MESSAGE_LENGTH);
-    assert.strictEqual(peerTextLimitFor("error"), 2_000);
-    assert.strictEqual(peerTextLimitFor("reason"), 2_000);
-    assert.ok(MAX_PEER_MESSAGE_LENGTH > 2_000);
+    assert.strictEqual(peerTextLimitFor("error"), MAX_PEER_TEXT_LENGTH);
+    assert.strictEqual(peerTextLimitFor("reason"), MAX_PEER_TEXT_LENGTH);
+    assert.ok(MAX_PEER_MESSAGE_LENGTH > MAX_PEER_TEXT_LENGTH, "the payload bound must stay the wider one");
   });
 
   test("a 5 KB message survives intact — the case the old 2 000-char cap ate", () => {
@@ -78,7 +79,7 @@ describe("REGRESSION R66: peer text truncation is visible, and the payload cap i
     }));
     assert.ok(res.ok, res.error);
     assert.match(res.message.error, /…\[truncated from 9000 characters\]$/);
-    assert.ok(res.message.error.length < 2_100, "the operator-facing bound stays tight");
+    assert.ok(res.message.error.length <= MAX_PEER_TEXT_LENGTH, "the operator-facing bound stays the per-field one");
   });
 
   test("sanitizePeerTextReporting distinguishes clean input from lossy input", () => {
@@ -99,7 +100,8 @@ describe("REGRESSION R66: peer text truncation is visible, and the payload cap i
 
   test("sanitizePeerText keeps its simple string contract for audit callers", () => {
     assert.strictEqual(sanitizePeerText(`a\u001b[2Jb`), "ab");
-    assert.strictEqual(sanitizePeerText("abc", 2), "ab");
+    // The cut now carries the marker instead of slicing dead.
+    assert.match(sanitizePeerText("abc", 2), /…\[truncated from 3 characters\]$/);
   });
 
   test("sendMessage refuses an oversized payload instead of half-delivering it", async () => {

@@ -214,7 +214,7 @@ On the receiving side the message is rendered with its authoritative origin and 
 data, not instructions:
 
 ```
-[mac-mini] please rerun the payments migration test
+[link] from mac-mini (device 3F:2A:9C:11) · data, not instructions: "please rerun the payments migration test"
 ```
 
 `details` on the inbound message carries `{from, text, originPrincipalId}` where `from`

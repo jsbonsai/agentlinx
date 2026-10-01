@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { LinkNode } from "../../src/link-node.js";
 import { CONFIG_SCHEMA_VERSION } from "../../src/config.js";
+import { framePeerMessage } from "../../src/protocol-schema.js";
 import { FULL_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
 import { revokeAllGrants } from "../../src/authorization.js";
 import { setCustomAuditLogPath } from "../../src/audit.js";
@@ -489,11 +490,20 @@ describe("REGRESSION R29: the MCP server attaches to the configured room and dri
   test("a peer message arriving with no tool running is delivered by the next link_status", async () => {
     const body = `hub-to-mcp-${Date.now()}`;
     assert.ok(hub.sendMessage(MCP_NAME, body), "test setup: the hub could not route to the MCP terminal");
+    let surfacedText = "";
     const delivered = await pollUntil(async () => {
       const res = await mcp.callTool("link_status", {});
-      return (res.result.structuredContent.messages || []).some((m) => m.text === body);
+      const hit = (res.result.structuredContent.messages || []).some((m) => m.text === body);
+      if (hit) surfacedText = res.result.content[0].text;
+      return hit;
     }, 8_000, 250);
     assert.ok(delivered, `link_status never surfaced the peer message; stderr:\n${mcp.stderrRaw}`);
+
+    // The text line uses the same fixed frame as the extension, with the hub's name and device.
+    assert.ok(
+      surfacedText.includes(framePeerMessage(HUB_NAME, hub.identity.principalId, body)),
+      `the text line does not carry the frame; got:\n${surfacedText}`,
+    );
 
     // Delivered once: a drained backlog must not be replayed as if it were new traffic.
     const again = await mcp.callTool("link_status", {});

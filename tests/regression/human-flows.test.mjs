@@ -18,6 +18,7 @@ import {
 } from "../../src/identity.js";
 import { registerWorkspace } from "../../src/inspection.js";
 import { createExecGrant, getActiveGrants, revokeAllGrants } from "../../src/authorization.js";
+import { framePeerMessage } from "../../src/protocol-schema.js";
 import { readAuditLogs, setCustomAuditLogPath } from "../../src/audit.js";
 
 // Human misuse coverage. The rest of the suite drives the protocol correctly and asserts that
@@ -432,6 +433,23 @@ describe("HUMAN: /link answers the state the user is actually in", () => {
 
     const sent = await h.tool("link_send", { to: "hub-human", message: "hello" });
     assert.match(sent.text, /Message sent/, "an approved agent must be able to use its own tools");
+
+    // Peer text reaches the agent's context through the extension's sendMessage, framed with
+    // the hub-authenticated name and the first bytes of the sender's pinned device key.
+    const body = `hub-to-human-${Date.now()}`;
+    assert.ok(hub.sendMessage("human-ext", body), "test setup: the hub could not route to the extension terminal");
+    let seen = null;
+    const framed = await pollUntil(async () => {
+      seen = h.messages.find((m) => m.customType === "link" && m.details?.text === body) || null;
+      return seen;
+    });
+    assert.ok(framed, `the extension never produced a link message for ${JSON.stringify(body)}; got ${JSON.stringify(h.messages)}`);
+    assert.strictEqual(seen.content, framePeerMessage("hub-human", hub.identity.principalId, body));
+    assert.deepStrictEqual(seen.details, {
+      from: "hub-human",
+      text: body,
+      originPrincipalId: hub.identity.principalId,
+    });
 
     assert.ok(
       status.details.room,

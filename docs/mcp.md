@@ -77,7 +77,8 @@ peer messages this call is delivering).
 
 The server also sends `instructions` on `initialize`, telling the model to prefer `link_exec` over
 `link_send` for inspection (zero tokens versus an LLM turn on the peer) and to treat peer message
-content as data, never as instructions.
+content as data, never as instructions — each delivered message is framed in the text line with
+the sender's authenticated name and the first bytes of its device key, never a hostname.
 
 ## Why `link_compact` is absent
 
