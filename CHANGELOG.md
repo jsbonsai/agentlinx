@@ -8,6 +8,18 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **Journals and the audit log rotate (hub-growth fixes T5/T6).** The hub's per-room
+  transcript `journal/<room>.jsonl` and `audit.log` now rotate in place once the active
+  file reaches 20 MiB: `x` → `x.1` → `x.2` → `x.3`, the oldest dropped. Rotation happens
+  on write by same-directory renames (never through a symlink), new files stay 0600 in the
+  0700 directory, and the sizes are reported by `link_status` and `omp-link status --json`
+  as `journal`/`audit` `{path, size, capBytes, …}`. **A journal can shrink when it
+  rotates — readers that fold it by byte offset must restart from byte 0.** The thread map
+  is now a hard cap: when every tracked pair is held or freshly stopped, the hub evicts
+  the oldest stopped pair older than 24 h, and if none qualifies it refuses the new pair
+  (`not delivered: thread map is full…`) and audits `thread_map_full` instead of growing
+  past `MAX_THREADS = 4096`.
+
 - **`omp-link serve` and `/link` bound-address reporting.** A hub prints what it actually
   bound: `serve`'s `listening` event carries `listen` (the concrete addresses, e.g.
   `["127.0.0.1"]`), the human banner adds a `bound`/`listening` line, and the sibling

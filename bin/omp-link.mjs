@@ -513,6 +513,8 @@ async function runStatus(flags) {
       peersCount: hub ? peers.length : null,
       threads,
       heldCount,
+      journal: hub ? (hub.journal ?? null) : null,
+      audit: hub ? (hub.audit ?? null) : null,
     });
     return readRpcCode(snapshot);
   }

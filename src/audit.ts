@@ -1,6 +1,8 @@
 /**
  * The audit log: JSONL at `<OMP_DIR>/audit.log` (0600, directory 0700), one object per line,
- * append-only, never rotated by this module.
+ * append-only, rotated in place at `AUDIT_MAX_BYTES`: `audit.log` → `.1` → `.2` → `.3`, the
+ * oldest dropped. Renames, so rotation never follows a symlink, and the size check runs on the
+ * held descriptor's fstat.
  *
  * It has two jobs, and both of them mean a lost line is a real defect:
  *   1. It is the **security oracle** — every denial, pairing verdict, grant and origin mismatch
@@ -120,7 +122,8 @@ export type AuditEventType =
   | "message_denied"
   | "message_hold_expired"
   | "thread_stopped"
-  | "thread_resumed";
+  | "thread_resumed"
+  | "thread_map_full";
 
 export interface AuditRecord {
   type: AuditEventType | (string & {});
@@ -146,10 +149,20 @@ export interface AuditLogStatus {
    * Cleared only when a (re)opened log is found private, or the destination changes.
    */
   modeWarning: string | null;
+  /**
+   * A rotation attempt failed (e.g. a rename threw) and the append continued into the
+   * unrotated file instead of being lost. Persists like `modeWarning` — writes do not clear it
+   * — until a later rotation succeeds, or the destination changes.
+   */
+  rotationWarning: string | null;
   /** The file that was (or would be) written. */
   path: string;
   /** Lines this process has successfully appended. */
   written: number;
+  /** Bytes in the active file; the rotation cap is a byte count, so the size tells how near it is. */
+  size: number;
+  /** `status --json` reports the cap next to the audit log's size. */
+  capBytes: number;
 }
 
 let customAuditFile: string | null = null;
@@ -157,7 +170,32 @@ let sequence = 0;
 let writtenCount = 0;
 let lastWriteError: string | null = null;
 let modeWarning: string | null = null;
+let rotationWarning: string | null = null;
 let processAgentInstanceId: string | null = null;
+
+/** A chatty room must not fill the hub's disk: rotate at 20 MiB, keep 3 rotated files. */
+export const AUDIT_MAX_BYTES = 20 * 1024 * 1024;
+export const AUDIT_ROTATE_KEEP = 3;
+let auditCapBytes = AUDIT_MAX_BYTES;
+/** Bytes of the active log, tracked through the held descriptor (a path swap cannot fool it). */
+let auditSize = 0;
+
+/**
+ * Test hook: shrink the rotation cap without writing 20 MiB. `null` restores the default.
+ * Deliberately not a `LinkTimings` key (AGENTS.md invariant 27): the cap guards the disk, it
+ * does not shape the protocol.
+ */
+export function setAuditLogCapBytes(bytes: number | null): void {
+  auditCapBytes = bytes ?? AUDIT_MAX_BYTES;
+  // Re-anchor the size to the file: the tracked counter measured the previous cap/path, and a
+  // rotation decision built on stale bytes would fire early or late.
+  try {
+    const file = customAuditFile || path.join(getOmpDir(), "audit.log");
+    auditSize = fs.existsSync(file) ? fs.statSync(file).size : 0;
+  } catch {
+    auditSize = 0;
+  }
+}
 
 function auditFilePath(): string {
   return customAuditFile || path.join(getOmpDir(), "audit.log");
@@ -168,6 +206,8 @@ export function setCustomAuditLogPath(logPath: string | null): void {
   // A new destination has a new fate: do not carry a previous path's failure into it.
   lastWriteError = null;
   modeWarning = null;
+  rotationWarning = null;
+  auditSize = 0;
 }
 
 /**
@@ -187,6 +227,15 @@ export function setAuditAgentInstanceId(agentInstanceId: string | null): void {
  */
 let auditFd: number | null = null;
 let auditFdPath: string | null = null;
+
+/** Shift `file` → `.1` → `.2` → `.3`, drop `.3`, like the journal's rotation. */
+function rotateAuditFiles(file: string): void {
+  try { fs.unlinkSync(`${file}.${AUDIT_ROTATE_KEEP}`); } catch {}
+  for (let i = AUDIT_ROTATE_KEEP - 1; i >= 1; i--) {
+    try { fs.renameSync(`${file}.${i}`, `${file}.${i + 1}`); } catch {}
+  }
+  fs.renameSync(file, `${file}.1`);
+}
 
 function openAuditFd(file: string): number {
   const dir = path.dirname(file);
@@ -208,6 +257,7 @@ function openAuditFd(file: string): number {
   try {
     const st = fs.fstatSync(fd);
     let mode = st.mode;
+    auditSize = st.size;
     if ((mode & 0o077) !== 0) {
       fs.fchmodSync(fd, 0o600);
       mode = fs.fstatSync(fd).mode;
@@ -254,14 +304,41 @@ export function appendAuditLog(record: AuditRecord): void {
       openAuditFd(file);
     }
 
+    // Rotate on write, before the line lands: `audit.log` → `.1` → `.2` → `.3`, `.3` dropped.
+    // Renames, so rotation never follows a symlink; the size check runs on our own fstat, so a
+    // swapped path cannot defeat the cap either. The sequence is failure-proof: a throw in the
+    // middle (after `closeAuditLog`, say) must never leave the write below targeting a closed
+    // or stale descriptor, and the line is written into the unrotated file rather than lost.
+    if (auditSize + payload.length > auditCapBytes) {
+      try {
+        closeAuditLog();
+        rotateAuditFiles(file);
+        openAuditFd(file);
+        rotationWarning = null;
+      } catch (err: unknown) {
+        rotationWarning = `${file}: audit log rotation failed (${err instanceof Error ? err.message : String(err)}); kept appending to the unrotated file`;
+        try {
+          if (auditFd === null) openAuditFd(file);
+        } catch {
+          // Truly unwritable: the write below throws and the outer catch records it.
+        }
+      }
+    }
+
     try {
-      fs.writeSync(auditFd!, payload, 0, payload.length);
+      // Explicit: a null descriptor (a rotation whose reopen also failed) goes to the retry
+      // below, and from there to the outer catch - never to a write on some other fd.
+      if (auditFd === null) throw new Error("audit log not open");
+      fs.writeSync(auditFd, payload, 0, payload.length);
+      auditSize += payload.length;
     } catch {
       // The descriptor went stale (log rotated, directory recreated, fd exhausted earlier).
       // Re-open once and retry before giving up, so a recoverable blip does not lose the line.
       closeAuditLog();
-      const fd = openAuditFd(file);
-      fs.writeSync(fd, payload, 0, payload.length);
+      openAuditFd(file);
+      if (auditFd === null) throw new Error("audit log not open");
+      fs.writeSync(auditFd, payload, 0, payload.length);
+      auditSize += payload.length;
     }
 
     writtenCount += 1;
@@ -283,20 +360,26 @@ export function getAuditLogStatus(): AuditLogStatus {
   } catch {
     file = "audit.log";
   }
+  let size = auditSize;
+  if (auditFd === null) {
+    try { size = fs.statSync(file).size; } catch { size = 0; }
+  }
   return {
     writable: lastWriteError === null,
     error: lastWriteError,
     modeWarning,
+    rotationWarning,
     path: file,
     written: writtenCount,
+    size,
+    capBytes: auditCapBytes,
   };
 }
 
 /**
- * Read the last `limit` records without buffering the whole file.
+ * Read the last `limit` records from the ACTIVE file without buffering the whole file.
  *
- * `appendAuditLog` never rotates, so `audit.log` grows for the life of the installation. The
- * previous implementation did `readFileSync(file)` — the entire log into one string, then
+ * The previous implementation did `readFileSync(file)` — the entire log into one string, then
  * `split("\n")`, then `slice(-limit)` — on the UI paths behind `/link shared` and
  * `/link doctor`: a multi-megabyte synchronous read and split to display fifteen lines.
  *

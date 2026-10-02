@@ -229,8 +229,8 @@ All under `<OMP_DIR>` (`$OMP_DIR`, else `~/.omp` if present, else `~/.pi` if pre
 | `paired-devices.lock` | Transient `wx` lock held across a load+write of the store, so two terminals cannot pair over each other | `0600` |
 | `paired-devices.v<old>.bak.json` | Archived pre-v3 store; there is no migration | — |
 | `link.json` | `configVersion`, `terminalName`, `network`, `currentRoomId`, `rooms[]`, `timings` | `0600` |
-| `audit.log` | JSONL, one security decision per line | `0600` |
-| `journal/<room>.jsonl` | JSONL, one chat/direct message per line as the hub routed it: `{ts, pair, id, from, fromPrincipal, to, text, outcome, count, sinceOwner}` — written by a hub only | `0600`, dir `0700` |
+| `audit.log` | JSONL, one security decision per line; rotates at 20 MiB (`audit.log` → `.1` → `.2` → `.3`, oldest dropped) | `0600` |
+| `journal/<room>.jsonl` | JSONL, one chat/direct message per line as the hub routed it: `{ts, pair, id, from, fromPrincipal, to, text, outcome, count, sinceOwner}` — written by a hub only; rotates at 20 MiB like `audit.log`, and a reader that folds by byte offset must restart from byte 0 when it rotates | `0600`, dir `0700` |
 | `inbox/<workspace>/rx-<pid>-<rand>-XXXXXX/` | Quarantined received files, never the working tree | dir `0700`, staging file `0600` |
 
 Secrets are written with `atomicWriteSecureFile` (temp file, `0600`, rename), never a bare

@@ -68,7 +68,8 @@ No parameters. Works with the link off — this is the tool to call first.
   ],
   "activeGrants": 0,
   "threads": [{ "pair": ["linux-box", "mac-mini"], "count": 12, "sinceOwner": 12, "lastAt": 1757500000000 }],
-  "journal": { "path": "/Users/you/.omp/journal/backend.jsonl", "written": 12, "error": null }
+  "journal": { "path": "/Users/you/.omp/journal/backend.jsonl", "written": 12, "size": 4096, "capBytes": 20971520, "error": null },
+  "audit": { "path": "/Users/you/.omp/audit.log", "written": 88, "size": 18432, "capBytes": 20971520, "writable": true, "error": null, "modeWarning": null }
 }
 ```
 
@@ -81,7 +82,8 @@ No parameters. Works with the link off — this is the tool to call first.
 | `peers` | Excludes self. `workspace` is the peer's cwd basename |
 | `activeGrants` | Count of live exec grants issued **by this node** |
 | `threads` | Per unordered pair of names on a **hub**, `*` counts as a peer, `sinceOwner` is messages since the hosting terminal itself last spoke in that pair; always `[]` on a client |
-| `journal` | The hub's append-only record of every chat/direct message it routed (`OMP_DIR/journal/<room>.jsonl`, 0600); `null` on a client |
+| `journal` | The hub's append-only record of every chat/direct message it routed (`OMP_DIR/journal/<room>.jsonl`, 0600), including `size` (bytes in the active file) and the rotation `capBytes` (20 MiB); `null` on a client |
+| `audit` | The security oracle and receipt (`OMP_DIR/audit.log`, 0600): `size` + `capBytes` like the journal, plus `writable` (false once a write has failed) and `modeWarning` |
 
 Text form:
 

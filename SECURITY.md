@@ -24,6 +24,10 @@ Instead, please report security vulnerabilities responsibly:
      appended to `OMP_DIR/journal/<room>.jsonl` (0600, directory 0700), so hosting a room means
      holding its transcript on disk. The journal is written only by a hub, never by a client, and
      a write failure never affects routing — it is reported by `link_status` (`journal.error`).
+     The active file rotates in place at a 20 MiB cap (`journal/<room>.jsonl` → `.1` → `.2` →
+     `.3`, the oldest dropped), so a chatty room fills bounded disk; a reader that folds the
+     journal by byte offset must restart from byte 0 when it rotates (`docs/commands.md`).
+     `audit.log` rotates the same way at the same cap.
    - A hub started with `--hold-every N` holds every N-th message of a pair since the owner last
      spoke instead of dispatching it, stops the pair at a constant 50, and enforces the rule on
      **inbound** frames only — the hub terminal's own sends are the owner's word and are never

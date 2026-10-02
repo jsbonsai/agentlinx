@@ -141,6 +141,15 @@ terminalName, principalId, fingerprint, holdEvery, `listen` (the concrete addres
 bound, `["127.0.0.1"]` for a loopback hub), `peersCount`, `threads` and `heldCount`) asked
 of the local hub over the sibling RPC, and `error` when the snapshot could not be taken.
 
+`journal` and `audit` (both only when a hub answered) report each file's `path`, `written`
+lines this process appended, `error`, current `size` in bytes and the rotation `capBytes`
+(20 MiB) — the size tells how close a chatty room is to rolling its transcript. Both files
+rotate in place: `audit.log` / `journal/<room>.jsonl` becomes `.1` on the write that would
+cross the cap, the old `.1`→`.2`, `.2`→`.3`, `.3` is dropped, and a fresh file takes the
+name. **A journal can shrink when it rotates; readers that fold the journal by byte offset
+(e.g. EMBER's transcripts) must restart from byte 0 rather than assume offsets stay
+stable.** Kept files are 0600 like the active one, in the same 0700 directory.
+
 Exits `3` (`UNAVAILABLE`) when no local hub answered and `4` (`REFUSED`) when the hub refused the sibling ask, in both `--json` and card mode. Works with the link off.
 
 ### on

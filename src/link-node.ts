@@ -56,6 +56,7 @@ import {
   ThreadJournal,
   journalFileName,
   pairKey,
+  JOURNAL_MAX_BYTES,
   type JournalOutcome,
   type JournalStatus,
 } from "./journal.js";
@@ -105,7 +106,7 @@ import {
 
 import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
-import { appendAuditLog } from "./audit.js";
+import { appendAuditLog, getAuditLogStatus } from "./audit.js";
 import { startUdpDiscoveryResponder, getNetworkInfo, resolveListenAddresses, DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
 import {
   getTimings,
@@ -178,6 +179,8 @@ export interface ThreadCounters {
   held: number;
   /** Stop reasons; null means the pair routes normally. */
   stopped: "limit" | "owner" | null;
+  /** When the pair was stopped; `stoppedAt` makes an old stopped thread evictable again. */
+  stoppedAt: number | null;
 }
 
 /** One chat/direct message a hub with `holdEvery` kept for the owner instead of dispatching. */
@@ -229,6 +232,13 @@ const THREAD_STOP_AT = 50;
  * message or a stopped thread is never evicted (see `threadFor`).
  */
 const MAX_THREADS = 4096;
+
+/**
+ * A stopped thread is evictable again once it has sat like this long; with everything held or
+ * freshly stopped the hub refuses new pairs rather than growing past `MAX_THREADS`. 24 h beats
+ * the ~5 h of expiring holds per pair, so a noisy peer cannot defeat the cap by stopping pairs.
+ */
+const STOPPED_THREAD_EVICT_MS = 24 * 60 * 60 * 1000;
 
 /** Transfers remembered as already refused (see `sendDenial`); the oldest is forgotten first. */
 const MAX_REFUSED_TRANSFER_IDS = 256;
@@ -1822,10 +1832,11 @@ export class LinkNode {
   public approveMessage(id: string, by: string = "local"): boolean {
     const held = this.heldMessages.get(id);
     if (!held) return false;
+    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    if (!thread) return false; // held pair is never evicted; unreachable
     clearTimeout(held.timer);
     this.heldMessages.delete(id);
 
-    const thread = this.threadFor(held.pair[0], held.pair[1]);
     thread.held = 0;
     const released: ApplicationMessage = { ...held.msg, id: crypto.randomUUID() };
     this.journalThreadMessage(released, "released", undefined, held.id);
@@ -1879,12 +1890,14 @@ export class LinkNode {
   public denyMessage(id: string, by: string = "local"): boolean {
     const held = this.heldMessages.get(id);
     if (!held) return false;
+    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    if (!thread) return false; // held pair is never evicted; unreachable
     clearTimeout(held.timer);
     this.heldMessages.delete(id);
 
-    const thread = this.threadFor(held.pair[0], held.pair[1]);
     thread.held = 0;
     thread.stopped = "owner";
+    thread.stoppedAt = Date.now();
     this.journalThreadMessage(held.msg, "denied", "owner");
     this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: the owner stopped this thread");
     appendAuditLog({
@@ -1929,6 +1942,7 @@ export class LinkNode {
     const thread = this.threads.get(`${pa}\n${pb}`);
     if (!thread) return false;
     thread.stopped = null;
+    thread.stoppedAt = null;
     thread.sinceOwner = 0;
     if (thread.held > 0) {
       for (const held of this.heldMessages.values()) {
@@ -1955,6 +1969,7 @@ export class LinkNode {
     if (!held) return;
     this.heldMessages.delete(id);
     const thread = this.threadFor(held.pair[0], held.pair[1]);
+    if (!thread) return; // held pair is never evicted; unreachable
     thread.held = 0;
     this.journalThreadMessage(held.msg, "denied", "expired");
     this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: held message expired");
@@ -2126,6 +2141,24 @@ export class LinkNode {
     const from = msg.from || senderCtx.displayName;
     const to = msg.to || this.terminalName;
     const thread = this.threadFor(from, to);
+    if (!thread) {
+      // Never insert past the cap: when everything is held or freshly stopped, refuse. The
+      // receipt tells the sender why (their wait ends in the receipt's own shape) and the
+      // audit names the pair, so an operator can see the noisy neighbor.
+      const reason = "thread map is full and every thread is held or freshly stopped";
+      this.journalThreadMessage(msg, "not-delivered", reason);
+      this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${reason}`);
+      appendAuditLog({
+        type: "thread_map_full",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        pair: [from, to],
+        principalId: msg.originPrincipalId ?? null,
+        peer: from,
+        to,
+      });
+      return;
+    }
     const pair = thread.pair;
     const chars = typeof msg.text === "string" ? msg.text.length : 0;
 
@@ -2152,6 +2185,7 @@ export class LinkNode {
     if (this.holdEvery > 0 && thread.sinceOwner >= THREAD_STOP_AT) {
       // The 50th is the one refused: "Stopped at 50 messages".
       thread.stopped = "limit";
+      thread.stoppedAt = Date.now();
       this.journalThreadMessage(msg, "not-delivered", "thread stopped at 50 messages");
       this.sendReceipt(senderSocket, senderCtx, msg, "not delivered: thread stopped at 50 messages");
       appendAuditLog({
@@ -2224,7 +2258,7 @@ export class LinkNode {
   }
 
   /** Get-or-create the counters for an unordered pair of names, enforcing MAX_THREADS. */
-  private threadFor(a: string, b: string): ThreadCounters {
+  private threadFor(a: string, b: string): ThreadCounters | null {
     const [pa, pb] = pairKey(a, b);
     const key = `${pa}\n${pb}`;
     let t = this.threads.get(key);
@@ -2242,9 +2276,23 @@ export class LinkNode {
           oldestKey = k;
         }
       }
+      if (oldestKey === null) {
+        // Everything is held or recently stopped: evict the oldest stopped pair past the 24 h
+        // age, else the map is genuinely full and the new pair is refused (never insert past
+        // the cap). Stopped threads are evictable again after 24 h exactly so this can't block.
+        const cutoff = Date.now() - STOPPED_THREAD_EVICT_MS;
+        for (const [k, v] of this.threads) {
+          if (v.stopped === null || v.stoppedAt === null || v.stoppedAt >= cutoff) continue;
+          if (!oldest || v.stoppedAt < (oldest.stoppedAt ?? 0)) {
+            oldest = v;
+            oldestKey = k;
+          }
+        }
+      }
       if (oldestKey !== null) this.threads.delete(oldestKey);
+      else return null;
     }
-    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now(), held: 0, stopped: null };
+    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now(), held: 0, stopped: null, stoppedAt: null };
     this.threads.set(key, t);
     return t;
   }
@@ -2257,8 +2305,9 @@ export class LinkNode {
    * the hub terminal's own voice can, and in EMBER that voice is `ember-link send` through the
    * serve's own key. (`resumeThread` is the second owner word.)
    */
-  private countThreadMessage(from: string, to: string, ownerWord: boolean): ThreadCounters {
+  private countThreadMessage(from: string, to: string, ownerWord: boolean): ThreadCounters | null {
     const t = this.threadFor(from, to);
+    if (!t) return null;
     t.count += 1;
     t.sinceOwner = ownerWord ? 0 : t.sinceOwner + 1;
     t.lastAt = Date.now();
@@ -2274,19 +2323,24 @@ export class LinkNode {
       this.threadJournal = new ThreadJournal(path.join(ompDir, "journal", journalFileName(this.currentSessionId)));
     }
     // `from`/`originPrincipalId` are the ones the hub bound (bindMessageOrigin for inbound
-    // frames, buildMessageFrame for its own) — never the wire claim. Look up, never increment.
-    const t = this.threadFor(msg.from || this.terminalName, msg.to || this.terminalName);
+    // frames, buildMessageFrame for its own) — never the wire claim. Look up, never increment
+    // and never create: a map-full refusal has no thread, and its line carries the refused
+    // pair with count 0 — the receipt and the audit already said why.
+    const from = msg.from || this.terminalName;
+    const to = msg.to || this.terminalName;
+    const [pa, pb] = pairKey(from, to);
+    const t = this.threads.get(`${pa}\n${pb}`);
     this.threadJournal.append({
       ts: msg.ts ?? Date.now(),
-      pair: t.pair,
+      pair: t ? t.pair : [pa, pb],
       id: msg.id ?? crypto.randomUUID(),
-      from: msg.from || this.terminalName,
+      from,
       fromPrincipal: msg.originPrincipalId ?? null,
-      to: msg.to || this.terminalName,
+      to,
       text: msg.text,
       outcome,
-      count: t.count,
-      sinceOwner: t.sinceOwner,
+      count: t?.count ?? 0,
+      sinceOwner: t?.sinceOwner ?? 0,
       ...(reason !== undefined ? { reason } : {}),
       ...(heldId !== undefined ? { heldId } : {}),
     });
@@ -2429,11 +2483,16 @@ export class LinkNode {
     if (this.role !== "hub") return null;
     if (this.threadJournal) return this.threadJournal.status();
     const ompDir = this.customOmpDir ?? safeGetOmpDir();
-    if (ompDir === null) return { path: "", written: 0, error: "no state directory" };
+    if (ompDir === null) return { path: "", written: 0, error: "no state directory", size: 0, capBytes: JOURNAL_MAX_BYTES };
+    const file = path.join(ompDir, "journal", journalFileName(this.currentSessionId));
+    let size = 0;
+    try { size = fs.statSync(file).size; } catch {}
     return {
-      path: path.join(ompDir, "journal", journalFileName(this.currentSessionId)),
+      path: file,
       written: 0,
       error: null,
+      size,
+      capBytes: JOURNAL_MAX_BYTES,
     };
   }
 
@@ -2811,6 +2870,8 @@ export class LinkNode {
               peers: this.getConnectedTerminalsList(),
               threads: this.getThreadCounters(),
               heldCount: this.heldMessages.size,
+              journal: this.getThreadJournalStatus(),
+              audit: getAuditLogStatus(),
             });
             return;
           }
@@ -4041,24 +4102,40 @@ export class LinkNode {
    * methods used to duplicate this loop; the counters and the journal must see every
    * hub-originated chat/direct message exactly once.
    */
-  private deliverFromHub(msg: ApplicationMessage): boolean {
+  private deliverFromHub(msg: ApplicationMessage): { delivered: boolean; reason?: string } {
     const to = msg.to || this.terminalName;
-    this.countThreadMessage(this.terminalName, to, true);
+    if (!this.countThreadMessage(this.terminalName, to, true)) {
+      // The owner's own word is refused too: the cap is a cap, and the receipt tells them why.
+      // Journaled exactly like an inbound refusal, so the transcript shows the message even
+      // though no thread could be created for it.
+      const reason = "thread map is full and every thread is held or freshly stopped";
+      this.journalThreadMessage(msg, "not-delivered", reason);
+      appendAuditLog({
+        type: "thread_map_full",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        pair: [this.terminalName, to],
+        principalId: this.identity.principalId,
+        peer: this.terminalName,
+        to,
+      });
+      return { delivered: false, reason };
+    }
     if (to === "*") {
       this.broadcastToOthers(null, msg);
       this.journalThreadMessage(msg, "delivered");
-      return true;
+      return { delivered: true };
     }
     for (const [s, c] of this.hubConnections) {
       if (c.phase === "authenticated" && (c.displayName === to || c.principalId === to)) {
         msg.toPrincipalId = c.principalId;
         this.sendApplicationFrame(s, c, msg);
         this.journalThreadMessage(msg, "delivered");
-        return true;
+        return { delivered: true };
       }
     }
     this.journalThreadMessage(msg, "not-delivered", `${to} is not here`);
-    return false;
+    return { delivered: false, reason: `${to} is not here` };
   }
 
   public sendMessage(to: string, text: string): boolean {
@@ -4066,7 +4143,7 @@ export class LinkNode {
     if (!msg) return false;
 
     if (this.role === "hub") {
-      return this.deliverFromHub(msg);
+      return this.deliverFromHub(msg).delivered;
     } else if (this.role === "client" && this.clientWs && this.clientContext) {
       this.sendApplicationFrame(this.clientWs, this.clientContext, msg);
       return true;
@@ -4085,8 +4162,9 @@ export class LinkNode {
     if (!msg) return { delivered: false, reason: "not delivered: message too long" };
 
     if (this.role === "hub") {
-      if (this.deliverFromHub(msg)) return { delivered: true };
-      return { delivered: false, reason: `not delivered: ${to} is not here` };
+      const outcome = this.deliverFromHub(msg);
+      if (outcome.delivered) return { delivered: true };
+      return { delivered: false, reason: `not delivered: ${outcome.reason ?? `${to} is not here`}` };
     }
 
     const ws = this.clientWs, ctx = this.clientContext;   // narrowed once: the callback below cannot re-narrow fields

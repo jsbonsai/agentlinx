@@ -997,6 +997,7 @@ export default function (pi: ExtensionAPI) {
         threads: linkNode?.getThreadCounters() ?? [],
         holdEvery: linkNode?.holdEvery ?? 0,
         journal: linkNode?.getThreadJournalStatus() ?? null,
+        audit: getAuditLogStatus(),
       };
       const summary = state === "off"
         ? "Link is off."
@@ -2088,6 +2089,11 @@ export default function (pi: ExtensionAPI) {
         if (auditStatus.modeWarning) {
           lines.push(`  AUDIT LOG MODE     ${auditStatus.modeWarning}`);
           lines.push(`                     Restrict it to its owner (chmod 600), or set OMP_DIR to a filesystem that keeps file modes.`);
+        }
+        // Rotation is best-effort: a throw mid-rotation leaves the log unrotated, not
+        // unwritten, and the appends continue — the warning is how the operator finds out.
+        if (auditStatus.rotationWarning) {
+          lines.push(`  AUDIT LOG ROTATION ${auditStatus.rotationWarning}`);
         }
         ctx.ui.notify(lines.join("\n"), "info");
         return;

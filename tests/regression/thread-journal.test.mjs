@@ -48,7 +48,13 @@ describe("REGRESSION: the thread journal is private, one line per message, and n
     assert.deepStrictEqual(JSON.parse(raw[1]), e2);
     assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
     assert.strictEqual(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
-    assert.deepStrictEqual(j.status(), { path: file, written: 2, error: null });
+    assert.deepStrictEqual(j.status(), {
+      path: file,
+      written: 2,
+      error: null,
+      size: fs.statSync(file).size,
+      capBytes: 20 * 1024 * 1024,
+    });
     j.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
