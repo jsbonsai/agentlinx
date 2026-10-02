@@ -269,6 +269,19 @@ export const COMMANDS = Object.freeze([
     maxArgs: 3,
   }),
   command({
+    name: "pairing",
+    surface: "both",
+    usage: "pairing",
+    summary: "List the pending pairing requests the hub is waiting on",
+    details: [
+      "A read snapshot, never a decision: it lists the id `accept`/`deny` take, the",
+      "sanitized device name, the four SAS words to compare on the joining screen,",
+      "and when the request expires. Approving and refusing are `accept` and `deny`.",
+      "From a terminal this asks the local hub over the sibling RPC and is answered",
+      "only for a terminal of the hub's own device — the same gate as `accept`.",
+    ],
+  }),
+  command({
     name: "grant",
     surface: "agent",
     usage: 'grant <device> --command "<cmd>" | --unbound',

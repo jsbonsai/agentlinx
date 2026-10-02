@@ -108,6 +108,7 @@ same job before `omp-link` sees the arguments.
 | `invite` | both | `invite` | 0..0 | — | — |
 | `accept` | both | `accept <id> <code>` | 2..2 | `--allow <perms>` | — |
 | `deny` | both | `deny <id>` | 1..1 | — | — |
+| `pairing` | both | `pairing` | 0..0 | — | — |
 | `release` | both | `release <id>` | 1..1 | — | — |
 | `resume` | both | `resume <pairA> <pairB>` | 2..2 | — | — |
 | `send` | both | `send <to> <text...>` | 2..100 | — | — |
@@ -307,6 +308,18 @@ Invite submissions are rate limited to 5 per minute per address (`4429`, audited
 
 Refuses on a non-hub:
 `Only the hosting terminal can issue invites. Use /link create <name> first.`
+
+### pairing
+
+Lists the pending pairing requests the hub is waiting on, before any decision: the id
+`accept`/`deny` take, the sanitized device name, the four SAS words to compare on the
+joining screen, and when the request expires. A read snapshot — it approves, denies and
+expires nothing; `accept <id> <code>` and `deny <id>` are the decisions. From a terminal,
+`omp-link pairing [--json]` asks the local hub (snapshot `omp-link.pairing`, fields
+`id`, `deviceName`, `fingerprint` (short form), `sas`, `requested`, `expiresAt`) over the
+sibling RPC, and is answered only for a terminal of the hub's own device — the same gate
+as `accept`/`deny`, and any other caller is refused and audited. With no hub it prints
+`{connected:false, error}` and exits 0, like the other snapshots.
 
 ### accept
 

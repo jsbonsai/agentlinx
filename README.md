@@ -406,6 +406,7 @@ Outside OMP, these CLI commands are available:
 | `omp-link status` | Terminal view: state dir, cached hub, whether a local hub answers `/status`, and — with `--json` — the live hub snapshot (role, room, peers count, threads, held count). |
 | `omp-link peers` | Live hub roster: who is connected to the local hub, their workspace and principal. `--json` prints the structured snapshot. |
 | `omp-link held` | Messages the local hub is holding for the owner: sender, recipient, length, held-at and id — never the message text. |
+| `omp-link pairing` | Pending pairing requests on the local hub: id, sanitized device name, the four SAS words and expiry. A read snapshot: `accept`/`deny` are the decisions. |
 | `omp-link devices` | Paired devices and their permissions on this machine (list and `show`; the write verbs stay in the agent). |
 | `omp-link scan` | Probe loopback, LAN broadcast and Tailnet over HTTPS — always all three, regardless of `networkMode`. Results are printed as **unverified**. |
 | `omp-link doctor` | Measured diagnostics: node version, identity file modes, install symlinks, effective network mode and port ownership. |

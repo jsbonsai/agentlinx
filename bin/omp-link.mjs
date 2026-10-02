@@ -1334,6 +1334,7 @@ const SNAPSHOT_SCHEMAS = Object.freeze({
   peers: Object.freeze({ schema: "omp-link.peers", schemaVersion: 1 }),
   held: Object.freeze({ schema: "omp-link.held", schemaVersion: 1 }),
   devices: Object.freeze({ schema: "omp-link.devices", schemaVersion: 1 }),
+  pairing: Object.freeze({ schema: "omp-link.pairing", schemaVersion: 1 }),
 });
 
 /**
@@ -1475,6 +1476,41 @@ async function runPeers(flags) {
     const workspace = plainLine(typeof t.workspaceLabel === "string" && t.workspaceLabel ? t.workspaceLabel : "-", 64);
     const principal = plainLine(typeof t.principalId === "string" ? t.principalId : "unknown", 128);
     emit(`  ${name} · ${workspace} · ${t.isSelf ? "the hub" : `${principal.slice(0, 24)}…`}`);
+  }
+  return EXIT.OK;
+}
+
+async function runPairing(flags) {
+  const snap = await requestLocalHubSnapshot("snapshot_pairing");
+  const requests = snap.ok ? (Array.isArray(snap.result.requests) ? snap.result.requests : []) : [];
+
+  if (flags.json === true) {
+    emitJson({
+      schema: SNAPSHOT_SCHEMAS.pairing.schema,
+      schemaVersion: SNAPSHOT_SCHEMAS.pairing.schemaVersion,
+      ts: Date.now(),
+      connected: snap.connected,
+      ok: snap.ok === true,
+      requests,
+      error: snap.ok ? null : snap.error,
+    });
+    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+  }
+
+  if (!snap.ok) {
+    emit(`No local hub snapshot: ${snap.error}`);
+    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+  }
+  if (requests.length === 0) {
+    emit("No pending pairing requests right now.");
+    return EXIT.OK;
+  }
+  emit(`Pending pairing requests (${requests.length}); approve with omp-link accept <id> <code>:`);
+  for (const r of requests) {
+    const name = plainLine(String(r.deviceName || "(unnamed)"), 64);
+    const sas = plainLine(String(r.sas || "?"), 128);
+    const expires = r.expiresAt ? new Date(r.expiresAt).toISOString() : "never";
+    emit(`#${r.id} ${name} · ${sas} · expires ${expires}`);
   }
   return EXIT.OK;
 }
@@ -1969,6 +2005,9 @@ if (!known && !removed) {
       break;
     case "held":
       code = await runHeld(flags);
+      break;
+    case "pairing":
+      code = await runPairing(flags);
       break;
     case "devices":
       code = await runDevices(flags, positionals);

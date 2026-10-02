@@ -93,12 +93,14 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
         case "thread_release":
         case "thread_deny":
         case "thread_resume":
-        // S5b write verbs: identity decisions (invite minting, pairing approval/denial) and
-        // device revocation sit with the thread decisions in the execRequest bucket; a paired
-        // peer that is not the hub's own device must still clear a base capability, and the
-        // one that can send as the owner needs message.
+        // S5b write verbs and S10b's pairing snapshot: identity decisions (invite minting,
+        // pairing approval/denial and the read of the pending queue) and device revocation sit
+        // with the thread decisions in the execRequest bucket; a paired peer that is not the
+        // hub's own device must still clear a base capability, and the one that can send as
+        // the owner needs message.
         case "pairing_accept":
         case "pairing_deny":
+        case "snapshot_pairing":
         case "invite_create":
         case "device_revoke":
           return "execRequest";

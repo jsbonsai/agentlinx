@@ -419,6 +419,8 @@ export class LinkNode {
     host: string;
     createdAt: number;
     timer: NodeJS.Timeout;
+    // Permission names the joining device asked for, if a future build lets it ask (S10b).
+    requestedPermissions?: string[];
   }>();
 
   // Transfers `sendDenial` has already answered with a refusal, so each is answered once.
@@ -2697,11 +2699,11 @@ export class LinkNode {
 
       // `link_exec`'s action list does not change on either surface: `thread_*`, `snapshot_*`
       // and the S5b write actions are reachable only through `LinkNode.executeRemoteRpc`, which
-      // is how `omp-link held|release|deny|resume|peers|status|devices|send|invite|accept|revoke`
+      // is how `omp-link held|release|deny|resume|peers|status|devices|pairing|send|invite|accept|revoke`
       // and the agent's sibling asks connect as a sibling and ask. A terminal of the hub's own
       // device — a sibling admitted with FULL_PERMISSIONS (invariant 10) — is the only caller
       // allowed; the gate already refused every lesser capability above (`thread_held` and the
-      // snapshots need `observe`, the other thread ones, the pairing actions and revocation
+      // S5a snapshots need `observe`, `snapshot_pairing` and the pairing actions and revocation
       // need `execRequest`, `message_send` needs `message`).
       const ownerAction =
         req.action.startsWith("thread_")
@@ -2800,6 +2802,26 @@ export class LinkNode {
                 pairedAt: d.pairedAt,
                 workspaces: d.workspaces || [],
                 lastSeen: d.lastSeen ?? null,
+              })),
+            });
+            return;
+          }
+
+          if (req.action === "snapshot_pairing") {
+            // A read of the pending queue, never a decision: nothing here expires or answers a
+            // request, and the queued IDs only ever shrink through accept/deny/expiry or the
+            // queue-full close, all covered elsewhere. The SAS words reach only a sibling
+            // terminal of the hub's own device — the same gate `pairing_accept` sits behind.
+            const pairingWindowMs = this.timings.pairingWindowMs;
+            sendRes(true, {
+              requests: [...this.pendingPairRequests.values()].map((r) => ({
+                id: r.id,
+                deviceName: sanitizeDisplayName(r.displayName) ?? "unnamed",
+                // Short display form, exactly like src/serve.ts prints a pairing request.
+                fingerprint: `${String(r.peerCert.fingerprint).slice(0, 5)}:…`,
+                sas: r.sasCode || null,
+                requested: Array.isArray(r.requestedPermissions) ? [...r.requestedPermissions] : [],
+                expiresAt: new Date(r.createdAt + pairingWindowMs).toISOString(),
               })),
             });
             return;

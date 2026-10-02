@@ -8,6 +8,21 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **`omp-link pairing` shows the hub's pending pairing requests before a decision (S10b).**
+  `pairing [--json]` is a read snapshot (schema `omp-link.pairing`, `schemaVersion` 1):
+  `{ts, connected, ok, error, requests:[{id, deviceName, fingerprint, sas, requested,
+  expiresAt}]}`. `id` is the number `accept`/`deny` take, `deviceName` is sanitized and
+  capped at 64, `fingerprint` the short display form serve already prints,
+  `sas` the four words to compare on the joining screen (null if underivable),
+  `requested` the permission names the device asked for (empty today — a `pair_request`
+  carries none), and `expiresAt` the pairing-window deadline in ISO. Expired or closed
+  requests are never listed. Underneath it is the sibling RPC `snapshot_pairing`,
+  authorized exactly like `pairing_accept` — the same base capability (`execRequest`)
+  and the same owner gate, so a peer that cannot accept cannot read the queue either,
+  and the SAS words reach only a terminal of the hub's own device. Reading it never
+  changes pairing state. Human mode prints one line per request:
+  `#<id> <name> · <sas> · expires <time>`.
+
 - **S5b write verbs (EMBER driver).** `release <id>`, `deny <id>`, `resume <pairA> <pairB>`,
   `invite`, `accept <id> <code>`, `revoke <principal>`, `send <to> <text>` and
   `join <endpoint> <secret> <fingerprint>` each become `surface: "both"` with `--json` from a
