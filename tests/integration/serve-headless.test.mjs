@@ -571,13 +571,18 @@ describe("serve: a headless hub run from a shell", () => {
     assert.strictEqual(card.code, 0, card.stderr);
     assert.ok(card.stdout.includes(`Serve     : pid ${serving.child.pid} (running)`), card.stdout);
 
-    // A stopped serve removes its pid file: the same verbs report none, exit code unchanged.
+    // A stopped serve removes its pid file: the same verbs report none, and no hub answering
+    // is UNAVAILABLE (3), never a successful "empty" read.
     serving.child.kill("SIGTERM");
     assert.strictEqual(await closeCode(serving.child), 0);
     const gone = await runCli(serveDir, ["status", "--json"]);
-    assert.strictEqual(gone.code, 0, gone.stderr);
-    assert.strictEqual(JSON.parse(gone.stdout).serve.pid, null);
-    assert.strictEqual(JSON.parse(gone.stdout).serve.alive, false);
+    assert.strictEqual(gone.code, 3, gone.stderr);
+    const goneDoc = JSON.parse(gone.stdout);
+    assert.strictEqual(goneDoc.serve.pid, null);
+    assert.strictEqual(goneDoc.serve.alive, false);
+    assert.strictEqual(goneDoc.connected, false);
+    assert.strictEqual(goneDoc.ok, false);
+    assert.strictEqual(goneDoc.reason, "no-hub", gone.stdout);
   });
 
   test("a stale serve.pid is reported stale, never signalled or deleted", async () => {
@@ -588,12 +593,13 @@ describe("serve: a headless hub run from a shell", () => {
     fs.writeFileSync(path.join(staleDir, "serve.pid"), `${dummy.pid}\n`);
 
     const stale = await runCli(staleDir, ["status", "--json"]);
-    assert.strictEqual(stale.code, 0, stale.stderr);
+    assert.strictEqual(stale.code, 3, stale.stderr);
     assert.strictEqual(JSON.parse(stale.stdout).serve.pid, dummy.pid);
     assert.strictEqual(JSON.parse(stale.stdout).serve.alive, false);
+    assert.strictEqual(JSON.parse(stale.stdout).reason, "no-hub", stale.stdout);
 
     const staleCard = await runCli(staleDir, ["status"]);
-    assert.strictEqual(staleCard.code, 0, staleCard.stderr);
+    assert.strictEqual(staleCard.code, 3, staleCard.stderr);
     assert.ok(staleCard.stdout.includes(`Serve     : pid ${dummy.pid} (stale pid file)`), staleCard.stdout);
 
     const doctor = await runCli(staleDir, ["doctor", "--json"]);

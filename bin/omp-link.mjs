@@ -493,16 +493,12 @@ async function runStatus(flags) {
   const heldCount = hub ? hub.heldCount : null;
 
   if (flags.json === true) {
-    emitJson({
-      schema: SNAPSHOT_SCHEMAS.status.schema,
-      schemaVersion: SNAPSHOT_SCHEMAS.status.schemaVersion,
-      ts: Date.now(),
+    readRpcJson(snapshot, SNAPSHOT_SCHEMAS.status, {
       version: VERSION,
       ompDir,
       config,
       localHub: local,
       serve: readServePid(ompDir),
-      connected: snapshot.connected,
       hub: hub
         ? {
             role: hub.role,
@@ -517,9 +513,8 @@ async function runStatus(flags) {
       peersCount: hub ? peers.length : null,
       threads,
       heldCount,
-      error: snapshot.ok ? null : snapshot.error,
     });
-    return EXIT.OK;
+    return readRpcCode(snapshot);
   }
 
   const rooms = Array.isArray(config?.rooms) ? config.rooms : [];
@@ -562,7 +557,7 @@ async function runStatus(flags) {
   emit("");
   emit("This card is the local view. From the terminal: omp-link peers, omp-link held, omp-link devices;");
   emit("pairing and every write verb stay in the agent (/link create, /link accept, /link devices allow).");
-  return EXIT.OK;
+  return readRpcCode(snapshot);
 }
 
 async function runScan(flags) {
@@ -1337,15 +1332,40 @@ const SNAPSHOT_SCHEMAS = Object.freeze({
   held: Object.freeze({ schema: "omp-link.held", schemaVersion: 1 }),
   devices: Object.freeze({ schema: "omp-link.devices", schemaVersion: 1 }),
   pairing: Object.freeze({ schema: "omp-link.pairing", schemaVersion: 1 }),
+  write: Object.freeze({ schema: "omp-link.write", schemaVersion: 1 }),
 });
 
 /**
- * The hub's own descriptor (`isSelf`) and the snapshot's own transient connection are not
- * peers; the list a caller sees is the room minus those two.
+ * A read that no hub answered is not "an empty room": EMBER must not mistake an absent hub for
+ * zero peers or holds. `connected` says whether ANY hub answered; `ok` is the RPC verdict.
+ */
+function readRpcCode(snap) {
+  if (snap.ok) return EXIT.OK;
+  return snap.connected ? EXIT.REFUSED : EXIT.UNAVAILABLE;
+}
+
+/** Read-snapshot JSON envelope; `reason` is the stable no-hub marker, null otherwise. */
+function readRpcJson(snap, schema, fields) {
+  const doc = {
+    schema: schema.schema,
+    schemaVersion: schema.schemaVersion,
+    ts: Date.now(),
+    connected: snap.connected,
+    ok: snap.ok === true,
+    error: snap.ok ? null : snap.error,
+    reason: snap.connected ? null : "no-hub",
+  };
+  emitJson({ ...doc, ...fields });
+}
+
+/**
+ * The hub's own descriptor (`isSelf`), the snapshot's own transient connection and verified
+ * local-sibling connections (`ephemeral`, marked on the hub) are not peers; the list a caller
+ * sees is the room minus those three.
  */
 function snapshotPeers(list, ownAgentInstanceId) {
   return (Array.isArray(list) ? list : []).filter(
-    (t) => t && t.isSelf !== true && t.agentInstanceId !== ownAgentInstanceId,
+    (t) => t && t.isSelf !== true && t.ephemeral !== true && t.agentInstanceId !== ownAgentInstanceId,
   );
 }
 
@@ -1453,20 +1473,13 @@ async function runPeers(flags) {
   const peers = snap.ok ? snapshotPeers(snap.result.peers, snap.ownAgentInstanceId) : [];
 
   if (flags.json === true) {
-    emitJson({
-      schema: SNAPSHOT_SCHEMAS.peers.schema,
-      schemaVersion: SNAPSHOT_SCHEMAS.peers.schemaVersion,
-      ts: Date.now(),
-      connected: snap.connected,
-      peers,
-      error: snap.ok ? null : snap.error,
-    });
-    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.peers, { peers });
+    return readRpcCode(snap);
   }
 
   if (!snap.ok) {
     emit(`No local hub snapshot: ${snap.error}`);
-    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+    return readRpcCode(snap);
   }
   if (peers.length === 0) {
     emit("No other terminal is connected to the local hub.");
@@ -1487,21 +1500,13 @@ async function runPairing(flags) {
   const requests = snap.ok ? (Array.isArray(snap.result.requests) ? snap.result.requests : []) : [];
 
   if (flags.json === true) {
-    emitJson({
-      schema: SNAPSHOT_SCHEMAS.pairing.schema,
-      schemaVersion: SNAPSHOT_SCHEMAS.pairing.schemaVersion,
-      ts: Date.now(),
-      connected: snap.connected,
-      ok: snap.ok === true,
-      requests,
-      error: snap.ok ? null : snap.error,
-    });
-    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.pairing, { requests });
+    return readRpcCode(snap);
   }
 
   if (!snap.ok) {
     emit(`No local hub snapshot: ${snap.error}`);
-    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+    return readRpcCode(snap);
   }
   if (requests.length === 0) {
     emit("No pending pairing requests right now.");
@@ -1522,20 +1527,13 @@ async function runHeld(flags) {
   const held = snap.ok ? (Array.isArray(snap.result.held) ? snap.result.held : []) : [];
 
   if (flags.json === true) {
-    emitJson({
-      schema: SNAPSHOT_SCHEMAS.held.schema,
-      schemaVersion: SNAPSHOT_SCHEMAS.held.schemaVersion,
-      ts: Date.now(),
-      connected: snap.connected,
-      held,
-      error: snap.ok ? null : snap.error,
-    });
-    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.held, { held });
+    return readRpcCode(snap);
   }
 
   if (!snap.ok) {
     emit(`No local hub snapshot: ${snap.error}`);
-    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+    return readRpcCode(snap);
   }
   if (held.length === 0) {
     emit("No message is being held for the owner right now.");
@@ -1605,19 +1603,15 @@ async function runDevices(flags, positionals) {
   }
 
   if (flags.json === true) {
-    emitJson({
-      schema: SNAPSHOT_SCHEMAS.devices.schema,
-      schemaVersion: SNAPSHOT_SCHEMAS.devices.schemaVersion,
-      ts: Date.now(),
-      connected: snap.connected,
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.devices, {
       devices,
-      error: notFound || (snap.ok ? null : snap.error),
+      ...(notFound ? { error: notFound } : {}),
     });
     if (notFound) {
       console.error(notFound);
       return EXIT.USAGE;
     }
-    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.REFUSED : EXIT.OK);
+    return readRpcCode(snap);
   }
 
   if (notFound) {
@@ -1626,7 +1620,7 @@ async function runDevices(flags, positionals) {
   }
   if (!snap.ok) {
     emit(`No local hub snapshot: ${snap.error}`);
-    return snap.connected ? EXIT.REFUSED : EXIT.OK;
+    return readRpcCode(snap);
   }
   if (devices.length === 0) {
     emit("No paired devices yet.");
@@ -1655,7 +1649,14 @@ function writeRpcCode(snap) {
 }
 
 function writeRpcJson(snap, fields) {
-  const doc = { ts: Date.now(), connected: snap.connected, ok: snap.ok === true, error: snap.ok ? null : snap.error };
+  const doc = {
+    schema: SNAPSHOT_SCHEMAS.write.schema,
+    schemaVersion: SNAPSHOT_SCHEMAS.write.schemaVersion,
+    ts: Date.now(),
+    connected: snap.connected,
+    ok: snap.ok === true,
+    error: snap.ok ? null : snap.error,
+  };
   emitJson({ ...doc, ...fields });
 }
 
@@ -1754,8 +1755,9 @@ async function runInvite(flags) {
   const invite = snap.result || {};
   // The task contract for EMBER: a join code and its expiry. The SAS words never leave the
   // local terminal, and the secret is a credential, so it appears in no audit line either.
+  // `expires_at` is kept as the deprecated alias the first EMBER build read.
   if (flags.json === true) {
-    emitJson({ code: invite.code, expires_at: invite.expiresAt });
+    writeRpcJson(snap, { code: invite.code, expiresAt: invite.expiresAt, expires_at: invite.expiresAt });
     return EXIT.OK;
   }
   const endpoint = plainLine(String(invite.endpoint || ""), 128);

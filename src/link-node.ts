@@ -160,6 +160,8 @@ export interface TerminalDescriptor {
   name: string;
   workspaceLabel?: string;
   isSelf?: boolean;
+  /** Verified local-sibling connection (this device's own principal); not a room peer to EMBER. */
+  ephemeral?: boolean;
 }
 
 /**
@@ -4595,11 +4597,18 @@ export class LinkNode {
     const res: TerminalDescriptor[] = [self];
     for (const [, ctx] of this.hubConnections) {
       if (ctx.phase !== "authenticated") continue;
+      // Ephemerality is a verdict about the connection, never about its name: only a verified
+      // local sibling (this device's own principal, the check that admits full permissions)
+      // is hidden from EMBER's peer list, so no paired device can hide itself by choosing a
+      // `omp-link-cli-…` name. Set the field only when true so other terminals' wire
+      // descriptors do not change.
+      const isLocalSibling = ctx.principalId === this.identity.principalId;
       res.push({
         principalId: ctx.principalId || "unknown",
         agentInstanceId: ctx.agentInstanceId || "unknown",
         name: ctx.displayName,
         workspaceLabel: ctx.workspaceLabel,
+        ...(isLocalSibling ? { ephemeral: true } : {}),
       });
     }
     return res;

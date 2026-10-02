@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { LinkNode } from "../../src/link-node.js";
-import { FULL_PERMISSIONS, NO_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
+import { FULL_PERMISSIONS, NO_PERMISSIONS, getOrCreateDeviceIdentity, removePairedDevice, savePairedDevice } from "../../src/identity.js";
 import { revokeAllGrants } from "../../src/authorization.js";
 import { closeAuditLog, setCustomAuditLogPath } from "../../src/audit.js";
 
@@ -222,20 +222,46 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
     assert.strictEqual(doc.localHub.roomId, servingInfo.roomId);
   });
 
-  test("peers --json lists the roster without the hub or the asker", async () => {
-    const res = await runCli(serveDir, ["peers", "--json"]);
-    assert.strictEqual(res.code, 0, res.stderr);
-    const doc = JSON.parse(res.stdout);
-    assert.strictEqual(doc.schema, "omp-link.peers");
-    assert.strictEqual(doc.connected, true);
-    assert.strictEqual(doc.error, null);
-    assert.strictEqual(doc.peers.length, 2, JSON.stringify(doc.peers));
-    const names = doc.peers.map((t) => t.name);
-    assert.deepStrictEqual([...names].sort(), ["joiner", "mute"]);
-    const joinerPeer = doc.peers.find((t) => t.name === "joiner");
-    assert.strictEqual(joinerPeer.principalId, joinerIdentity.principalId);
-    // Neither the hub's own descriptor nor the CLI's transient connection is a peer.
-    assert.ok(doc.peers.every((t) => t.isSelf !== true));
+  test("peers --json filters verified local siblings but never a CLI-named outsider", async () => {
+    // A paired device of a DIFFERENT key that names itself like a CLI poll must still be
+    // listed: ephemerality is a verdict about the connection's verified principal, and no
+    // peer may hide itself by its name.
+    const imposterDir = fs.mkdtempSync(path.join(os.tmpdir(), "s5a-imposter-"));
+    const imposterIdentity = getOrCreateDeviceIdentity(imposterDir);
+    savePairedDevice(deviceRecord(imposterIdentity, "omp-link-cli-999", NO_PERMISSIONS), serveDir);
+    const imposter = new LinkNode({ port: 0, customOmpDir: imposterDir, terminalName: "not-cli" });
+    // A second sibling of the hub's own device whose terminal name is exactly what an
+    // in-flight `omp-link` poll uses; it must never surface in another invocation's roster.
+    const clipper = new LinkNode({ port: 0, customOmpDir: serveDir, terminalName: `omp-link-cli-${process.pid}` });
+    try {
+      const imposterOutcome = await imposter.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
+      assert.strictEqual(imposterOutcome.state, "authenticated");
+      const clipperOutcome = await clipper.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
+      assert.strictEqual(clipperOutcome.state, "authenticated");
+
+      const res = await runCli(serveDir, ["peers", "--json"]);
+      assert.strictEqual(res.code, 0, res.stderr);
+      const doc = JSON.parse(res.stdout);
+      assert.strictEqual(doc.schema, "omp-link.peers");
+      assert.strictEqual(doc.connected, true);
+      assert.strictEqual(doc.error, null);
+      const names = doc.peers.map((t) => t.name);
+      assert.ok(names.includes("omp-link-cli-999"), `a CLI-named outsider must stay listed: ${JSON.stringify(doc.peers)}`);
+      assert.ok(!names.includes(`omp-link-cli-${process.pid}`), "the local-sibling poll must be filtered");
+      assert.deepStrictEqual([...names].sort(), ["joiner", "mute", "omp-link-cli-999"]);
+      const joinerPeer = doc.peers.find((t) => t.name === "joiner");
+      assert.strictEqual(joinerPeer.principalId, joinerIdentity.principalId);
+      // No listed descriptor carries the field at all: the hub sets it only for local
+      // siblings, so other terminals' wire descriptors do not change.
+      assert.ok(doc.peers.every((t) => !Object.prototype.hasOwnProperty.call(t, "ephemeral")), JSON.stringify(doc.peers));
+      assert.ok(doc.peers.every((t) => t.isSelf !== true));
+    } finally {
+      try { await clipper.stop(); } catch {}
+      try { await imposter.stop(); } catch {}
+      // Leave the paired store as the suite found it: later devices tests expect exactly two.
+      removePairedDevice(imposterIdentity.principalId, serveDir);
+      fs.rmSync(imposterDir, { recursive: true, force: true });
+    }
   });
 
   test("held --json lists sender, recipient, chars, held-at and id — never the text", async () => {
@@ -295,7 +321,7 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
     assert.match(write.stderr, /\/link devices allow/);
   });
 
-  test("every verb's snapshot carries the stable envelope: schema, schemaVersion, ts, connected, error", async () => {
+  test("every verb's snapshot carries the stable envelope: schema, schemaVersion, ts, connected, ok, reason, error", async () => {
     // Re-run all four to pin the envelope independently of the content tests (EMBER reads it).
     const expected = ["status", "peers", "held", "devices"];
     for (const verb of expected) {
@@ -307,6 +333,8 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
       assert.strictEqual(typeof doc.ts, "number", `${verb} ts`);
       assert.ok(doc.ts > 0, `${verb} ts value`);
       assert.strictEqual(doc.connected, true, `${verb} connected`);
+      assert.strictEqual(doc.ok, true, `${verb} ok`);
+      assert.strictEqual(doc.reason, null, `${verb} reason must be null when a hub answered`);
       assert.ok(
         doc.error === null || typeof doc.error === "string",
         `${verb} error must be null or a string`,
@@ -395,7 +423,7 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
   });
 });
 
-describe("REGRESSION S5A: with no local hub the snapshots stay stable and exit 0", () => {
+describe("REGRESSION S5A: with no local hub the snapshots say so: exit 3, reason no-hub", () => {
   let dir;
 
   before(() => {
@@ -407,22 +435,24 @@ describe("REGRESSION S5A: with no local hub the snapshots stay stable and exit 0
     for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
-  test("status, peers, held and devices --json print {connected:false, error} and exit 0", async () => {
-    for (const verb of ["status", "peers", "held", "devices"]) {
+  test("status, peers, held, pairing and devices --json print {connected:false, ok:false, reason:no-hub} and exit 3", async () => {
+    for (const verb of ["status", "peers", "held", "pairing", "devices"]) {
       const res = await runCli(dir, [verb, "--json"]);
-      assert.strictEqual(res.code, 0, `${verb}: ${res.stderr}`);
+      assert.strictEqual(res.code, 3, `${verb}: ${res.stderr}`);
       const doc = JSON.parse(res.stdout);
-      assert.strictEqual(doc.schema, `omp-link.${verb}`);
-      assert.strictEqual(doc.schemaVersion, 1);
-      assert.strictEqual(doc.connected, false);
+      assert.strictEqual(doc.schema, `omp-link.${verb}`, `${verb} schema`);
+      assert.strictEqual(doc.schemaVersion, 1, `${verb} schemaVersion`);
+      assert.strictEqual(doc.connected, false, `${verb} connected`);
+      assert.strictEqual(doc.ok, false, `${verb} ok`);
+      assert.strictEqual(doc.reason, "no-hub", `${verb} reason`);
       assert.ok(typeof doc.error === "string" && doc.error.length > 0, `${verb} error must name the miss`);
       assert.match(doc.error, /no local hub answered/);
     }
   });
 
-  test("the status card and doctor still work with nothing listening", async () => {
+  test("the status card still renders with nothing listening, but exits 3; doctor stays 0", async () => {
     const status = await runCli(dir, ["status"]);
-    assert.strictEqual(status.code, 0, status.stderr);
+    assert.strictEqual(status.code, 3, status.stderr);
     assert.match(status.stdout, /Local hub : none/);
     const doctor = await runCli(dir, ["doctor", "--json"]);
     assert.strictEqual(doctor.code, 0, doctor.stderr);

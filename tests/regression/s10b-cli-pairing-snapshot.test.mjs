@@ -140,18 +140,19 @@ async function waitForNewPairingId(state, beforeId) {
 }
 
 /** `omp-link pairing --json` against a state dir; parses and asserts the stable envelope. */
-async function pairingSnapshot(dir) {
+async function pairingSnapshot(dir, { expectedExit = 0, expectedReason = null } = {}) {
   const res = await runCli(dir, ["pairing", "--json"]);
-  assert.strictEqual(res.code, 0, res.stderr);
+  assert.strictEqual(res.code, expectedExit, res.stderr);
   const doc = JSON.parse(res.stdout);
   assert.deepStrictEqual(
     Object.keys(doc).sort(),
-    ["connected", "error", "ok", "requests", "schema", "schemaVersion", "ts"],
+    ["connected", "error", "ok", "reason", "requests", "schema", "schemaVersion", "ts"],
     "the pairing envelope keys are the schema contract",
   );
   assert.strictEqual(doc.schema, "omp-link.pairing");
   assert.strictEqual(doc.schemaVersion, 1);
   assert.strictEqual(typeof doc.ts, "number");
+  assert.strictEqual(doc.reason, expectedReason);
   assert.ok(Array.isArray(doc.requests));
   return { res, doc };
 }
@@ -439,10 +440,10 @@ describe("REGRESSION S10B: pairing --json lists the local hub's pending pairing 
   });
 
   test("the JSON shape and the schema name are stable, and the help text lists the verb", async () => {
-    // With no local hub the envelope is identical, just disconnected — exit 0 like the other
-    // snapshots, never a crash.
+    // With no local hub the envelope is identical, just disconnected — exit 3 with a stable
+    // reason, never a crash and never a silent "no requests".
     const noHubDir = mkTmp("s10b-nohub-");
-    const noHubRes = await pairingSnapshot(noHubDir);
+    const noHubRes = await pairingSnapshot(noHubDir, { expectedExit: 3, expectedReason: "no-hub" });
     assert.strictEqual(noHubRes.doc.connected, false);
     assert.strictEqual(noHubRes.doc.ok, false);
     assert.match(String(noHubRes.doc.error), /no local hub answered/);

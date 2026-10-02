@@ -136,12 +136,12 @@ active** — the card is a projection of `linkState()`, which returns `off`, `st
 `--verbose` adds the raw device principal, device SPKI, agent instance uuid, room id and
 the config path. On the CLI, `--json` emits the S5a snapshot `omp-link.status`: the legacy
 `{version, ompDir, config, localHub, serve}` fields plus the live hub data (`connected`,
-`hub` — role, roomId, terminalName, principalId, fingerprint, holdEvery, `listen` (the
-concrete addresses the hub bound, `["127.0.0.1"]` for a loopback hub), `peersCount`,
-`threads` and `heldCount`) asked of the local hub over the sibling RPC, and `error` when
-the snapshot could not be taken.
+`ok`, `reason` (null, or `"no-hub"` when nothing answered), `hub` — role, roomId,
+terminalName, principalId, fingerprint, holdEvery, `listen` (the concrete addresses the hub
+bound, `["127.0.0.1"]` for a loopback hub), `peersCount`, `threads` and `heldCount`) asked
+of the local hub over the sibling RPC, and `error` when the snapshot could not be taken.
 
-Refuses nothing. Works with the link off.
+Exits `3` (`UNAVAILABLE`) when no local hub answered and `4` (`REFUSED`) when the hub refused the sibling ask, in both `--json` and card mode. Works with the link off.
 
 ### on
 
@@ -250,7 +250,13 @@ From a terminal, `omp-link peers [--json]` asks the **local** hub for the same r
 RPC (S5a snapshot `omp-link.peers`). It is a sibling ask: a non-sibling caller is refused
 and the refusal is audited, exactly like the `thread_*` owner actions. The snapshot lists
 names, workspaces and principals; `--json` also carries `schema`, `schemaVersion`, `ts`,
-`connected` and `error`. With no usable hub it prints `{connected: false, error}` and exits 0.
+`connected`, `ok`, `reason` and `error`. Connections whose verified principal is the hub's
+own device (the CLI's own `omp-link-cli-<pid>` polls) are marked ephemeral by the hub and
+never listed, so an in-flight `omp-link` invocation on the same machine does not show up as
+a peer — but a different device that *chooses* a `omp-link-cli-…` name stays visible, so
+nothing can hide itself by its name. With no usable hub it prints
+`{connected:false, ok:false, reason:"no-hub", error}` and exits `3` — never a silent
+empty roster.
 
 ### held
 
@@ -266,23 +272,24 @@ Messages held for the owner (1); decide with omp-link release <id> or omp-link d
 ```
 
 Refuses every caller that is not a terminal of the hub's own device; the refusal is audited
-`authorization_denied` with the action named.
+`authorization_denied` with the action named. With no hub it exits `3` and the `--json`
+snapshot says `connected:false, ok:false, reason:"no-hub"`, like the other read verbs.
 
 ### release
 
 S4's owner approve: `omp-link release <held-id>` (or `/link release <id>`) tells the hub to
 deliver a held message to its recipient. The message is re-minted under a fresh id and
 dispatched exactly once; the pair keeps its count. With the hub up it is a sibling RPC
-(`thread_release`) and any other caller is refused and audited. `--json` prints
-`{ts, connected, ok, id, error}`. A write that cannot happen exits 3 (no hub) or 4
-(refused/unknown id).
+(`thread_release`) and any other caller is refused and audited. `--json` prints the common
+write envelope `{schema: "omp-link.write", schemaVersion: 1, ts, connected, ok, error}`
+plus `{id}`. A write that cannot happen exits 3 (no hub) or 4 (refused/unknown id).
 
 ### resume
 
 S4's owner resume: `omp-link resume <pairA> <pairB>` (or `/link resume <pairA> <pairB>`)
 un-stops a thread stopped by a `deny` or by the 50-message stop, order-insensitive; a held
 message left in the pair is released first. Sibling RPC `thread_resume`, owner-gated like
-`release`.
+`release`; `--json` prints the same write envelope plus `{pair}`.
 
 ### invite
 
@@ -301,8 +308,10 @@ A joiner admitted by invite gets **message-only rights** (`NO_PERMISSIONS` + `me
 confirmation on the hub side, so the least privilege it can grant is the one granted.
 
 From a terminal the invite is a sibling RPC (`invite_create`) on the local hub; `--json`
-prints exactly `{code, expires_at}` for EMBER. The SAS words never leave the local terminal
-and never appear in any `--json` output.
+prints the write envelope `{schema: "omp-link.write", schemaVersion: 1, ts, connected,
+ok, error}` plus `{code, expiresAt}` for EMBER, with `expires_at` kept as the deprecated
+alias of `expiresAt`. The SAS words never leave the local terminal and never appear in any
+`--json` output.
 
 Invite submissions are rate limited to 5 per minute per address (`4429`, audited
 `pairing_rate_limited`).
@@ -320,7 +329,8 @@ expires nothing; `accept <id> <code>` and `deny <id>` are the decisions. From a 
 `id`, `deviceName`, `fingerprint` (short form), `sas`, `requested`, `expiresAt`) over the
 sibling RPC, and is answered only for a terminal of the hub's own device — the same gate
 as `accept`/`deny`, and any other caller is refused and audited. With no hub it prints
-`{connected:false, error}` and exits 0, like the other snapshots.
+`{connected:false, ok:false, reason:"no-hub", error}` and exits `3`, like the other
+snapshots.
 
 ### accept
 
@@ -350,8 +360,8 @@ id is a **held message id** (a uuid) — S4's owner deny: the hub stops the pair
 auditing `message_denied` and `thread_stopped`.
 
 From a terminal both halves are sibling RPCs (`pairing_deny` / `thread_deny`); `--json`
-adds `kind: "pairing" | "thread"`. Any caller that is not a terminal of the hub's own
-device is refused and audited.
+adds `kind: "pairing" | "thread"` to the common write envelope. Any caller that is not a
+terminal of the hub's own device is refused and audited.
 
 ### send
 
@@ -362,17 +372,17 @@ also enforced here) and counts as the owner's word for S4's `sinceOwner` — a h
 not reset by it, but the owner-sent frame resets the pair's counter.
 
 Refuses on a non-owner terminal / non-sibling, refuses an unresolvable `to`, and exits 3
-(no hub) or 4 (refused) when the write cannot happen. `--json` prints
-`{ts, connected, ok, to, delivered, error}`.
+(no hub) or 4 (refused) when the write cannot happen. `--json` prints the common write
+envelope plus `{to, delivered}`.
 
 ### revoke
 
 `omp-link revoke <principal>` (or `/link revoke <device>`) removes a paired device:
 drops its exec grants, disconnects a live connection (close `4403`), unlinks the record
 (`device_revoked` audited), and re-pairs only with a fresh SAS. From a terminal the action
-is a sibling RPC (`device_revoke`) on the local hub. In the agent, `revoke` with no
-argument still revokes every live grant and leaves pairings alone; the terminal verb needs
-one argument.
+is a sibling RPC (`device_revoke`) on the local hub, answered with the common write
+envelope plus `{principal, revoked}`. In the agent, `revoke` with no argument still revokes
+every live grant and leaves pairings alone; the terminal verb needs one argument.
 
 ### devices
 
@@ -658,6 +668,11 @@ CLI only (`EXIT` in the registry). The `/link` surface has no exit code; it noti
 | 2 | `USAGE` | Caller's fault: unknown command, unknown flag, bad arity, wrong surface |
 | 3 | `UNAVAILABLE` | A required runtime, binary or state directory is missing |
 | 4 | `REFUSED` | Refused on purpose: ownership unproven, confirmation withheld |
+
+The read verbs (`status`, `peers`, `held`, `pairing`, `devices`) exit `3` (`UNAVAILABLE`)
+when no local hub answered the probe — an absent hub is not a successful empty read. Their
+`--json` says `connected:false, ok:false, reason:"no-hub"` in that case, so EMBER branches
+on `connected`/`ok` and the stable `reason`, never on the exit code alone.
 
 `omp-link doctor` returns `3` when Node is older than 18, `0` otherwise. A launcher
 invocation exits with the agent process's own code.

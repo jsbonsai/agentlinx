@@ -215,15 +215,25 @@ describe("REGRESSION S5B: write verbs on the local hub (release/deny/resume/invi
     if (root && fs.existsSync(root)) fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test("invite --json prints exactly {code, expires_at}; the human line names the join form", async () => {
+  test("invite --json prints the write envelope plus {code, expiresAt} with expires_at as alias", async () => {
     const res = await runCli(serveDir, ["invite", "--json"]);
     assert.strictEqual(res.code, 0, res.stderr);
     const doc = JSON.parse(res.stdout);
-    assert.deepStrictEqual(Object.keys(doc).sort(), ["code", "expires_at"], JSON.stringify(doc));
+    assert.deepStrictEqual(
+      Object.keys(doc).sort(),
+      ["code", "connected", "error", "expiresAt", "expires_at", "ok", "schema", "schemaVersion", "ts"],
+      JSON.stringify(doc),
+    );
+    assert.strictEqual(doc.schema, "omp-link.write");
+    assert.strictEqual(doc.schemaVersion, 1);
+    assert.strictEqual(doc.connected, true);
+    assert.strictEqual(doc.ok, true);
+    assert.strictEqual(doc.error, null);
     assert.match(doc.code, /^[0-9a-f]{64}$/);
     const now = Date.now();
-    assert.ok(doc.expires_at > now + 4 * 60_000, "the invite must be valid for ~5 minutes");
-    assert.ok(doc.expires_at <= now + 6 * 60_000, "the invite must not outlive ~5 minutes");
+    assert.strictEqual(doc.expiresAt, doc.expires_at, "expires_at is the deprecated alias");
+    assert.ok(doc.expiresAt > now + 4 * 60_000, "the invite must be valid for ~5 minutes");
+    assert.ok(doc.expiresAt <= now + 6 * 60_000, "the invite must not outlive ~5 minutes");
     // The human card prints the paste line in the CLI's own verb.
     const human = await runCli(serveDir, ["invite"]);
     assert.strictEqual(human.code, 0, human.stderr);
@@ -398,6 +408,8 @@ describe("REGRESSION S5B: write verbs on the local hub (release/deny/resume/invi
     const res = await runCli(serveDir, ["release", heldId, "--json"]);
     assert.strictEqual(res.code, 0, res.stderr);
     const doc = JSON.parse(res.stdout);
+    assert.strictEqual(doc.schema, "omp-link.write");
+    assert.strictEqual(doc.schemaVersion, 1);
     assert.strictEqual(doc.ok, true);
     assert.strictEqual(doc.error, null);
     assert.strictEqual(doc.id, heldId);
@@ -606,7 +618,7 @@ describe("REGRESSION S5B: with no local hub the write verbs fail loudly (exit 3)
     for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
-  test("release, deny, resume, invite, accept, revoke and send print {connected:false, error} and exit 3", async () => {
+  test("release, deny, resume, invite, accept, revoke and send print {connected:false, ok:false} and exit 3, with the write schema", async () => {
     const cases = [
       ["release", ["some-id"]],
       ["deny", ["some-id"]],
@@ -620,6 +632,8 @@ describe("REGRESSION S5B: with no local hub the write verbs fail loudly (exit 3)
       const res = await runCli(dir, [verb, ...args, "--json"]);
       assert.strictEqual(res.code, 3, `${verb}: ${res.stderr}`);
       const doc = JSON.parse(res.stdout);
+      assert.strictEqual(doc.schema, "omp-link.write", `${verb} schema`);
+      assert.strictEqual(doc.schemaVersion, 1, `${verb} schemaVersion`);
       assert.strictEqual(doc.connected, false);
       assert.strictEqual(doc.ok, false);
       assert.match(doc.error, /no local hub answered/);

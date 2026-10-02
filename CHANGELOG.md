@@ -24,6 +24,27 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   `listening on the LAN: anyone on this network can try to pair`. Previously a bare `lan`
   mode bound `0.0.0.0` — every interface — with only the loopback notice to warn anyone.
 
+- **The read verbs are honest about "no hub" (EMBER CLI contract).** `status`, `peers`,
+  `held`, `pairing` and `devices` exit `3` (`UNAVAILABLE`) when no local hub answered the
+  probe, never `0` — an absent hub is no longer read as "no holds / no requests". Their
+  `--json` output adds two stable fields to the existing envelope: `ok` (the sibling RPC
+  verdict) and `reason` (`"no-hub"`, or `null` when a hub answered). EMBER branches on
+  `connected`/`ok`/`reason`, never on the exit code.
+- **Only verified local siblings are ephemeral in the roster.** The CLI's transient poll
+  connections name themselves `omp-link-cli-<pid>`, and the hub marks a connection
+  `ephemeral` only when its verified principal is the hub's own device — the same check
+  that admits a sibling with full permissions — never by the name it chose. `snapshotPeers`
+  filters those out, so a concurrent `omp-link` invocation on this machine never shows up in
+  another invocation's peer list, while a different device that *calls itself*
+  `omp-link-cli-…` stays visible.
+- **Write-verb JSON is version-pinned.** Every sibling-RPC write verb (`release`, `deny`,
+  `resume`, `invite`, `accept`, `revoke`, `send`) now emits `schema: "omp-link.write"` and
+  `schemaVersion: 1` in its `--json` envelope, the same way the read snapshots are pinned.
+- **`invite --json` carries the write envelope and the new canonical key.** Success now
+  prints `{schema, schemaVersion, ts, connected, ok, error, code, expiresAt, expires_at}`;
+  `ok` was previously absent on success, and `expires_at` is kept as the deprecated alias of
+  `expiresAt`.
+
 
 - **`omp-link pairing` shows the hub's pending pairing requests before a decision (S10b).**
   `pairing [--json]` is a read snapshot (schema `omp-link.pairing`, `schemaVersion` 1):

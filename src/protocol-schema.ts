@@ -11,6 +11,8 @@ export interface TerminalEntry {
   workspaceLabel?: string;
   status?: string;
   isSelf?: boolean;
+  /** Verified local-sibling connection (same device as the publishing hub); hide from room views. */
+  ephemeral?: boolean;
 }
 
 export const PROTOCOL_VERSION = 5;
