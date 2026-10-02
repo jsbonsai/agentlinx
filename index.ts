@@ -67,7 +67,7 @@ import {
 } from "./src/audit.js";
 import {
   loadConfig,
-  saveConfig,
+  updateConfig,
   resolveCurrentRoom,
   getTimings,
   resolveBindPlan,
@@ -334,10 +334,12 @@ export default function (pi: ExtensionAPI) {
   function rememberRoom(room: RoomRecord): void {
     const fresh = loadConfig();
     if (fresh.warning) configLoadWarning = fresh.warning;
-    const rooms = (fresh.config.rooms || []).filter((r) => r.roomId !== room.roomId);
-    rooms.push(room);
+    updateConfig((config) => {
+      const rooms = (config.rooms || []).filter((r) => r.roomId !== room.roomId);
+      rooms.push(room);
+      return { rooms, currentRoomId: room.roomId };
+    });
     currentRoom = room;
-    saveConfig({ rooms, currentRoomId: room.roomId });
   }
 
   function linkState(): LinkState {

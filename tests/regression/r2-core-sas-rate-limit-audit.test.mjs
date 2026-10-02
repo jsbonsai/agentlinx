@@ -45,9 +45,11 @@ describe("REGRESSION r2-core RL1: the SAS-path pairing limit is audited", () => 
 
   test("an unpaired hello past the SAS budget closes 4429 and leaves a pairing_rate_limited record", async () => {
     // Spend this address's SAS budget up front; ten real pairing attempts would only fill the
-    // pending queue with the same outcome.
+    // pending queue with the same outcome. The loopback class is one source: every local
+    // (127.0.0.1/::1) attempt is metered under the single "loopback" key (L3), so a flood from
+    // one local process cannot split across addresses.
     const now = Date.now();
-    hub.pairingRateMap.set("127.0.0.1", Array.from({ length: 10 }, () => now));
+    hub.pairingRateMap.set("loopback", Array.from({ length: 10 }, () => now));
 
     const identity = getOrCreateDeviceIdentity(mkTmp("r2-rl-peer-"));
     const result = await new Promise((resolve) => {

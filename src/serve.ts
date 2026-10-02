@@ -20,7 +20,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { EXIT, getVersion } from "./command-registry.mjs";
-import { getTimings, loadConfig, saveConfig, type NetworkMode } from "./config.js";
+import { getTimings, loadConfig, updateConfig, type NetworkMode } from "./config.js";
 import { DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
 import { atomicWriteSecureFile, getOmpDir, getOrCreateDeviceIdentity } from "./identity.js";
 import { closeAuditLog, setAuditAgentInstanceId } from "./audit.js";
@@ -88,6 +88,14 @@ const HARD_EXIT_MS = 10_000;
 const MAX_NAME_BASE_LENGTH = 59;
 
 export async function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
+  // Module-scoped paths (the audit log in `src/audit.ts`) resolve through `getOmpDir()`, which
+  // reads `process.env.OMP_DIR` — not through `options.customOmpDir`. Point the whole process
+  // at the requested state root before anything resolves a path, so `serve --omp-dir` moves the
+  // audit log with everything else instead of leaving it under the default dir (L7). The flag
+  // wins over an ambient OMP_DIR, exactly as it wins over every other channel.
+  if (options.customOmpDir && process.env.OMP_DIR !== options.customOmpDir) {
+    process.env.OMP_DIR = options.customOmpDir;
+  }
   const ompDir = options.customOmpDir || getOmpDir();
   const timings = getTimings(options.customOmpDir);
   const pidFile = path.join(ompDir, "serve.pid");
@@ -300,20 +308,22 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   // Like `/link create`, the served room becomes the machine's remembered current room: both
   // local attach paths (`/link on`, the MCP attach) resume it, and the next `serve --room`
   // with the same label reuses its id. Best-effort: failing to remember must not take a
-  // listening hub down, and reloading inside the lock-free write avoids racing a sibling.
+  // listening hub down, and the merge runs under the paired-store lock so a sibling's room
+  // list (a concurrent `/link create`) is not overwritten with a stale copy (L6).
   const hostIp = hubAdvertisedHost(node);
   try {
-    const reloaded = loadConfig(options.customOmpDir);
-    const rooms = (reloaded.config.rooms || []).filter((r) => r.roomId !== node.roomId);
-    rooms.push({
-      roomId: node.roomId,
-      label: room,
-      hubPrincipalId: node.identity.principalId,
-      hubFingerprint: node.identity.fingerprint,
-      endpoint: `${hostIp}:${node.port}`,
-      lastJoinedAt: Date.now(),
-    });
-    saveConfig({ rooms, currentRoomId: node.roomId }, options.customOmpDir);
+    updateConfig((fresh) => {
+      const rooms = (fresh.rooms || []).filter((r) => r.roomId !== node.roomId);
+      rooms.push({
+        roomId: node.roomId,
+        label: room,
+        hubPrincipalId: node.identity.principalId,
+        hubFingerprint: node.identity.fingerprint,
+        endpoint: `${hostIp}:${node.port}`,
+        lastJoinedAt: Date.now(),
+      });
+      return { rooms, currentRoomId: node.roomId };
+    }, options.customOmpDir);
   } catch (err) {
     note(`could not remember the room in link.json: ${err instanceof Error ? err.message : String(err)}`);
   }

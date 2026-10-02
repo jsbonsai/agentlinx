@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { appendAuditLog } from "./audit.js";
+import { appendAuditLog, type AuditEventType } from "./audit.js";
 
 export interface DevicePermissions {
   observe: boolean;
@@ -530,59 +530,114 @@ function archiveBrokenIdentity(identityDir: string, keyPath: string, certPath: s
   });
 }
 
+interface PrivateDirectoryCheck {
+  /** What the directory holds, for operator-facing refusal messages. */
+  purpose: string;
+  /** One sentence on the consequence of a foreign owner, appended to the refusal. */
+  exposure: string;
+  foreignOwnerType: AuditEventType;
+  tightenedType: AuditEventType;
+  /** False on the audit open path, whose own append would recurse into the open. */
+  emitAudit?: boolean;
+}
+
 /**
- * The identity directory holds this device's private key. `OMP_DIR` is honoured unconditionally
- * and the runbook tells people to point it at a scratch path, so a directory owned by another
- * local user is reachable by accident — and whoever owns it can pre-plant a keypair that this
- * hub then serves TLS under while the attacker holds the private half. Ownership is the check
- * that matters; a mode looser than 0700 is tightened, and refused when it cannot be.
+ * Ownership/mode rule for every private directory the node trusts. `OMP_DIR` is honoured
+ * unconditionally and the runbook tells people to point it at a scratch path, so a directory
+ * owned by another local user is reachable by accident — and whoever owns it can pre-plant a
+ * keypair this device would serve TLS under, a paired-devices store, or an audit log whose
+ * appends are then the attacker's choice of record. Ownership is the check that matters; a
+ * mode looser than 0700 is tightened, and refused when it cannot be. Nothing is written into
+ * a foreign-owned directory.
  */
-function ensureIdentityDirIsPrivate(identityDir: string): void {
-  if (!fs.existsSync(identityDir)) {
-    fs.mkdirSync(identityDir, { recursive: true, mode: 0o700 });
+function ensurePrivateDirectory(dir: string, check: PrivateDirectoryCheck): void {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   const getuid = process.getuid;
   if (typeof getuid !== "function") return; // No uid model (Windows): nothing to compare against.
   const uid = getuid.call(process);
 
-  let stat = fs.statSync(identityDir);
+  let stat = fs.statSync(dir);
   if (stat.uid !== uid) {
-    appendAuditLog({
-      type: "identity_dir_foreign_owner",
-      timestamp: Date.now(),
-      path: identityDir,
-      ownerUid: stat.uid,
-      expectedUid: uid,
-    });
+    if (check.emitAudit !== false) {
+      appendAuditLog({
+        type: check.foreignOwnerType,
+        timestamp: Date.now(),
+        path: dir,
+        ownerUid: stat.uid,
+        expectedUid: uid,
+      });
+    }
     throw new Error(
-      `Refusing to use the device identity in ${identityDir}: it is owned by uid ${stat.uid}, not `
-      + `uid ${uid}. Another local user could plant the private key this device would serve TLS `
-      + `under. Point OMP_DIR at a directory you own.`,
+      `Refusing to use ${check.purpose} in ${dir}: it is owned by uid ${stat.uid}, not `
+      + `uid ${uid}. ${check.exposure} Point OMP_DIR at a directory you own.`,
     );
   }
 
   if ((stat.mode & 0o077) !== 0) {
     const previousMode = (stat.mode & 0o777).toString(8);
-    try { fs.chmodSync(identityDir, 0o700); } catch {}
-    stat = fs.statSync(identityDir);
+    try { fs.chmodSync(dir, 0o700); } catch {}
+    stat = fs.statSync(dir);
     if ((stat.mode & 0o077) !== 0) {
       throw new Error(
-        `Refusing to use the device identity in ${identityDir}: mode 0${(stat.mode & 0o777).toString(8)} `
-        + `leaves the private key reachable by other local users and it could not be tightened to 0700.`,
+        `Refusing to use ${check.purpose} in ${dir}: mode 0${(stat.mode & 0o777).toString(8)} `
+        + `leaves it reachable by other local users and it could not be tightened to 0700.`,
       );
     }
-    appendAuditLog({
-      type: "identity_dir_permissions_tightened",
-      timestamp: Date.now(),
-      path: identityDir,
-      previousMode: `0${previousMode}`,
-    });
+    if (check.emitAudit !== false) {
+      appendAuditLog({
+        type: check.tightenedType,
+        timestamp: Date.now(),
+        path: dir,
+        previousMode: `0${previousMode}`,
+      });
+    }
   }
+}
+
+function ensureIdentityDirIsPrivate(identityDir: string): void {
+  ensurePrivateDirectory(identityDir, {
+    purpose: "the device identity",
+    exposure: "Another local user could plant the private key this device would serve TLS under.",
+    foreignOwnerType: "identity_dir_foreign_owner",
+    tightenedType: "identity_dir_permissions_tightened",
+  });
+}
+
+/** The state root checked like the identity directory, before anything is written into it. */
+export function ensurePrivateStateDirectory(stateDir: string): void {
+  ensurePrivateDirectory(stateDir, {
+    purpose: "the state directory",
+    exposure: "Another local user could plant the device key, paired-device records or the audit "
+      + "log this hub would then trust.",
+    foreignOwnerType: "private_dir_foreign_owner",
+    tightenedType: "private_dir_permissions_tightened",
+  });
+}
+
+/**
+ * Audit-log and journal directories, checked when their append descriptor first opens: a log a
+ * foreign user can write is a redirect, not a record (L5). `emitAudit` is off only for the
+ * audit log's own open path, where appending an audit line would recurse into the open it is
+ * still performing; the refusal still throws, and the caller's status surfaces it.
+ */
+export function ensurePrivateLogDirectory(logDir: string, purpose: string, emitAudit = true): void {
+  ensurePrivateDirectory(logDir, {
+    purpose,
+    exposure: "Another local user could read every decision this log records, or redirect its writes.",
+    foreignOwnerType: "private_dir_foreign_owner",
+    tightenedType: "private_dir_permissions_tightened",
+    emitAudit,
+  });
 }
 
 export function getOrCreateDeviceIdentity(customOmpDir?: string): DeviceIdentity {
   const baseDir = customOmpDir || getOmpDir();
+  // The root first: a foreign owner could pre-plant the identity files, the paired store or
+  // the audit log this device would then trust (L5).
+  ensurePrivateStateDirectory(baseDir);
   const identityDir = path.join(baseDir, "identity");
   const certPath = path.join(identityDir, "device-cert.pem");
   const keyPath = path.join(identityDir, "device-key.pem");

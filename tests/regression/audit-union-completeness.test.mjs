@@ -76,6 +76,20 @@ describe("REGRESSION R75: AuditEventType really is the closed union the docs cla
     [...unionSrc.matchAll(/^\s*\|\s*"([a-z0-9_]+)"/gm)].map((m) => m[1]),
   );
 
+  /**
+   * Types emitted through `ensurePrivateDirectory` (src/identity.ts), which dispatches on the
+   * caller's option (`type: check.foreignOwnerType`) rather than spelling a literal `type:` at
+   * the emit site, so no `type: "<t>"` literal exists in src/, any more than for the composed
+   * `${kind}_origin_mismatch` names. The literal `"<t>"` still appears at a call site that
+   * selects which event is emitted, which is what the allowlist proves.
+   */
+  const HELPER_EMITTED_TYPES = new Set([
+    "identity_dir_foreign_owner",
+    "identity_dir_permissions_tightened",
+    "private_dir_foreign_owner",
+    "private_dir_permissions_tightened",
+  ]);
+
   test("the union is non-trivial and every member is unique", () => {
     assert.ok(declared.size >= 40, `union has only ${declared.size} members`);
     const raw = [...unionSrc.matchAll(/^\s*\|\s*"([a-z0-9_]+)"/gm)].map((m) => m[1]);
@@ -126,13 +140,26 @@ describe("REGRESSION R75: AuditEventType really is the closed union the docs cla
       "identity_pair_archived",
       "identity_dir_foreign_owner",
       "identity_dir_permissions_tightened",
+      "private_dir_foreign_owner",
+      "private_dir_permissions_tightened",
       "paired_store_lock_broken",
       "paired_store_lock_timeout",
       "device_removal_refused",
     ]) {
       assert.ok(declared.has(t), `${t} must be a declared AuditEventType`);
+      // The rule: a declared type must be EMITTED, spelled `type: "<t>"` at a call site. The
+      // only exceptions are next to it in HELPER_EMITTED_TYPES, which can prove nothing better
+      // than their literal name reaching a call site — a new helper-emitted type must earn an
+      // allowlist entry, not a weakening of this check.
+      const emittedAsLiteral = sources.some(({ text }) => text.includes(`type: "${t}"`));
+      // A helper-emitted type must reach a real call site as a `…Type: "<t>"` argument (for
+      // example `foreignOwnerType: "private_dir_foreign_owner"` in identity.ts); the union's own
+      // `| "<t>"` declaration in audit.ts does not match this shape, so it cannot satisfy it.
+      const helperArg = new RegExp(`[A-Za-z]+Type:\\s*"${t}"`);
+      const emittedViaHelper = HELPER_EMITTED_TYPES.has(t)
+        && sources.some(({ text }) => helperArg.test(text));
       assert.ok(
-        sources.some(({ text }) => text.includes(`type: "${t}"`)),
+        emittedAsLiteral || emittedViaHelper,
         `${t} is declared but nothing emits it — the union must not invent events either`,
       );
     }

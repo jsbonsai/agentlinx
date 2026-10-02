@@ -61,7 +61,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { atomicWriteSecureFile, getOmpDir } from "./identity.js";
+import { atomicWriteSecureFile, getOmpDir, withPairedStoreLock } from "./identity.js";
 
 /** Bumped only for a change no forward-compatible read can absorb. */
 export const CONFIG_SCHEMA_VERSION = 1;
@@ -643,8 +643,21 @@ export function loadConfig(customOmpDir?: string): LoadedConfig {
 /**
  * Merge `partial` over what is on disk and write it back atomically at 0600. Read-modify-write:
  * the caller supplies only the keys it owns, and unknown keys survive.
+ *
+ * The whole read-modify-write runs under the same cross-process lock the paired store uses: two
+ * sibling terminals writing `link.json` at once otherwise each write back their own stale
+ * superset and the later one silently drops the earlier one's room. A merge whose input must be
+ * the freshest read (a room list being appended to) should go through `updateConfig` instead.
  */
 export function saveConfig(partial: Partial<LinkConfig>, customOmpDir?: string): void {
+  const baseDir = customOmpDir || getOmpDir();
+  withPairedStoreLock(baseDir, () => {
+    saveConfigUnlocked(partial, customOmpDir);
+  });
+}
+
+/** The locked half of `saveConfig`; only `updateConfig` calls it outside `saveConfig` itself. */
+function saveConfigUnlocked(partial: Partial<LinkConfig>, customOmpDir?: string): void {
   const file = configPathFor(customOmpDir);
   const onDisk = loadConfig(customOmpDir);
   // Never LOWER the declared version. Documented rule 4 says a newer file is preserved rather
@@ -665,6 +678,23 @@ export function saveConfig(partial: Partial<LinkConfig>, customOmpDir?: string):
   };
   atomicWriteSecureFile(file, JSON.stringify(merged, null, 2) + "\n");
   timingsCache.delete(file);
+}
+
+/**
+ * Read-modify-write under the same cross-process lock: `fn` receives the freshest on-disk
+ * config and returns the keys to write. The merge that matters is the room list — `serve`'s
+ * startup merge and a sibling's `/link create` must each compute from the read the lock
+ * serialises, or the later writer replaces the earlier one's room with its stale copy (L6).
+ */
+export function updateConfig(
+  fn: (config: LinkConfig) => Partial<LinkConfig>,
+  customOmpDir?: string,
+): void {
+  const baseDir = customOmpDir || getOmpDir();
+  withPairedStoreLock(baseDir, () => {
+    const config = loadConfig(customOmpDir).config;
+    saveConfigUnlocked(fn(config), customOmpDir);
+  });
 }
 
 /** The room `currentRoomId` points at, or null when it is unset or names a room that is gone. */

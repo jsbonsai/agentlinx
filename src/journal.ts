@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ensurePrivateLogDirectory } from "./identity.js";
 
 /**
  * The hub's per-pair thread journal. One JSONL line per chat/direct message the hub routes,
@@ -99,7 +100,27 @@ export class ThreadJournal {
     try {
       const dir = path.dirname(this.file);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const fd = fs.openSync(this.file, "a", 0o600);
+      // Same rule as the audit log: a foreign-owned journal directory is refused, and a
+      // journal path that is a symlink is never appended through (L5).
+      ensurePrivateLogDirectory(dir, "the journal");
+      try {
+        if (fs.lstatSync(this.file).isSymbolicLink()) {
+          throw new Error(
+            `Refusing to append to ${this.file}: it is a symbolic link. Move it aside or delete `
+            + "it so the journal is a regular file owned by this user.",
+          );
+        }
+      } catch (err) {
+        if ((err as { code?: string })?.code !== "ENOENT") throw err;
+      }
+      // O_NOFOLLOW closes the lstat-then-open window: a symlink swapped in after the check is
+      // refused by the open itself (ELOOP). Absent on Windows, where the uid checks also skip.
+      const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+      const fd = fs.openSync(
+        this.file,
+        fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_WRONLY | noFollow,
+        0o600,
+      );
       try {
         const st = fs.fstatSync(fd);
         this.size = st.size;

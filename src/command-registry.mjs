@@ -352,7 +352,7 @@ export const COMMANDS = Object.freeze([
   command({
     name: "serve",
     surface: "cli",
-    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--allow-any-interface]",
+    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]",
     summary: "Host a room from a shell with no agent attached (a headless hub)",
     details: [
       "Hosts the room: peers can join, pair and chat against it, and it answers",
@@ -370,6 +370,7 @@ export const COMMANDS = Object.freeze([
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
       flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10)", "n"),
       flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
+      flag("--omp-dir", "value", "State directory (default: the usual state dir, or $OMP_DIR)", "dir"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind, which answers on every interface"),
     ],
   }),

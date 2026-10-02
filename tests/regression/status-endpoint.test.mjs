@@ -160,13 +160,14 @@ describe("REGRESSION R64: /status is rate limited and reports the truth (F15)", 
 
   test("a spent pairing budget is reported as unavailable, and probing does not spend it", async () => {
     await withHub(async (hub, sockets) => {
-      // Ten real pairing attempts from this address exhausts the 10/min pairing limit.
+      // Ten real pairing attempts from this address exhaust the 10/min pairing limit; the
+      // per-source queue backstop (L3, max 5 pending) refuses the surplus, so only five queue.
       for (let i = 0; i < 10; i++) {
         const { ws } = startPairing(hub.port, `p${i}`);
         sockets.push(ws);
-        await pollUntil(() => hub.pendingPairRequests.size >= i + 1, 3_000);
       }
-      assert.ok(hub.pendingPairRequests.size >= 10, "test setup: pairing requests must be queued");
+      await pollUntil(() => hub.pendingPairRequests.size >= 5, 3_000);
+      assert.ok(hub.pendingPairRequests.size >= 5, "test setup: the per-source pending cap must be reached");
 
       const res = await getStatus(hub.port);
       assert.strictEqual(
@@ -177,9 +178,9 @@ describe("REGRESSION R64: /status is rate limited and reports the truth (F15)", 
 
       // Probing /status must not itself consume pairing budget: another 10 status reads leave
       // the pairing limiter exactly where it was.
-      const before = (hub.pairingRateMap.get("127.0.0.1") || []).length;
+      const before = (hub.pairingRateMap.get("loopback") || []).length;
       for (let i = 0; i < 10; i++) await getStatus(hub.port);
-      const after = (hub.pairingRateMap.get("127.0.0.1") || []).length;
+      const after = (hub.pairingRateMap.get("loopback") || []).length;
       assert.strictEqual(after, before, "a status read must not burn a pairing attempt");
     });
   });

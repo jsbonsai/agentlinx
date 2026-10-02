@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSy
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash, X509Certificate } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as https from "node:https";
@@ -714,6 +714,17 @@ function runShared(flags) {
   return EXIT.OK;
 }
 
+function identityFingerprintOf(certPem) {
+  try {
+    const cert = new X509Certificate(certPem);
+    const spki = cert.publicKey.export({ format: "der", type: "spki" });
+    const digest = createHash("sha256").update(spki).digest("hex").toUpperCase();
+    return digest.match(/.{2}/g).join(":");
+  } catch {
+    return null;
+  }
+}
+
 async function runDoctor(flags) {
   const ompDir = resolveOmpDir();
   const identityDir = join(ompDir, "identity");
@@ -731,6 +742,20 @@ async function runDoctor(flags) {
     } catch {}
     return { name, path: file, exists: mode !== null, mode };
   });
+
+  // The identity the local CLI presents as a sibling (L7): the same device certificate every
+  // terminal on this machine shares. Its fingerprint is the constant to compare against a serve
+  // started with a different --omp-dir — a mismatch shows up here before deploy.
+  const identityCert = join(identityDir, "device-cert.pem");
+  let identityFingerprint = null;
+  try {
+    if (existsSync(identityCert)) identityFingerprint = identityFingerprintOf(readFileSync(identityCert, "utf8"));
+  } catch {}
+  const identity = {
+    exists: existsSync(identityCert),
+    fingerprint: identityFingerprint,
+    certPath: identityCert,
+  };
 
   const symlinks = [
     join(homedir(), ".local", "bin", "omp-link"),
@@ -771,6 +796,7 @@ async function runDoctor(flags) {
     defaultNetworkMode: DEFAULT_NETWORK_MODE,
     networkModeSource: network.source === "default" ? "default" : (network.source === "link.json" ? "config" : "env"),
     identityFiles,
+    identity,
     symlinks,
     localHub: local.reachable
       ? {
@@ -809,6 +835,7 @@ async function runDoctor(flags) {
   for (const file of identityFiles) {
     emit(`    ${file.name}${" ".repeat(Math.max(1, 18 - file.name.length))}${file.exists ? `mode ${file.mode}` : "absent (created on first use)"}`);
   }
+  emit(`    sibling fp     ${report.identity.fingerprint ?? "absent (created on first CLI use)"}`);
   emit("");
   emit("  install links:");
   for (const link of symlinks) emit(`    ${link.state.padEnd(13)} ${link.path}${link.target ? ` -> ${link.target}` : ""}`);
@@ -1310,6 +1337,11 @@ async function runServe(flags) {
       port: port.value,
       allowAnyInterface: flags.allowAnyInterface === true,
       json: flags.json === true,
+      // --omp-dir wins over OMP_DIR (L7): a serve that forgets the dedicated state dir would
+      // mint a second identity under ~/.omp, and every sibling verb would then be a stranger.
+      customOmpDir: typeof flags.ompDir === "string" && flags.ompDir.trim()
+        ? flags.ompDir.trim()
+        : undefined,
     });
   } catch (err) {
     const code = err && typeof err.exitCode === "number"

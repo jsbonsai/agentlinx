@@ -246,6 +246,14 @@ const MAX_REFUSED_TRANSFER_IDS = 256;
 /** Ceiling on distinct rate-limit keys before stale buckets are swept. */
 const MAX_RATE_LIMIT_KEYS = 1024;
 
+/**
+ * One source — the local machine's loopback class, or one remote address — may hold at most
+ * this many pending pairing requests. Without it a single noisy process fills all 16 queue
+ * slots while the owner decides (L3): the backstop bounds its spam on the decision channel
+ * however fast it tries.
+ */
+const MAX_PAIRING_PENDING_PER_SOURCE = 5;
+
 // ── Liveness ──────────────────────────────────────────────────────────────────
 // Timings come from `getTimings(customOmpDir)` in src/config.ts — keys `heartbeatIntervalMs`
 // (15 s), `heartbeatMissesBeforeDrop` (2) and `clientHubSilenceTimeoutMs` (45 s). Nothing in
@@ -305,6 +313,19 @@ function safeGetOmpDir(): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * One pairing source per class: every loopback address (127.0.0.1, ::1) is the same local
+ * machine, so its attempts share one budget and can never be split across addresses or spent by
+ * (or spend) a remote address. Each remote address stays its own source (L3).
+ */
+function pairingSourceKey(address: string | undefined): string {
+  // A `::` bind reports an IPv4 client as `::ffff:a.b.c.d`; normalise it so a local process
+  // shares the loopback budget instead of getting a bucket of its own.
+  let a = address || "unknown";
+  if (a.toLowerCase().startsWith("::ffff:")) a = a.slice(7);
+  return a === "::1" || a === "localhost" || a.startsWith("127.") ? "loopback" : a;
 }
 
 function truncateCloseReason(reason: string): string {
@@ -445,6 +466,8 @@ export class LinkNode {
     hubNonce: string;
     sasCode: string;
     host: string;
+    /** The rate-budget class (loopback, or one remote address) this request counts under. */
+    sourceKey: string;
     createdAt: number;
     timer: NodeJS.Timeout;
     // Permission names the joining device asked for, if a future build lets it ask (S10b).
@@ -838,10 +861,13 @@ export class LinkNode {
           // Measured, not asserted. `pairingAvailable: true` was a literal that advertised an
           // availability independent of the pairing queue being full or this address's pairing
           // budget being spent — a probe could not tell a hub that would answer from one that
-          // would refuse, and the field existed only to be read.
+          // would refuse, and the field existed only to be read. The source key is the same the
+          // pairing gate uses, so the probe's answer matches the door it is probing.
+          const sourceKey = pairingSourceKey(req.socket?.remoteAddress);
           const pairingAvailable =
             this.pendingPairRequests.size < 16
-            && this.rateLimitHasHeadroom(this.pairingRateMap, req.socket?.remoteAddress, 10);
+            && this.countPendingPairingsForSource(sourceKey) < MAX_PAIRING_PENDING_PER_SOURCE
+            && this.rateLimitHasHeadroom(this.pairingRateMap, sourceKey, 10);
           res.writeHead(200, {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
@@ -1464,6 +1490,15 @@ export class LinkNode {
     return (map.get(safeKey) || []).filter((t) => now - t < windowMs).length < maxPerWindow;
   }
 
+  /** How many pending pairing requests this source holds (the queue backstop, L3). */
+  private countPendingPairingsForSource(sourceKey: string): number {
+    let n = 0;
+    for (const req of this.pendingPairRequests.values()) {
+      if (req.sourceKey === sourceKey) n++;
+    }
+    return n;
+  }
+
   /**
    * Rate limit for invite-secret submissions, on their own bucket, applied on every branch that
    * accepts one. Returns false (and has closed the socket) when the caller is over budget.
@@ -1497,10 +1532,13 @@ export class LinkNode {
     inviteSecret?: string,
     req?: any,
   ): void {
-    // Rate limit pairing attempts per IP (max 10/min). Audited like the invite bucket: a flood on
-    // the SAS path is the same "someone is working through addresses" signal, and a refusal that
-    // leaves no record tells the operator nothing happened.
-    if (!this.checkRateLimit(this.pairingRateMap, ctx.remoteAddress, 10)) {
+    // Rate limit pairing attempts per source (max 10/min): every loopback address is one class
+    // (the local machine), each remote address its own bucket, so one noisy local process can
+    // never spend a remote device's budget and vice versa (L3). Audited like the invite bucket:
+    // a flood on the SAS path is the same "someone is working through addresses" signal, and a
+    // refusal that leaves no record tells the operator nothing happened.
+    const sourceKey = pairingSourceKey(ctx.remoteAddress);
+    if (!this.checkRateLimit(this.pairingRateMap, sourceKey, 10)) {
       appendAuditLog({
         type: "pairing_rate_limited",
         timestamp: Date.now(),
@@ -1550,6 +1588,20 @@ export class LinkNode {
         this.broadcastTerminalList();
         return;
       }
+    }
+
+    // The queue backstop, checked before the global cap so one source cannot fill it: a noisy
+    // process holds at most MAX_PAIRING_PENDING_PER_SOURCE slots whatever its rate (L3).
+    if (this.countPendingPairingsForSource(sourceKey) >= MAX_PAIRING_PENDING_PER_SOURCE) {
+      appendAuditLog({
+        type: "pairing_rate_limited",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        remoteAddress: ctx.remoteAddress,
+        path: "queue",
+      });
+      closeSocket(socket, 4429, `Too many pending pairing requests from this source (maximum ${MAX_PAIRING_PENDING_PER_SOURCE})`);
+      return;
     }
 
     if (this.pendingPairRequests.size >= 16) {
@@ -1610,6 +1662,7 @@ export class LinkNode {
       hubNonce,
       sasCode,
       host: ctx.remoteAddress || "unknown",
+      sourceKey,
       createdAt: Date.now(),
       timer,
     });
@@ -1643,6 +1696,16 @@ export class LinkNode {
       && expected.length === given.length
       && crypto.timingSafeEqual(expected, given);
     if (!matches) {
+      // A wrong SAS over pair_verify is the peer working through codes: it must be on the
+      // oracle. Never the code itself — a guessed code is still a secret in play. The SAS is
+      // the only secret the peer sends, so a line naming the device and address costs nothing.
+      appendAuditLog({
+        type: "pairing_rejected_invalid_sas",
+        timestamp: Date.now(),
+        principalId: ctx.peerCert?.principalId ?? null,
+        remoteAddress: ctx.remoteAddress,
+        reason: "SAS verification mismatch on pair_verify",
+      });
       closeSocket(socket, 4403, "SAS verification mismatch");
     }
   }

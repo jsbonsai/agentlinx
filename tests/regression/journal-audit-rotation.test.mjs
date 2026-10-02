@@ -194,29 +194,20 @@ describe("the hub journal rotates at a size cap, keeping 3 files, 0600, in place
     journal.close();
   });
 
-  test("rotation renames the directory entry and never follows a symlink", () => {
+  test("a symlinked journal path is refused, never appended through (L5)", () => {
     const dir = mkTmp("rot-symlink-");
     const file = path.join(dir, "j.jsonl");
     const target = path.join(dir, "real-target.jsonl");
     fs.writeFileSync(target, "");
     fs.symlinkSync(target, file);
-    const lineLen = Buffer.byteLength(JSON.stringify(journalEntry("s1")) + "\n");
-    const cap = lineLen * 3 + 7; // three lines fit; the fourth rotates, so the symlink is still main then
-    const journal = new ThreadJournal(file, cap);
+    const journal = new ThreadJournal(file, JOURNAL_MAX_BYTES);
 
-    journal.append(journalEntry("s1"));
-    journal.append(journalEntry("s2"));
-    journal.append(journalEntry("s3"));
-    assert.ok(fs.lstatSync(file).isSymbolicLink(), "setup: the main path is a symlink");
-    assert.ok(fs.statSync(file).size > 0, "appends must have gone through the symlink to the target");
-    const targetSizeBefore = fs.statSync(target).size;
-
-    journal.append(journalEntry("s4")); // crosses the cap → rotates, renaming the symlink entry away
-    assert.ok(fs.lstatSync(`${file}.1`).isSymbolicLink(), "the rotated entry is the symlink itself, not the target");
-    assert.ok(!fs.lstatSync(file).isSymbolicLink(), "the fresh main file is a regular file");
-    const mainLines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
-    assert.deepStrictEqual(mainLines.map((l) => JSON.parse(l).text), ["s4"], "the rotated-to line must land in the fresh main file");
-    assert.strictEqual(fs.statSync(target).size, targetSizeBefore, "the symlink target must not be touched by rotation");
+    // `open(path, "a")` would follow the symlink and append into its target; the lstat guard
+    // refuses instead, so a planted log path cannot silently receive the transcript.
+    assert.strictEqual(journal.append(journalEntry("s1")), false, "an append to a symlinked journal must be refused");
+    assert.match(journal.status().error, /symbolic link/, "the refusal must name the reason");
+    assert.ok(fs.lstatSync(file).isSymbolicLink(), "the symlink must be left in place, untouched");
+    assert.strictEqual(fs.statSync(target).size, 0, "nothing may land in the symlink's target");
     journal.close();
   });
 });

@@ -42,7 +42,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getOmpDir } from "./identity.js";
+import { ensurePrivateLogDirectory, getOmpDir } from "./identity.js";
 
 /**
  * Every event type emitted by this codebase, grouped by what it tells the reader.
@@ -100,6 +100,8 @@ export type AuditEventType =
   | "identity_pair_archived"
   | "identity_dir_foreign_owner"
   | "identity_dir_permissions_tightened"
+  | "private_dir_foreign_owner"
+  | "private_dir_permissions_tightened"
   | "paired_store_lock_broken"
   | "paired_store_lock_timeout"
   | "device_removal_refused"
@@ -242,12 +244,38 @@ function openAuditFd(file: string): number {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  const fd = fs.openSync(file, "a", 0o600);
+  // Same ownership/mode rule as the identity directory: a log directory a foreign user can
+  // write is a redirect, not a record (L5). A throw here is caught by `appendAuditLog`, which
+  // records it and keeps the log reportable as unwritable. Audits are off on this path: an
+  // event appended from inside the open would recurse into the very open it is part of.
+  ensurePrivateLogDirectory(dir, "the audit log", false);
+  // `open(path, "a")` follows a pre-existing symlink and appends into its target; refuse
+  // instead, so a planted log path cannot silently receive every decision this machine records.
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) {
+      throw new Error(
+        `Refusing to append to ${file}: it is a symbolic link. Move it aside or delete it so the `
+        + "audit log is a regular file owned by this user.",
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+  // `open` with O_NOFOLLOW: the lstat above gives the friendly refusal, but a symlink swapped
+  // in *after* it would still be followed by a plain `"a"` open — O_NOFOLLOW makes the open
+  // itself refuse (ELOOP) and closes the window. Absent on platforms without it (Windows): the
+  // lstat check is then the only guard, and the uid checks there already skip.
+  const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_WRONLY | noFollow,
+    0o600,
+  );
   // `open(..., 0o600)` sets the mode only when the file is CREATED. A log that already exists —
   // restored from a backup, made under a loose umask, left behind by an older build — keeps
   // whatever mode it had, and this file holds exec command text and every pairing and grant
-  // decision. The identity directory gets a full ownership and mode check
-  // (`ensureIdentityDirIsPrivate`); this one was getting nothing.
+  // decision. The state and log directories get the ownership/mode check
+  // (`ensurePrivateLogDirectory` above); the file itself gets one here.
   //
   // Tightened through the descriptor already held, so a symlink swap cannot redirect the chmod
   // to some other file. Failure is not fatal — the log may live on a filesystem without chmod —

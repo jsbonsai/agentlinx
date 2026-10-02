@@ -201,15 +201,19 @@ Refusal paths and what the peer learns:
 |---|---|---|
 | No code given to `approvePairing` | `pairing_rejected_missing_sas` | `pair_response{approved:false, reason:"Verification code required"}`, close `4403` |
 | Wrong code | `pairing_rejected_invalid_sas` | `pair_response{approved:false, reason:"Verification code did not match"}`, close `4403` |
+| Wrong code sent as `pair_verify` | `pairing_rejected_invalid_sas` (source `handleHubPairVerify`; never the code) | close `4403 SAS verification mismatch` |
 | `/link deny <id>` | `pairing_denied` | `reason: "Pairing request was denied by the host"`, close `4403` |
 | No exporter support | `pairing_aborted_no_channel_binding` | close `4409 Pairing unsupported on this runtime` |
 | `pairingWindowMs` elapsed (60 s by default) | — | close `4408 Pairing request timed out after <n>s` |
-| Peer sends a mismatched `pair_verify` | — | close `4403 SAS verification mismatch` |
 
-Rate limits protect the queue: 60 connections/min and 10 pairing attempts/min per IP
-(`4429`), invite submissions 5/min per IP on a bucket of their own (`4429 Invite rate limit
-exceeded`), pairing queue capped at 16 (`4429 Pairing queue full (maximum 16 requests)`). Both
-pairing limits audit `pairing_rate_limited`, with `path` `"sas"` or `"invite"`.
+Rate limits protect the queue: 60 connections/min, 10 pairing attempts/min per source, where a
+source is either the local machine (all loopback addresses are one class) or one remote address
+(`4429 Pairing rate limit exceeded`) — invite submissions 5/min per address on a bucket of their
+own (`4429 Invite rate limit exceeded`) — and the pairing queue is capped at 16
+(`4429 Pairing queue full (maximum 16 requests)`). As a backstop, one source may hold at most 5
+pending requests at once (`4429 Too many pending pairing requests from this source (maximum 5)`),
+so a single noisy process cannot fill the queue the owner decides on. All three pairing limits
+audit `pairing_rate_limited`, with `path` `"sas"`, `"invite"` or `"queue"`.
 
 **Two paths skip the SAS, both deliberately:**
 
@@ -344,7 +348,7 @@ Every event type, and what it tells you:
 | `pairing_approved` | `approvePairing` | A device was pinned. `permissions` is exactly what it got |
 | `pairing_denied` | `denyPairing` | You refused explicitly |
 | `pairing_rejected_missing_sas` | `approvePairing` | An approval was attempted with no code |
-| `pairing_rejected_invalid_sas` | `approvePairing` | **Investigate.** Wrong code — fat finger, or someone else answered |
+| `pairing_rejected_invalid_sas` | `approvePairing` / `handleHubPairVerify` | **Investigate.** Wrong code — fat finger, or someone else answered. `handleHubPairVerify` records the peer's address and never the code |
 | `pairing_aborted_no_channel_binding` | `initiatePairingForSocket` | Runtime cannot export keying material |
 | `paired_store_reset` | `loadPairedDevices` | Schema upgrade wiped the store; everyone re-pairs |
 | `device_revoked` | `revokeDevice` | Unpaired. `target` names it |
@@ -367,7 +371,7 @@ Every event type, and what it tells you:
 | `unexpected_handshake_frame` / `client_unexpected_handshake_frame` | Hub / client dispatcher | A handshake frame arrived on an authenticated connection |
 | `roster_update_rejected` | Client dispatcher | **Investigate.** A `status_update` carrying membership came from something other than this client's hub; membership is the hub's attestation alone |
 | `message_dispatch_failed` / `client_message_dispatch_failed` | Hub / client dispatcher | A frame threw while being handled; the connection survived, the message did not |
-| `pairing_rate_limited` | `initiatePairingForSocket` (`path: "sas"`, 10/min) / `enforceInviteRateLimit` (`path: "invite"`, 5/min) | Too many pairing attempts, or invite submissions, from one address in a minute; the socket was closed `4429`. A burst means someone is working through a list of addresses, or guessing invite secrets |
+| `pairing_rate_limited` | `initiatePairingForSocket` (`path: "sas"`, 10/min per source; loopback is one source) / `enforceInviteRateLimit` (`path: "invite"`, 5/min per address) / the queue backstop (`path: "queue"`, max 5 pending per source) | Too many pairing attempts, or invite submissions, from one address in a minute; the socket was closed `4429`. A burst means someone is working through a list of addresses, or guessing invite secrets |
 | `hub_claimed_known_identity_unverified` | `connectToHub` | **Investigate.** A host answered `server_hello{requiresPairing:false}` — "I already know this device" — but the SPKI it presented in this session is not one this machine has paired, not the pin you passed, and not this device's own. Nothing was joined, no record was written and no local hub succession was armed. `client_hello` had already gone out (display name, hostname, working directory; see `SECURITY.md` §8), and `inviteSecretSent` says whether it carried the invite secret too — if it did, treat that secret as exposed |
 | `hub_pin_not_tls_enforced` | `connectToHub` | Expected on a first join with a typed fingerprint. There is no stored certificate for that fingerprint yet, so `rejectUnauthorized` stays off and node never calls `checkServerIdentity`; the pin is enforced by the post-handshake check alone, which still refuses a substituted key (`hub_pin_mismatch`). Not written for a pin on this device's own certificate (sibling joins and succession). Seen on a *remembered* host, it means the stored certificate for that pin is missing |
 | `outbound_state_dir_refused` | `sendFile` | A send was refused because the source lives under the state directory (`paired-devices.json`, `audit.log`, `link.json`, the identity key). Nothing left this machine |
@@ -382,8 +386,10 @@ Every event type, and what it tells you:
 | `rpc_response_unresolvable_responder` / `compact_response_unresolvable_responder` / `file_ack_unresolvable_responder` | `originMatchesPending` | **Investigate.** A correlated response arrived and this machine could not resolve who was allowed to send it. Fails closed: the response is dropped rather than trusted |
 | `identity_claim_reclaimed` | `generateDeviceCertificate` (`src/identity.ts`) | A first-run identity claim was abandoned — its claimant is not running and never published a certificate — so this process removed the orphaned key and claimed the identity itself. `keyPath` and `reason` say which. Not the ordinary concurrent-start race, which leaves no line |
 | `identity_pair_archived` | `archiveBrokenIdentity` | A key/cert pair was unusable and was archived rather than left to fail every start. `reason` says why |
-| `identity_dir_foreign_owner` | `ensureIdentityDirIsPrivate` | **Investigate.** The identity directory is owned by another uid; omp-link refused to write to it |
-| `identity_dir_permissions_tightened` | `ensureIdentityDirIsPrivate` | The identity directory was group/world accessible and has been set back to `0700` |
+| `identity_dir_foreign_owner` | `ensurePrivateDirectory` (identity) | **Investigate.** The identity directory is owned by another uid; omp-link refused to write to it |
+| `identity_dir_permissions_tightened` | `ensurePrivateDirectory` (identity) | The identity directory was group/world accessible and has been set back to `0700` |
+| `private_dir_foreign_owner` | `ensurePrivateDirectory` (state root / log directories) | **Investigate.** The state root, `/journal` or a log directory is owned by another uid; omp-link refused to write into it |
+| `private_dir_permissions_tightened` | `ensurePrivateDirectory` (state root / journal) | The state root or a journal directory was group/world accessible and has been set back to `0700` |
 | `paired_store_lock_broken` | `withPairedStoreLock` | A stale `paired-devices.lock` was removed (its holder is gone). Routine after a crash; a burst means lock contention |
 | `paired_store_lock_timeout` | `withPairedStoreLock` | **Investigate.** The lock could not be acquired in time. The write **still went ahead, unserialised** — losing the lock must never lose a device — so a concurrent writer's change may have been overwritten. If a paired device vanished, look here first; `holderPid` names the other writer |
 | `device_removal_refused` | `removePairedDeviceResult` | An unpair removed nothing because the argument did not identify exactly one device: `reason` is `ambiguous` (it matched several — `matched` lists their principals) or `prefix-too-short`. `query` is what was asked. A device that simply is not paired is not audited |

@@ -119,7 +119,7 @@ same job before `omp-link` sees the arguments.
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
 | `cleanup` | cli | `cleanup [--apply]` | 0..0 | `--apply` | — |
-| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--allow-any-interface]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>`, `--allow-any-interface` | — |
+| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>`, `--omp-dir <dir>`, `--allow-any-interface` | — |
 | `help` | both | `help [command]` | 0..1 | — | `--help`, `-h` |
 | `update` | cli | `update` | 0..0 | — | — |
 | `version` | cli | `version` | 0..0 | — | `--version`, `-v` |
@@ -519,6 +519,15 @@ The `--json` report and the card both carry a `serve` block: the pid read from
 reach is measured, never claimed: the `tcp 9900` probe and `/status` answer say whether
 9900 is a hub, and `serve --port 0` may be listening elsewhere.
 
+The report also carries `identity` (`{exists, fingerprint, certPath}`), and the card
+prints the fingerprint under `identity:` as `sibling fp`: it is the device identity the
+CLI itself would present when it asks the local hub (the `OMP_DIR`-resolved state dir's
+`identity/device-cert.pem`). Comparing it with the identity a `serve --omp-dir <dir>`
+hosts under catches an `OMP_DIR` mismatch before deploy — the CLI verbs and `doctor`
+resolve their state dir from `OMP_DIR`; only `serve` takes `--omp-dir` (and `OMP_DIR`
+still works there, with the flag winning), so a serve whose jobs point somewhere else is
+a stranger to every owner verb.
+
 ### cleanup
 
 CLI only. Preview by default; `--apply` acts. Targets are limited to state this tool owns:
@@ -562,6 +571,7 @@ Flags (defaults from the registry):
 | `--name <name>` | `<hostname>-hub` | This hub's display name |
 | `--hold-every <n>` | `10` | Hold every n-th message of a thread for the owner; the 50th since the owner spoke stops the thread. A held message waits `holdExpiryMs` for the owner before it is denied as expired; `--json` reports each decision as `{event: "thread", kind, pair, id, from, to, chars}` — never the text |
 | `--port <n>` | `9900` (`0` binds a free port) | TCP port to listen on |
+| `--omp-dir <dir>` | the usual state dir, or `$OMP_DIR` | State directory. The pid file, the identity, `link.json`, the journal **and `audit.log`** all land here. The other CLI verbs and `doctor` resolve the state dir from `OMP_DIR` only (or the usual `~/.omp`/`~/.pi`); `serve` is the one verb that takes `--omp-dir`, and when both are given the flag wins over `OMP_DIR`. Every sibling verb the CLI runs must resolve to the same directory, or it creates a different identity and is not a sibling (`doctor` prints the fingerprint so a mismatch is caught before deploy) |
 | `--allow-any-interface` | off | Permit a `0.0.0.0`/`::` bind, which answers on every interface. Refused without it, and still prints the LAN warning |
 
 **Approves nothing.** A pairing request prints its 4-word code on stderr and expires

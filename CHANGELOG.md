@@ -8,6 +8,24 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **Private-directory rules cover the whole state root (hub hardening C7/L5).** The ownership
+  and `0700` check that guarded `<omp>/identity` now also guards the state root itself, the
+  `journal/` directory and the audit-log directory (a foreign owner could plant the device key,
+  the paired store or the log). A pre-existing symlink at the journal or audit-log path is
+  refused with a clear error instead of being appended through. New audit events:
+  `private_dir_foreign_owner`, `private_dir_permissions_tightened`.
+
+- **`serve --omp-dir <dir>` picks the state directory explicitly (hub hardening C10/L7).** The
+  pid file, identity, `link.json`, the journal and `audit.log` all live there (the flag points
+  the whole process at the dir, so no file is left behind under the default); `OMP_DIR` still
+  works and the flag wins. The other CLI verbs and `omp-link doctor` resolve the state dir from
+  `OMP_DIR`; `doctor` prints the resolved dir and the sibling identity fingerprint the CLI will
+  present, so a serve/CLI `OMP_DIR` mismatch is caught before deploy.
+
+- **A wrong `pair_verify` SAS is audited (hub hardening C11/L3).** `handleHubPairVerify` writes
+  `pairing_rejected_invalid_sas` (device principal, address, reason — never the code) before
+  closing `4403`, so working through codes shows up on the oracle.
+
 - **Journals and the audit log rotate (hub-growth fixes T5/T6).** The hub's per-room
   transcript `journal/<room>.jsonl` and `audit.log` now rotate in place once the active
   file reaches 20 MiB: `x` → `x.1` → `x.2` → `x.3`, the oldest dropped. Rotation happens
@@ -27,6 +45,19 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   `hub.listen`. `hub_started` audit entries carry the same list.
 
 ### Changed
+
+- **Pairing budgets are per source, and one source cannot fill the queue (hub hardening C9/L3).**
+  Every loopback address (`127.0.0.1`, `::1`) is one rate-limit class — the local machine — and
+  each remote address its own, so a noisy local process can never spend a remote device's budget
+  or split its own across addresses. A queue backstop refuses a source that already holds 5
+  pending requests (`4429 Too many pending pairing requests from this source (maximum 5)`,
+  audited `pairing_rate_limited` with `path: "queue"`), so one process cannot fill all 16 pairing
+  slots and spam the owner's decision channel.
+
+- **`link.json` writes are serialised (hub hardening C8/L6).** `saveConfig` and a new
+  `updateConfig` run the whole read-modify-write under the same cross-process lock as the paired
+  store, and `serve`'s startup room merge computes from the freshest read inside the lock — a
+  concurrent `/link create` from a sibling no longer loses a room to a stale superset.
 
 - **Exposure is a choice, at every surface (EMBER auth review).** The default bind stays
   `127.0.0.1` (loopback). `--network lan` without a named address now binds one concrete
