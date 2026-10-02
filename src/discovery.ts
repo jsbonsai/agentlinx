@@ -2,7 +2,7 @@ import * as dgram from "node:dgram";
 import * as os from "node:os";
 import * as https from "node:https";
 import { execSync } from "node:child_process";
-import { isLoopbackBind, type NetworkMode } from "./config.js";
+import { isLoopbackBind, isWildcardBind, type NetworkMode } from "./config.js";
 import { PROTOCOL_VERSION } from "./protocol-schema.js";
 
 export const DEFAULT_PORT = 9900;
@@ -42,6 +42,29 @@ export function hubAdvertisedHost(node: { bindHost: string; networkMode: Network
   if (bound && bound !== "0.0.0.0" && bound !== "::") return bound;
   if (node.networkMode === "tailscale") return net.tailscaleIp || "tailscale";
   return net.lanIps[0] || "127.0.0.1";
+}
+
+/**
+ * The concrete addresses a hub is reachable on once `bindHost` is resolved. A loopback bind
+ * is just `127.0.0.1`; a named address is itself; a wildcard means every non-internal
+ * interface of its family plus loopback. Printed at startup, audited, and carried in
+ * `snapshot_status` for `omp-link status --json`'s `listen` field.
+ */
+export function resolveListenAddresses(bindHost: string): string[] {
+  const bound = (bindHost || "").trim().toLowerCase();
+  if (isLoopbackBind(bound)) return ["127.0.0.1"];
+  if (!isWildcardBind(bound)) return [bindHost];
+  const wantV4 = bound === "0.0.0.0";
+  const addrs: string[] = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.internal) continue;
+      if (wantV4 ? net.family === "IPv4" : net.family === "IPv6") addrs.push(net.address);
+    }
+  }
+  addrs.push(wantV4 ? "127.0.0.1" : "::1");
+  return Array.from(new Set(addrs)).sort();
 }
 
 /**

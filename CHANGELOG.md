@@ -8,6 +8,23 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **`omp-link serve` and `/link` bound-address reporting.** A hub prints what it actually
+  bound: `serve`'s `listening` event carries `listen` (the concrete addresses, e.g.
+  `["127.0.0.1"]`), the human banner adds a `bound`/`listening` line, and the sibling
+  `snapshot_status` RPC now includes `listen`, surfaced by `omp-link status --json` as
+  `hub.listen`. `hub_started` audit entries carry the same list.
+
+### Changed
+
+- **Exposure is a choice, at every surface (EMBER auth review).** The default bind stays
+  `127.0.0.1` (loopback). `--network lan` without a named address now binds one concrete
+  LAN address of this machine and refuses with a clear message when there is none — a
+  wildcard `0.0.0.0`/`::` (every interface) needs the new `--allow-any-interface` flag on
+  `serve` and `--allow-any-interface` on the agent, and every non-loopback bind prints
+  `listening on the LAN: anyone on this network can try to pair`. Previously a bare `lan`
+  mode bound `0.0.0.0` — every interface — with only the loopback notice to warn anyone.
+
+
 - **`omp-link pairing` shows the hub's pending pairing requests before a decision (S10b).**
   `pairing [--json]` is a read snapshot (schema `omp-link.pairing`, `schemaVersion` 1):
   `{ts, connected, ok, error, requests:[{id, deviceName, fingerprint, sas, requested,

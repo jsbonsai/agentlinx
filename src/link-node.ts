@@ -106,10 +106,12 @@ import {
 import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog } from "./audit.js";
-import { startUdpDiscoveryResponder, getNetworkInfo, DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
+import { startUdpDiscoveryResponder, getNetworkInfo, resolveListenAddresses, DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
 import {
   getTimings,
   isLoopbackBind,
+  isWildcardBind,
+  lanExposureNotice,
   loadConfig,
   loopbackOnlyNotice,
   resolveBindPlan,
@@ -129,6 +131,13 @@ export interface LinkNodeOptions {
   bindHost?: string;
   /** `loopback` when unset (F15). `lan` and `tailscale` bind exactly as before. */
   networkMode?: NetworkMode;
+  /**
+   * Permit a wildcard bind (`0.0.0.0`/`::`) explicitly named via `bindHost`/`--bind`/
+   * `OMP_LINK_BIND`. A wildcard listens on every interface; without this flag such a bind is
+   * refused at `startHub()`. `lan` mode without a named address still resolves to a concrete
+   * LAN address and needs no flag.
+   */
+  allowAnyInterface?: boolean;
   terminalName?: string;
   sessionId?: string;
   /** Opaque room identity. Generated when hosting a new room; supplied when rejoining a known one. */
@@ -349,9 +358,16 @@ export class LinkNode {
   public port: number;
   public bindHost: string;
   public networkMode: NetworkMode;
+  /** Hub only: an explicit `0.0.0.0`/`::` bind was permitted (`--allow-any-interface`). */
+  public readonly allowAnyInterface: boolean;
   /** True when this node's bind address admits connections from this machine only. */
   public get loopbackOnly(): boolean {
     return isLoopbackBind(this.bindHost);
+  }
+
+  /** The concrete addresses this hub is reachable on, after the bind is resolved. */
+  public listenAddresses(): string[] {
+    return resolveListenAddresses(this.bindHost);
   }
   /**
    * How `bindHost`/`networkMode` were decided and why, kept so `status` and `doctor` can name
@@ -534,6 +550,7 @@ export class LinkNode {
     });
     this.networkMode = this.bindPlan.networkMode;
     this.bindHost = this.bindPlan.bindHost;
+    this.allowAnyInterface = options.allowAnyInterface === true;
     // Strip format characters from our own name so the key we route by is the string every hub
     // will render and store: `handleHubClientHello` sanitises the hello we send, so an invisible
     // override in the local name would otherwise leave us addressed by one string locally and
@@ -768,6 +785,25 @@ export class LinkNode {
       this.bindHost = net.tailscaleIp;
     } else if (this.networkMode === "loopback") {
       this.bindHost = LOOPBACK_BIND_HOST;
+    } else if (this.networkMode === "lan" && isWildcardBind(this.bindHost)) {
+      // `lan` reached the wildcard either as the plan's placeholder (no address was named) or as
+      // an explicit operator choice. A placeholder must become a concrete LAN address; a named
+      // wildcard listens on every interface and is refused unless the operator opted in.
+      if (this.bindPlan.explicitBindHost !== null) {
+        if (!this.allowAnyInterface) {
+          throw new Error(
+            `wildcard bind ${this.bindHost} listens on every interface; pass --allow-any-interface to permit it, or name one address (--bind <addr>)`,
+          );
+        }
+      } else {
+        const lanIp = getNetworkInfo().lanIps[0];
+        if (!lanIp) {
+          throw new Error(
+            "no LAN address found on this machine: --network lan needs an interface with a private address, or pass --bind <addr>",
+          );
+        }
+        this.bindHost = lanIp;
+      }
     }
 
     const tlsOptions = getServerTlsOptions(this.identity);
@@ -905,6 +941,7 @@ export class LinkNode {
           agentInstanceId: this.agentInstanceId,
           bindHost: this.bindHost,
           networkMode: this.networkMode,
+          listen: this.listenAddresses(),
         });
         // Said once, here, because this is the one moment that knows what it actually bound to.
         // `status` and `doctor` repeat the same sentence from the same helper; a peer-facing
@@ -912,6 +949,8 @@ export class LinkNode {
         // would be a map of the operator's topology.
         if (isLoopbackBind(this.bindHost)) {
           this.onNotification?.(loopbackOnlyNotice(this.bindHost, this.port), "warning");
+        } else {
+          this.onNotification?.(lanExposureNotice(), "warning");
         }
         resolve();
       });
@@ -2766,6 +2805,7 @@ export class LinkNode {
               principalId: this.identity.principalId,
               fingerprint: this.identity.fingerprint,
               holdEvery: this.holdEvery,
+              listen: this.listenAddresses(),
               peers: this.getConnectedTerminalsList(),
               threads: this.getThreadCounters(),
               heldCount: this.heldMessages.size,

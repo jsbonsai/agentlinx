@@ -511,6 +511,7 @@ async function runStatus(flags) {
             principalId: hub.principalId,
             fingerprint: hub.fingerprint,
             holdEvery: hub.holdEvery,
+            listen: Array.isArray(hub.listen) ? hub.listen : null,
           }
         : null,
       peersCount: hub ? peers.length : null,
@@ -1310,6 +1311,7 @@ async function runServe(flags) {
       terminalName: typeof flags.name === "string" ? flags.name : undefined,
       holdEvery: hold.value,
       port: port.value,
+      allowAnyInterface: flags.allowAnyInterface === true,
       json: flags.json === true,
     });
   } catch (err) {

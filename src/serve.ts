@@ -37,6 +37,11 @@ export interface ServeOptions {
   holdEvery?: number;
   /** 0 binds a free port (tests, a second hub on one box). */
   port?: number;
+  /**
+   * Permit a wildcard `--bind 0.0.0.0`/`::` (every interface). Refused without it; a plain
+   * `--network lan` never binds a wildcard and needs no flag.
+   */
+  allowAnyInterface?: boolean;
   /** One JSON object per line on stdout instead of the human banner. */
   json?: boolean;
   /** State root override, threaded exactly like `identity.ts`. */
@@ -139,6 +144,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     // Never true here and there is no flag for it (invariant 15): exec is a local-user grant,
     // not something a headless, un-watchable process may hand out.
     allowRemoteExec: false,
+    allowAnyInterface: options.allowAnyInterface,
     workspaceRoot,
     customOmpDir: options.customOmpDir,
     holdEvery,
@@ -279,6 +285,12 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     if (message.includes("Tailscale")) {
       throw new ServeStartError(EXIT.UNAVAILABLE, message);
     }
+    if (message.includes("no LAN address")) {
+      throw new ServeStartError(EXIT.UNAVAILABLE, message);
+    }
+    if (message.includes("allow-any-interface")) {
+      throw new ServeStartError(EXIT.REFUSED, message);
+    }
     throw err;
   }
 
@@ -369,6 +381,12 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     label.length >= width ? label : label + " ".repeat(width - label.length);
   const bannerLine = (label: string, value: string): string => `  ${pad(label, 12)}${value}`;
 
+  const listen = node.listenAddresses();
+  const listenPhrase =
+    listen.length === 1
+      ? `${listen[0]}:${node.port}`
+      : `${listen.join(", ")} (port ${node.port})`;
+
   if (json) {
     emitJson({
       event: "listening",
@@ -380,6 +398,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       networkMode: node.networkMode,
       modeSource: node.bindPlan.modeSource,
       loopbackOnly: node.bindPlan.loopbackOnly,
+      listen,
       roomId: node.roomId,
       room,
       name: node.terminalName,
@@ -394,7 +413,8 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
         [
           `omp-link serve v${getVersion()}`,
           bannerLine("room", `"${room}"  ${node.roomId}`),
-          bannerLine("listening", `${node.bindHost}:${node.port}  (${node.networkMode}, ${modePhrase})`),
+          bannerLine("listening", `${listenPhrase}  (${node.networkMode}, ${modePhrase})`),
+          bannerLine("bound", node.bindHost),
           bannerLine("name", node.terminalName),
           bannerLine("identity", node.identity.principalId),
           bannerLine("hold every", `${holdEvery}  (the 50th message since the owner spoke stops the thread)`),

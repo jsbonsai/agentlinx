@@ -119,7 +119,7 @@ same job before `omp-link` sees the arguments.
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
 | `cleanup` | cli | `cleanup [--apply]` | 0..0 | `--apply` | — |
-| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>` | — |
+| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--allow-any-interface]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>`, `--allow-any-interface` | — |
 | `help` | both | `help [command]` | 0..1 | — | `--help`, `-h` |
 | `update` | cli | `update` | 0..0 | — | — |
 | `version` | cli | `version` | 0..0 | — | `--version`, `-v` |
@@ -136,7 +136,8 @@ active** — the card is a projection of `linkState()`, which returns `off`, `st
 `--verbose` adds the raw device principal, device SPKI, agent instance uuid, room id and
 the config path. On the CLI, `--json` emits the S5a snapshot `omp-link.status`: the legacy
 `{version, ompDir, config, localHub, serve}` fields plus the live hub data (`connected`,
-`hub` — role, roomId, terminalName, principalId, fingerprint, holdEvery — `peersCount`,
+`hub` — role, roomId, terminalName, principalId, fingerprint, holdEvery, `listen` (the
+concrete addresses the hub bound, `["127.0.0.1"]` for a loopback hub), `peersCount`,
 `threads` and `heldCount`) asked of the local hub over the sibling RPC, and `error` when
 the snapshot could not be taken.
 
@@ -526,15 +527,23 @@ peers can join and pair against it, and messages are counted but never echoed
 (`--json` emits `{event: "message", from, chars}`; the text stays off both streams). It binds `loopback` unless told otherwise (`--network`
 `lan`/`tailscale`, or any reach from the ordinary ladder — [the README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)).
 
+**Exposure is a choice.** A hub binds `127.0.0.1` unless the operator says otherwise:
+`--network lan` binds one concrete LAN address of this machine (refusing with a clear
+message when there is none), `--network tailscale` binds this machine's tailnet address
+(refusing when Tailscale is not connected), and a wildcard `0.0.0.0`/`::` — every interface —
+is refused unless `--allow-any-interface` is passed. Every non-loopback bind prints one
+warning line, `listening on the LAN: anyone on this network can try to pair`.
+
 Flags (defaults from the registry):
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--network <mode>` | `loopback` (`lan`/`tailscale` opt in off-loopback) | Bound reach, stated where a supervisor can read it |
+| `--network <mode>` | `loopback` (`lan`/`tailscale` opt in off-loopback) | Bound reach, stated where a supervisor can read it; `lan` with no address binds this machine's LAN address |
 | `--room <label>` | `link` | Human label of the hosted room |
 | `--name <name>` | `<hostname>-hub` | This hub's display name |
 | `--hold-every <n>` | `10` | Hold every n-th message of a thread for the owner; the 50th since the owner spoke stops the thread. A held message waits `holdExpiryMs` for the owner before it is denied as expired; `--json` reports each decision as `{event: "thread", kind, pair, id, from, to, chars}` — never the text |
 | `--port <n>` | `9900` (`0` binds a free port) | TCP port to listen on |
+| `--allow-any-interface` | off | Permit a `0.0.0.0`/`::` bind, which answers on every interface. Refused without it, and still prints the LAN warning |
 
 **Approves nothing.** A pairing request prints its 4-word code on stderr and expires
 unanswered (`pairingWindowMs`); there is no approve, deny or invite verb. The code is

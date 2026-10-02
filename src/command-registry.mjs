@@ -352,12 +352,14 @@ export const COMMANDS = Object.freeze([
   command({
     name: "serve",
     surface: "cli",
-    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>]",
+    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--allow-any-interface]",
     summary: "Host a room from a shell with no agent attached (a headless hub)",
     details: [
       "Hosts the room: peers can join, pair and chat against it, and it answers",
       "/status. The pid file is recorded in the state directory.",
       "Binds loopback unless told otherwise: --network lan or tailscale opts in.",
+      "--network lan without --bind binds this machine's LAN address; a wildcard",
+      "0.0.0.0/:: bind needs --allow-any-interface.",
       "Approves nothing: a pairing request prints its code on stderr and expires",
       "unanswered.",
       "Runs until Ctrl-C (SIGINT) or SIGTERM stops it.",
@@ -368,6 +370,7 @@ export const COMMANDS = Object.freeze([
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
       flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10)", "n"),
       flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
+      flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind, which answers on every interface"),
     ],
   }),
   command({

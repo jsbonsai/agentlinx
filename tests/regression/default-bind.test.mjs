@@ -15,6 +15,7 @@ import {
   LOOPBACK_BIND_HOST,
   NETWORK_MODES,
   isLoopbackBind,
+  lanExposureNotice,
   loadConfig,
   loopbackOnlyNotice,
   normalizeNetworkMode,
@@ -39,11 +40,11 @@ import { networkTestsEnabled } from "../helpers/network-opt-in.mjs";
 const repoRoot = path.join(new URL(".", import.meta.url).pathname, "..", "..");
 
 /**
- * Listening off loopback is an opt-in for the test suite too. A `lan` hub binds 0.0.0.0 and
- * answers UDP discovery on 9901 for every host on the developer's network; a `tailscale` hub
- * binds the tailnet address. Those cases assert the resolved plan on every run and bring the
- * listener up only when the operator running the tests has said so, or in CI
- * (`tests/helpers/network-opt-in.mjs`).
+ * Listening off loopback is an opt-in for the test suite too. A `lan` hub binds a real LAN
+ * address (0.0.0.0 only with `--allow-any-interface`), a `tailscale` hub binds the tailnet
+ * address, and both answer UDP discovery on 9901 for every host on the operator's network.
+ * Those cases assert the resolved plan on every run and bring the listener up only when the
+ * operator running the tests has said so, or in CI (`tests/helpers/network-opt-in.mjs`).
  */
 const NETWORK_TESTS = networkTestsEnabled();
 const NETWORK_OPT_IN = "set OMP_LINK_TEST_NETWORK=1 to listen off loopback from the test suite";
@@ -210,19 +211,27 @@ describe("REGRESSION R78: nothing set means loopback, not 0.0.0.0 (F15 option b)
 // ── 2. Every opt-in path still works ──────────────────────────────────────────────────────────
 
 describe("REGRESSION R78b: lan, tailscale and an explicit address are honoured unchanged", () => {
-  test("networkMode lan resolves to every interface", () => {
+  test("networkMode lan keeps the wildcard only as the plan placeholder, never as a real bind", () => {
     const dir = mkTmp("f15-lan-plan-");
     const hub = new LinkNode({ port: 0, customOmpDir: dir, terminalName: "f15-lan", networkMode: "lan" });
     assert.strictEqual(hub.networkMode, "lan");
+    // The plan still resolves 0.0.0.0 (doctor reports the config, not the socket); startHub
+    // replaces it with a concrete LAN address, and an explicit wildcard needs the flag.
     assert.strictEqual(hub.bindHost, "0.0.0.0");
     assert.strictEqual(hub.loopbackOnly, false);
     assert.strictEqual(hub.bindPlan.modeSource, "option");
     assert.strictEqual(hub.bindPlan.defaulted, false);
+    assert.strictEqual(hub.allowAnyInterface, false);
   });
 
-  test("networkMode lan really binds every interface and emits no loopback notice", async (t) => {
+  test("networkMode lan binds a real LAN address and says so — the wildcard needs the flag", async (t) => {
     if (!NETWORK_TESTS) {
       t.skip(`a lan hub is reachable from every host on this network; ${NETWORK_OPT_IN}`);
+      return;
+    }
+    const lanIp = getNetworkInfo().lanIps[0];
+    if (!lanIp) {
+      t.skip("this host has no LAN address, so a bare lan hub cannot start here");
       return;
     }
     const dir = mkTmp("f15-lan-");
@@ -232,9 +241,10 @@ describe("REGRESSION R78b: lan, tailscale and an explicit address are honoured u
     await startNode(hub);
 
     assert.strictEqual(hub.networkMode, "lan");
-    assert.strictEqual(hub.bindHost, "0.0.0.0");
+    assert.strictEqual(hub.bindHost, lanIp);
     assert.strictEqual(hub.loopbackOnly, false);
-    assert.deepStrictEqual(notices, [], "a LAN hub must not be reported as loopback");
+    assert.deepStrictEqual(notices.map((n) => n.text), [lanExposureNotice()],
+      "a LAN hub must print the exposure warning and never the loopback notice");
   });
 
   test("an explicit bindHost is used verbatim, and naming an address is itself the opt-in", async (t) => {

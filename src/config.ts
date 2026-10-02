@@ -74,12 +74,16 @@ export const CONFIG_FILE_NAME = "link.json";
  * How a hub is reachable.
  *
  * - `loopback` — binds `127.0.0.1`. **The default.** Only terminals on this machine join.
- * - `lan` — binds `0.0.0.0` (or the operator's address), reachable from the local subnet.
+ * - `lan` — binds this host's LAN address (or the operator's address), reachable from the
+ *   local subnet. The plan resolves `0.0.0.0` as a placeholder; `startHub()` replaces it with
+ *   a concrete LAN address, because a wildcard bind is reserved for the express
+ *   `--allow-any-interface` choice.
  * - `tailscale` — binds this host's `100.x` address.
  *
  * F15 (maintainer decision, option b): a hub listens on loopback unless the operator opts in.
  * "My coordination hub is reachable from the whole subnet" must be a decision someone made,
- * not a side effect of a default nobody read. `lan` and `tailscale` behave exactly as before.
+ * not a side effect of a default nobody read. `lan` and `tailscale` behave exactly as before,
+ * except that `lan` now binds a real address instead of every interface.
  */
 export type NetworkMode = "lan" | "tailscale" | "loopback";
 
@@ -88,7 +92,12 @@ export const NETWORK_MODES: readonly NetworkMode[] = Object.freeze(["loopback", 
 /** The safe default: nothing off this machine can reach the hub. */
 export const DEFAULT_NETWORK_MODE: NetworkMode = "loopback";
 
-/** What `lan` mode binds when the operator names no address of its own. */
+/**
+ * What `lan` mode binds when the operator names no address of its own. This is the plan's
+ * placeholder, never a real listen: `startHub()` replaces it with this machine's LAN address
+ * so that a wildcard (0.0.0.0/::) happens only when an operator names one and passes
+ * `--allow-any-interface`.
+ */
 export const LAN_BIND_HOST = "0.0.0.0";
 export const LOOPBACK_BIND_HOST = "127.0.0.1";
 
@@ -107,6 +116,12 @@ export function normalizeNetworkMode(value: unknown): NetworkMode | null {
 export function isLoopbackBind(host: string): boolean {
   const value = (host || "").trim().toLowerCase();
   return value === "localhost" || value === "::1" || value.startsWith("127.");
+}
+
+/** A bind that covers every interface: `0.0.0.0` (IPv4) or `::` (IPv6). */
+export function isWildcardBind(host: string): boolean {
+  const value = (host || "").trim().toLowerCase();
+  return value === "0.0.0.0" || value === "::";
 }
 
 /** Where a bind decision came from. Reported by `status`/`doctor` so the operator can see it. */
@@ -281,6 +296,11 @@ export function loopbackOnlyNotice(bindHost: string, port: number): string {
   return `Listening on ${bindHost}:${port} only: other machines cannot join. `
     + `To allow LAN peers set networkMode lan ("network": "lan" in ${CONFIG_FILE_NAME}) `
     + `or pass --bind <addr>.`;
+}
+
+/** The one-line warning for every non-loopback bind, wildcard included (EMBER auth review). */
+export function lanExposureNotice(): string {
+  return "listening on the LAN: anyone on this network can try to pair";
 }
 
 /**

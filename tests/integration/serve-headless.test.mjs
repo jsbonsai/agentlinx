@@ -9,6 +9,7 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 import { LinkNode } from "../../src/link-node.js";
+import { getNetworkInfo } from "../../src/discovery.js";
 import { DEFAULT_PERMISSIONS, FULL_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
 import { revokeAllGrants } from "../../src/authorization.js";
 import { closeAuditLog, setCustomAuditLogPath } from "../../src/audit.js";
@@ -449,14 +450,21 @@ describe("serve: a headless hub run from a shell", () => {
     assert.strictEqual(info.bindHost, "127.0.0.1");
   });
 
-  test("OMP_LINK_NETWORK=lan with no flag makes the hub listen off loopback", { skip: !NETWORK_TESTS }, async () => {
+  test("OMP_LINK_NETWORK=lan with no address binds the machine's LAN address, never 0.0.0.0", { skip: !NETWORK_TESTS }, async (t) => {
     const dir = mkTmp("serve-lan-");
+    const lanIp = getNetworkInfo().lanIps[0];
+    if (!lanIp) {
+      t.skip("this host has no private LAN address, so a bare lan serve cannot bind one");
+      return;
+    }
     const s = spawnServe(dir, [], { OMP_LINK_NETWORK: "lan" });
     children.push(s.child);
     const info = await s.info;
     assert.strictEqual(info.networkMode, "lan");
     assert.strictEqual(info.modeSource, "env");
-    assert.strictEqual(info.bindHost, "0.0.0.0");
+    assert.strictEqual(info.bindHost, lanIp);
+    assert.notStrictEqual(info.bindHost, "0.0.0.0");
+    assert.ok(Array.isArray(info.listen) && info.listen.includes(lanIp), `listen must name ${lanIp}: ${JSON.stringify(info.listen)}`);
   });
 
   test("the served room survives a restart: same roomId, currentRoomId follows it, endpoint re-recorded", async () => {

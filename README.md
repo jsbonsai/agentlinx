@@ -70,9 +70,13 @@ nobody read (`SECURITY.md` §10).
 | You want | Set, then restart the terminal |
 |---|---|
 | This machine only (the default) | nothing |
-| The local LAN | `"network": "lan"` in `~/.omp/link.json` (binds `0.0.0.0`), or launch with `--bind 0.0.0.0` |
+| The local LAN | `"network": "lan"` in `~/.omp/link.json` (binds this machine's LAN address; refuses when there is none), or launch with `--bind <addr>` |
 | One interface | `--bind 192.168.1.10` — naming a non-loopback address is itself the opt-in |
-| The Tailnet only | `"network": "tailscale"` (binds this host's `100.x` address) |
+| The Tailnet only | `"network": "tailscale"` (binds this host's `100.x` address; refuses when Tailscale is off) |
+| Every interface | `--bind 0.0.0.0 --allow-any-interface` — a wildcard needs the dedicated flag |
+
+Every non-loopback bind prints one warning line at startup: `listening on the LAN: anyone on
+this network can try to pair`.
 
 `OMP_LINK_NETWORK` and `OMP_LINK_BIND` set the same two things from the environment.
 Strongest first: programmatic `LinkNode` option → `--bind` → `OMP_LINK_BIND` →
@@ -426,7 +430,8 @@ Launch flags read by the extension itself: `--link` (resume the remembered room 
 `--link-name <name>` (this terminal's display name) and `--unsafe-remote-exec` (per-launch,
 never persisted) and `--bind <addr>` (the hub's bind address — see
 [Who can reach your hub](#who-can-reach-your-hub-loopback-until-you-say-otherwise)). All of them
-are forwarded by the launcher: `omp --link --bind 0.0.0.0`.
+are forwarded by the launcher: `omp --link --bind <addr>` (a wildcard additionally needs
+`--allow-any-interface`).
 
 ---
 

@@ -267,8 +267,17 @@ export default function (pi: ExtensionAPI) {
     description:
       "Bind address for the hub (e.g. 0.0.0.0, 192.168.1.10, or a Tailscale 100.x address). "
       + "Off by default: a hub listens on 127.0.0.1 only, and naming an address here is the "
-      + "explicit opt-in to being reachable from other machines.",
+      + "explicit opt-in to being reachable from other machines. A wildcard (0.0.0.0 or ::) "
+      + "additionally needs --allow-any-interface.",
     type: "string",
+  });
+
+  pi.registerFlag("allow-any-interface", {
+    description:
+      "Allow the hub to bind 0.0.0.0 or :: (every interface). Pair with --bind; "
+      + "a hub that answers on every interface can be reached by anyone who can route to it.",
+    type: "boolean",
+    default: false,
   });
 
   const loaded = loadConfig();
@@ -284,6 +293,9 @@ export default function (pi: ExtensionAPI) {
   });
   const networkMode: NetworkMode = bindPlan.networkMode;
   const bindHost = bindPlan.bindHost;
+  // Read defensively like the other flags: a throw here happens before any command registers.
+  const allowAnyInterface =
+    (typeof pi.getFlag === "function" ? pi.getFlag("allow-any-interface") : false) === true;
   // `--link-name` wins over the stored name, which wins over the hostname. `getFlag` is read
   // defensively: a throw here happens before any command is registered, i.e. the whole
   // extension silently fails to load.
@@ -362,6 +374,7 @@ export default function (pi: ExtensionAPI) {
       sessionId: currentRoom?.label || "link",
       roomId: roomId || currentRoom?.roomId,
       allowRemoteExec,
+      allowAnyInterface,
     });
     // Sibling terminals on one machine append to the same audit.log. Stamping the writer is the
     // only way `/link shared` and the tests can tell two of this device's agents apart.
