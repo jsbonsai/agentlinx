@@ -89,3 +89,8 @@
   - `tests/regression/https-mcp-and-teams.test.mjs` (5/5, incl. Alice & Bob chatting over one `agentlinx up` HTTPS MCP server via `?as=alice` / `?as=bob`) + `tests/regression/multi-room.test.mjs` (9/9): pass
   - `npm pack --dry-run`: verified clean package contents (including `.claude-plugin`, `.mcp.json`, `skills`, `src`, `bin`)
   - `npm run smoke` & `npm run simulate`: pass
+
+### Completed (2026-12-04, Part 3 — Interactive Visual Demo)
+- Added `demo/index.html` (xterm.js + built-in offline ANSI fallback, animated SVG mesh topology & packet flow, 4 terminals covering `npx agentlinx up`, Architect HTTPS MCP, Team Alpha `bwrap` workers, and Team Beta + `audit.log`, copy-paste 3-snippet bar, Play/Step/Speed controls, and Live Mode button).
+- Added `demo/server.mjs` and `npm run demo` (`http://127.0.0.1:47980/`): serves `demo/index.html` and streams real `scripts/simulate-teams.mjs` runs over `GET /api/run-live` (SSE).
+- Verified HTML serve + real live SSE simulation end-to-end (`code: 0`).

@@ -21,7 +21,8 @@
     "ci": "npm run typecheck && npm test && npm run test:integration && npm run test:fuzz && npm run test:regression",
     "setup": "./setup.sh",
     "smoke": "node scripts/smoke.mjs",
-    "simulate": "node scripts/simulate-teams.mjs"
+    "simulate": "node scripts/simulate-teams.mjs",
+    "demo": "node demo/server.mjs"
   },
   "files": [
     ".claude-plugin",
