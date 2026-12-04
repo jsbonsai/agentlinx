@@ -1,0 +1,7 @@
+AgentLinx
+Copyright 2026 jsbonsai
+
+This project is a fork of omp-link (https://github.com/alvivar/omp-link),
+Copyright 2026 alvivar, released under the MIT License (see LICENSE).
+
+src/multi/room-conn.ts is adapted from Ember Crew's kit/mcp/lib/link.ts (same author as this fork).

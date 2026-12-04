@@ -27,7 +27,7 @@ const NUMBER_WORDS = {
 
 describe("REGRESSION R2-DOCS: shipped docs state what the code does", () => {
   test("README and the concepts.md timings table cover every LinkTimings key", () => {
-    const readme = read("README.md");
+    const readme = read("docs/omp-link-README.md");
     const concepts = read("docs/concepts.md");
     const start = concepts.indexOf("### `timings`");
     const end = concepts.indexOf("### What validation does");
@@ -66,7 +66,7 @@ describe("REGRESSION R2-DOCS: shipped docs state what the code does", () => {
   });
 
   test("the loopback notice README quotes is the sentence the hub prints", () => {
-    const readme = read("README.md");
+    const readme = read("docs/omp-link-README.md");
     const notice = loopbackOnlyNotice("127.0.0.1", 9900);
     const block = readme.match(/```\n(Listening on 127\.0\.0\.1:9900 only:[^`]*?)\n```/);
     assert.ok(block, "README.md no longer quotes the loopback-only notice");

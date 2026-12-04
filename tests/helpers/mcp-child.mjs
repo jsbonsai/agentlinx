@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const MCP_BIN = path.join(REPO_ROOT, "bin", "omp-link-mcp.mjs");
+export const AGENTLINX_MCP_BIN = path.join(REPO_ROOT, "bin", "agentlinx-mcp.mjs");
 
 export const RPC_TIMEOUT_MS = 20_000;
 
@@ -28,18 +29,26 @@ export async function pollUntil(predicate, timeoutMs = 10_000, stepMs = 100) {
  * the stream contained, not just what this client managed to parse.
  */
 export class McpChild {
-  constructor(ompDir, extraArgs = []) {
+  /**
+   * `ompDir` null runs `bin` with only `extraArgs` (the multi-room launcher takes no --omp-dir);
+   * `cwd` and the home/state dirs then come from `opts`.
+   */
+  constructor(ompDir, extraArgs = [], opts = {}) {
     this.stdoutRaw = "";
     this.stderrRaw = "";
     this.pending = new Map();
     this.nextId = 1;
     this.exited = false;
     this.exitCode = null;
-    this.child = spawn(process.execPath, [MCP_BIN, "--omp-dir", ompDir, ...extraArgs], {
+    const bin = opts.bin ?? MCP_BIN;
+    const args = ompDir === null ? [bin, ...extraArgs] : [bin, "--omp-dir", ompDir, ...extraArgs];
+    const env = ompDir === null ? { ...process.env, ...(opts.env ?? {}) } : { ...process.env, OMP_DIR: ompDir };
+    if (ompDir === null) delete env.OMP_DIR;
+    this.child = spawn(process.execPath, args, {
       // cwd is the node's workspaceRoot. Never the repo tree.
-      cwd: ompDir,
+      cwd: opts.cwd ?? ompDir,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, OMP_DIR: ompDir },
+      env,
     });
 
     let buffer = "";

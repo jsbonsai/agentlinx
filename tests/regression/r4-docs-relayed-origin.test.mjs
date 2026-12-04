@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 
-const DOUBLE_GATE_DOCS = ["SECURITY.md", "docs/security.md", "docs/concepts.md", "README.md"];
+const DOUBLE_GATE_DOCS = ["SECURITY.md", "docs/security.md", "docs/concepts.md", "docs/omp-link-README.md"];
 
 describe("REGRESSION r4-DOCS: the relayed-origin model is documented as a double gate with a qualified sibling rule", () => {
   test("no shipped doc says a relayed request is checked against the origin's record and NOT the hub's", () => {
@@ -47,7 +47,7 @@ describe("REGRESSION r4-DOCS: the relayed-origin model is documented as a double
       "SECURITY.md": /Both records must allow it/,
       "docs/security.md": /Both records must allow it/,
       "docs/concepts.md": /Both records must allow it/,
-      "README.md": /must clear \*\*both\*\*/,
+      "docs/omp-link-README.md": /must clear \*\*both\*\*/,
     };
     for (const [file, pattern] of Object.entries(expectations)) {
       assert.match(read(file), pattern, `${file} should state that a relayed request must clear both the hub's and the origin's records`);
