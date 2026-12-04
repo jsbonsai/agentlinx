@@ -1,5 +1,12 @@
 # Repository Guidelines
 
+> **AgentLinx note (2026-12-03):** this repo is now **AgentLinx**, a fork of omp-link. Read
+> [`HANDOFF.md`](HANDOFF.md) first: status, lineage, the multi-room server (`src/multi/`,
+> `bin/agentlinx-mcp.mjs`), debugging and the backlog. The invariants below are still current and
+> binding. A few counts are stale: the MCP server now has **7** tools (`link_wait` added), the
+> multi-room server adds `link_rooms`, test totals have grown, and `engines` is Node ≥ 22. Where
+> this file says "omp-link", read "AgentLinx (formerly omp-link)".
+
 ## Project Overview
 
 `omp-link` (CLI alias `pi-link`, package `omp-link@3.5.0`) is a peer-hosted coordination network for Oh-My-Pi / Pi agent terminals across a Tailnet or LAN, with **zero external infrastructure**. Terminals discover each other, delegate reasoning (`link_send`), run zero-token structured inspection (`link_exec`), stream files, and gate context compaction (`link_compact`).

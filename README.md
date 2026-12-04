@@ -107,6 +107,8 @@ agentlinx-mcp --rooms ──child──▶ agentlinx-mcp --omp-dir <room A dir> 
 
 ## Docs
 
+- `HANDOFF.md`: start here when developing. It covers status, how it was built, architecture,
+  debugging, troubleshooting and the backlog.
 - `docs/omp-link-README.md`: the full reference from omp-link (every verb, timings, pairing).
 - `docs/mcp.md`: MCP details. `SECURITY.md`: what is and isn't protected. `AGENTS.md`: invariants
   for contributors.
@@ -115,6 +117,7 @@ agentlinx-mcp --rooms ──child──▶ agentlinx-mcp --omp-dir <room A dir> 
 
 ```bash
 npm run ci     # typecheck + security, integration, fuzz and regression suites
+npm run smoke  # end to end over the real CLI: 2 hubs, invite, join, one multi-room MCP
 ```
 
 `tests/regression/multi-room.test.mjs` covers the multi-room server: two real hubs and one
