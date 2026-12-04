@@ -3,850 +3,630 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentLinx — Interactive Mesh &amp; Multi-Agent Collaboration Demo</title>
+  <title>AgentLinx — Let Your AI Coding Agents Talk</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
   <style>
     :root {
-      --bg: #0b0e14;
-      --surface: #121722;
-      --surface-2: #182030;
-      --border: #263147;
-      --fg: #e6edf7;
-      --muted: #8b9bb4;
-      --cyan: #38bdf8;
+      --bg: #090c12;
+      --card: #111622;
+      --card-2: #161d2d;
+      --border: #243047;
+      --fg: #eef3fb;
+      --muted: #8ea0bc;
+      --blue: #38bdf8;
       --green: #34d399;
+      --purple: #a78bfa;
       --amber: #fbbf24;
-      --violet: #a78bfa;
       --red: #f87171;
-      --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
     * { box-sizing: border-box; }
-    html, body {
+    body {
       margin: 0;
-      padding: 0;
-      background: var(--bg);
+      background: radial-gradient(circle at 50% -10%, rgba(56,189,248,0.12), transparent 55%), var(--bg);
       color: var(--fg);
       font-family: var(--sans);
-      min-height: 100vh;
+      line-height: 1.5;
     }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 20px;
-      background: linear-gradient(180deg, #121826 0%, #0e131d 100%);
-      border-bottom: 1px solid var(--border);
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      max-width: 760px;
+      margin: 0 auto 28px;
     }
-    .brand-badge {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
-      background: linear-gradient(135deg, #0ea5e9, #6366f1);
-      display: grid;
-      place-items: center;
-      font-family: var(--mono);
-      font-weight: 700;
-      font-size: 14px;
-      color: #fff;
-      box-shadow: 0 0 20px rgba(56, 189, 248, 0.3);
-    }
-    .brand h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 650;
-      letter-spacing: -0.01em;
-    }
-    .brand p {
-      margin: 2px 0 0;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
+    .pill {
+      display: inline-flex;
       align-items: center;
       gap: 8px;
+      font-size: 12px;
+      font-family: var(--mono);
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
     }
-    button, select {
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(26px, 4vw, 38px);
+      font-weight: 750;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .hero p {
+      margin: 12px auto 20px;
+      color: var(--muted);
+      font-size: 15.5px;
+      max-width: 620px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    button {
       font-family: var(--sans);
-      font-size: 12.5px;
-      font-weight: 550;
-      padding: 7px 13px;
-      border-radius: 7px;
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 10px 18px;
+      border-radius: 9px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
+      background: var(--card-2);
       color: var(--fg);
       cursor: pointer;
-      transition: border-color 0.15s, background 0.15s, transform 0.08s;
+      transition: transform 0.08s, border-color 0.15s, filter 0.15s;
     }
-    button:hover, select:hover { border-color: var(--cyan); }
+    button:hover { border-color: var(--blue); }
     button:active { transform: translateY(1px); }
     button.primary {
       background: linear-gradient(135deg, #0284c7, #4f46e5);
       border-color: transparent;
       color: #fff;
+      box-shadow: 0 6px 22px rgba(56, 189, 248, 0.22);
     }
-    button.primary:hover { filter: brightness(1.1); }
+    button.primary:hover { filter: brightness(1.08); }
+    button.danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+      background: rgba(248, 113, 113, 0.08);
+    }
     button.live {
-      background: linear-gradient(135deg, #059669, #0d9488);
-      border-color: transparent;
-      color: #fff;
-    }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-
-    .metrics {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(110px, 1fr));
-      gap: 10px;
-      padding: 12px 20px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(18, 23, 34, 0.65);
-    }
-    .metric {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 12px;
-    }
-    .metric .label {
-      font-size: 11px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .metric .val {
-      margin-top: 3px;
-      font-family: var(--mono);
-      font-size: 19px;
-      font-weight: 700;
-      color: var(--fg);
-    }
-    .metric.ok .val { color: var(--green); }
-    .metric.warn .val { color: var(--amber); }
-    .metric.sec .val { color: var(--red); }
-    .metric.cyan .val { color: var(--cyan); }
-    .metric.violet .val { color: var(--violet); }
-
-    main {
-      padding: 16px 20px 28px;
-      display: grid;
-      gap: 16px;
+      border-color: rgba(52, 211, 153, 0.45);
+      color: #a7f3d0;
+      background: rgba(52, 211, 153, 0.09);
     }
 
-    .panel {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      overflow: hidden;
-    }
-    .panel-head {
+    /* Story banner */
+    .story-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 9px 14px;
-      background: var(--surface-2);
-      border-bottom: 1px solid var(--border);
-      font-size: 12.5px;
-      font-weight: 600;
-    }
-    .panel-head .sub {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 400;
-      color: var(--muted);
-    }
-    .dots {
-      display: inline-flex;
-      gap: 6px;
-      margin-right: 9px;
-    }
-    .dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-    }
-    .dot.r { background: #ef4444; }
-    .dot.y { background: #f59e0b; }
-    .dot.g { background: #10b981; }
-
-    .topology-wrap {
-      padding: 10px 14px;
-      position: relative;
-    }
-    #topology {
-      width: 100%;
-      height: 235px;
-      display: block;
-    }
-    .node-box {
-      fill: #141c2b;
-      stroke: #334463;
-      stroke-width: 1.5;
-      transition: stroke 0.2s, filter 0.2s;
-    }
-    .node-box.active {
-      stroke: var(--cyan);
-      filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.45));
-    }
-    .node-box.deny {
-      stroke: var(--red);
-      filter: drop-shadow(0 0 10px rgba(248, 113, 113, 0.65));
-    }
-    .edge {
-      stroke: #2c3a54;
-      stroke-width: 2;
-      fill: none;
-    }
-    .edge.active-cyan { stroke: var(--cyan); stroke-width: 2.6; }
-    .edge.active-green { stroke: var(--green); stroke-width: 2.6; }
-    .edge.active-amber { stroke: var(--amber); stroke-width: 2.6; }
-    .edge.active-violet { stroke: var(--violet); stroke-width: 2.6; }
-    .edge.active-red { stroke: var(--red); stroke-width: 2.6; stroke-dasharray: 6 4; }
-
-    .phase-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 8px 14px;
-      border-top: 1px solid var(--border);
-      background: rgba(11, 14, 20, 0.6);
-      font-size: 12px;
-    }
-    .phase-pill {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.14);
-      color: var(--cyan);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }
-
-    .term-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 14px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
     }
-    .term-host {
-      height: 245px;
-      padding: 8px 10px;
-      background: #0a0d12;
+    .story-step {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 14px;
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--blue);
+      white-space: nowrap;
+    }
+    .badge.ok { background: rgba(52, 211, 153, 0.15); color: var(--green); }
+    .badge.deny { background: rgba(248, 113, 113, 0.18); color: var(--red); }
+
+    /* Visual stage: Agent A <-> Encrypted Mesh <-> Agent B */
+    .stage {
+      display: grid;
+      grid-template-columns: 1fr 170px 1fr;
+      gap: 14px;
+      align-items: stretch;
+      margin-bottom: 18px;
+    }
+    .agent-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .agent-card.active {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+    .agent-card.deny {
+      border-color: var(--red);
+      box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.45);
+    }
+    .agent-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 14px;
+      background: var(--card-2);
+      border-bottom: 1px solid var(--border);
+    }
+    .agent-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 650;
+      font-size: 13.5px;
+    }
+    .dots { display: inline-flex; gap: 5px; }
+    .dots span { width: 9px; height: 9px; border-radius: 50%; }
+    .dots .r { background: #ef4444; }
+    .dots .y { background: #f59e0b; }
+    .dots .g { background: #10b981; }
+    .agent-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .term-box {
+      height: 290px;
+      padding: 10px 12px;
+      background: #080b10;
       overflow: hidden;
     }
     .fallback-term {
       font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.48;
+      font-size: 12.2px;
+      line-height: 1.5;
       height: 100%;
       overflow-y: auto;
       white-space: pre-wrap;
-      word-break: break-word;
-      color: #d8e2f0;
+      color: #dbe6f5;
     }
-    .ansi-cyan { color: var(--cyan); }
-    .ansi-green { color: var(--green); }
-    .ansi-amber { color: var(--amber); }
-    .ansi-violet { color: var(--violet); }
-    .ansi-red { color: var(--red); font-weight: 600; }
-    .ansi-muted { color: var(--muted); }
-    .ansi-bold { font-weight: 700; color: #fff; }
+    .c-blue { color: var(--blue); }
+    .c-green { color: var(--green); }
+    .c-amber { color: var(--amber); }
+    .c-purple { color: var(--purple); }
+    .c-red { color: var(--red); font-weight: 650; }
+    .c-muted { color: var(--muted); }
+    .c-bold { color: #fff; font-weight: 700; }
 
-    .snippets {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
-      padding: 14px;
-    }
-    .snippet-card {
-      background: #0d1119;
+    /* Center animated link bridge */
+    .bridge {
+      background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 11px 12px;
+      border-radius: 12px;
+      padding: 14px 10px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
-    }
-    .snippet-card .title {
-      font-size: 12px;
-      font-weight: 650;
-      display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
     }
-    .snippet-card code {
+    .bridge svg {
+      width: 100%;
+      height: 110px;
+    }
+    .bridge-label {
       font-family: var(--mono);
-      font-size: 11.2px;
-      color: var(--cyan);
-      background: #080b10;
-      border: 1px solid #1f293d;
+      font-size: 11px;
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      padding: 4px 8px;
       border-radius: 6px;
-      padding: 8px;
-      overflow-x: auto;
-      white-space: nowrap;
     }
-    .snippet-card .hint {
+    .bridge-sub {
       font-size: 11.5px;
       color: var(--muted);
     }
+    .bridge-stats {
+      width: 100%;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: grid;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .bridge-stats strong { color: var(--fg); }
 
-    @media (max-width: 980px) {
-      .term-grid, .snippets { grid-template-columns: 1fr; }
-      .metrics { grid-template-columns: repeat(3, minmax(100px, 1fr)); }
+    /* 3-Step Quickstart */
+    .quickstart {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .quickstart h2 {
+      margin: 0 0 4px;
+      font-size: 16px;
+    }
+    .quickstart .sub {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .step-card {
+      background: #0b0f17;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .step-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      font-weight: 650;
+    }
+    .step-card code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--blue);
+      background: #070a0f;
+      border: 1px solid #1e293d;
+      border-radius: 6px;
+      padding: 8px 9px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .step-card p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .copy {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+
+    @media (max-width: 900px) {
+      .stage, .steps { grid-template-columns: 1fr; }
+      .bridge { flex-direction: row; }
+      .bridge svg { width: 120px; height: 60px; }
     }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <div class="brand-badge">AX</div>
-      <div>
-        <h1>AgentLinx — Cross-Harness Multi-Agent Mesh</h1>
-        <p>TLS 1.3 Mutual Auth · SPKI Pinning · Multi-Client HTTPS MCP · Quarantined Transfers · Zero-Token Inspection</p>
+  <div class="wrap">
+    <section class="hero">
+      <div class="pill">🔒 Post-Quantum TLS 1.3 (X25519MLKEM768) · Zero Cloud · 1 Command</div>
+      <h1>Let your AI coding agents talk across repos &amp; machines.</h1>
+      <p>
+        Claude Code in your backend repo. Codex or Cursor in your frontend repo.
+        One command connects them directly over your LAN or Tailscale — no cloud relay, no copy-pasting code between windows.
+      </p>
+      <div class="actions">
+        <button id="btn-play" class="primary">▶ Watch 2 Agents Build Together</button>
+        <button id="btn-attack" class="danger">🛡 Test Security (.env Peek)</button>
+        <button id="btn-live" class="live">⚡ Run Real Mesh On This Machine</button>
       </div>
-    </div>
-    <div class="controls">
-      <button id="btn-play" class="primary">▶ Play Walkthrough</button>
-      <button id="btn-step">Step →</button>
-      <select id="sel-speed" title="Playback speed">
-        <option value="1">1× Speed</option>
-        <option value="2" selected>2× Speed</option>
-        <option value="4">4× Speed</option>
-      </select>
-      <button id="btn-live" class="live" title="Runs real scripts/simulate-teams.mjs via demo/server.mjs">⚡ Run Real Live Mesh</button>
-    </div>
-  </header>
+    </section>
 
-  <section class="metrics">
-    <div class="metric cyan"><div class="label">mTLS / HTTPS</div><div class="val" id="m-tls">0</div></div>
-    <div class="metric ok"><div class="label">Messages</div><div class="val" id="m-msg">0</div></div>
-    <div class="metric warn"><div class="label">0-Token RPCs</div><div class="val" id="m-rpc">0</div></div>
-    <div class="metric violet"><div class="label">Quarantined Files</div><div class="val" id="m-file">0</div></div>
-    <div class="metric sec"><div class="label">Security Denies</div><div class="val" id="m-deny">0</div></div>
-    <div class="metric ok"><div class="label">Cross-Team Leaks</div><div class="val" id="m-leak">0</div></div>
-  </section>
-
-  <main>
-    <section class="panel">
-      <div class="panel-head">
-        <span>Live Mesh Topology &amp; Data Flow</span>
-        <span class="sub" id="mode-label">Interactive Simulation (click "Run Real Live Mesh" when served via npm run demo)</span>
+    <div class="story-bar">
+      <div class="story-step">
+        <span class="badge" id="step-badge">READY</span>
+        <span id="step-text">Watch Claude Code (Backend) and Codex (Frontend) build a feature together without you copy-pasting a single line.</span>
       </div>
-      <div class="topology-wrap">
-        <svg id="topology" viewBox="0 0 1000 235" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
-            </marker>
-          </defs>
+      <span style="font-family:var(--mono); font-size:12px; color:var(--muted);" id="step-num">0 / 5</span>
+    </div>
 
-          <!-- Team Alpha Zone -->
-          <rect x="12" y="10" width="675" height="215" rx="10" fill="rgba(56,189,248,0.04)" stroke="#1e3a5f" stroke-dasharray="5 4"/>
-          <text x="26" y="30" fill="#38bdf8" font-size="11.5" font-weight="700" font-family="monospace">TEAM ALPHA · subnet 127.0.10.1 · room "alpha"</text>
+    <section class="stage">
+      <!-- Agent A -->
+      <div class="agent-card" id="card-a">
+        <div class="agent-head">
+          <div class="agent-title">
+            <span class="dots"><span class="r"></span><span class="y"></span><span class="g"></span></span>
+            Claude Code · Backend Repo
+          </div>
+          <span class="agent-tag">~/code/todo-api</span>
+        </div>
+        <div class="term-box" id="term-a"></div>
+      </div>
 
-          <!-- Isolation Firewall -->
-          <line x1="704" y1="14" x2="704" y2="220" stroke="#f87171" stroke-width="2" stroke-dasharray="6 5"/>
-          <rect x="676" y="96" width="56" height="22" rx="5" fill="#2a1215" stroke="#f87171"/>
-          <text x="704" y="111" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="700" font-family="monospace">ISOLATED</text>
-
-          <!-- Team Beta Zone -->
-          <rect x="720" y="10" width="268" height="215" rx="10" fill="rgba(167,139,250,0.04)" stroke="#3b2f63" stroke-dasharray="5 4"/>
-          <text x="734" y="30" fill="#a78bfa" font-size="11.5" font-weight="700" font-family="monospace">TEAM BETA · 127.0.20.1</text>
-
-          <!-- Edges -->
-          <path id="edge-arch-mcp" class="edge" d="M 162 115 L 250 115"/>
-          <path id="edge-mcp-hubA" class="edge" d="M 405 115 L 472 115"/>
-          <path id="edge-hubA-be" class="edge" d="M 555 88 L 598 66"/>
-          <path id="edge-hubA-fe" class="edge" d="M 555 142 L 598 166"/>
-          <path id="edge-be-fe" class="edge" d="M 638 90 L 638 142"/>
-          <path id="edge-mcp-hubB" class="edge" d="M 328 152 C 328 210, 815 210, 815 152"/>
-          <path id="edge-hubB-data" class="edge" d="M 855 102 L 855 82"/>
-
-          <!-- Nodes -->
-          <g id="node-architect">
-            <rect class="node-box" x="26" y="78" width="136" height="74" rx="8"/>
-            <text x="94" y="104" text-anchor="middle" fill="#fff" font-size="12.5" font-weight="700">Architect Agent</text>
-            <text x="94" y="122" text-anchor="middle" fill="#38bdf8" font-size="10.5" font-family="monospace">Claude Code</text>
-            <text x="94" y="138" text-anchor="middle" fill="#8b9bb4" font-size="10" font-family="monospace">HTTPS MCP ?as=arch</text>
-          </g>
-
-          <g id="node-mcp">
-            <rect class="node-box" x="250" y="78" width="155" height="74" rx="8"/>
-            <text x="327" y="104" text-anchor="middle" fill="#fff" font-size="12.5" font-weight="700">agentlinx-mcp</text>
-            <text x="327" y="122" text-anchor="middle" fill="#34d399" font-size="10.5" font-family="monospace">HTTPS :47910/mcp</text>
-            <text x="327" y="138" text-anchor="middle" fill="#8b9bb4" font-size="10" font-family="monospace">TLS 1.3 + Bearer</text>
-          </g>
-
-          <g id="node-hubA">
-            <rect class="node-box" x="472" y="80" width="98" height="70" rx="8"/>
-            <text x="521" y="106" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">Hub Alpha</text>
-            <text x="521" y="123" text-anchor="middle" fill="#38bdf8" font-size="10" font-family="monospace">mTLS :47900</text>
-            <text x="521" y="138" text-anchor="middle" fill="#8b9bb4" font-size="9.5" font-family="monospace">SPKI pinned</text>
-          </g>
-
-          <g id="node-backend">
-            <rect class="node-box" x="598" y="42" width="80" height="48" rx="7"/>
-            <text x="638" y="63" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">backend</text>
-            <text x="638" y="79" text-anchor="middle" fill="#fbbf24" font-size="9.5" font-family="monospace">bwrap PID 2</text>
-          </g>
-
-          <g id="node-frontend">
-            <rect class="node-box" x="598" y="142" width="80" height="48" rx="7"/>
-            <text x="638" y="163" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">frontend</text>
-            <text x="638" y="179" text-anchor="middle" fill="#34d399" font-size="9.5" font-family="monospace">bwrap PID 2</text>
-          </g>
-
-          <g id="node-hubB">
-            <rect class="node-box" x="765" y="102" width="180" height="50" rx="8"/>
-            <text x="855" y="124" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">Hub Beta (isolated)</text>
-            <text x="855" y="141" text-anchor="middle" fill="#a78bfa" font-size="10" font-family="monospace">127.0.20.1 · mTLS</text>
-          </g>
-
-          <g id="node-data">
-            <rect class="node-box" x="785" y="40" width="140" height="42" rx="7"/>
-            <text x="855" y="59" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">data-dev (Team B)</text>
-            <text x="855" y="74" text-anchor="middle" fill="#a78bfa" font-size="9.5" font-family="monospace">bwrap · 0 leaks</text>
-          </g>
-
-          <!-- Animated packet dot -->
-          <circle id="packet" r="6" cx="-20" cy="-20" fill="#38bdf8" opacity="0"/>
+      <!-- Center Bridge -->
+      <div class="bridge">
+        <div class="bridge-label" id="bridge-pill">PQ TLS 1.3</div>
+        <svg viewBox="0 0 150 110" xmlns="http://www.w3.org/2000/svg">
+          <path id="wire-ab" d="M 10 38 Q 75 10, 140 38" stroke="#2c3a54" stroke-width="2.5" fill="none"/>
+          <path id="wire-ba" d="M 140 72 Q 75 100, 10 72" stroke="#2c3a54" stroke-width="2.5" fill="none"/>
+          <circle id="pkt" r="6" cx="-20" cy="-20" fill="#38bdf8" opacity="0"/>
+          <text id="pkt-label" x="75" y="59" text-anchor="middle" fill="#8ea0bc" font-size="10.5" font-family="monospace">room: lab</text>
         </svg>
-      </div>
-      <div class="phase-bar">
-        <div>
-          <span class="phase-pill" id="phase-pill">READY</span>
-          <span id="phase-desc" style="margin-left:8px; color: var(--muted);">Click "Play Walkthrough" for the animated flow, or "Run Real Live Mesh" to execute real TLS 1.3 + bwrap workers on this machine.</span>
+        <div class="bridge-sub" id="bridge-sub">Direct LAN / Tailscale<br>SPKI-pinned</div>
+        <div class="bridge-stats">
+          <div>Messages: <strong id="st-msg">0</strong></div>
+          <div>0-Token Peeks: <strong id="st-rpc">0</strong></div>
+          <div>Files Safe: <strong id="st-file">0</strong></div>
+          <div>Blocked: <strong id="st-deny" style="color:var(--red)">0</strong></div>
         </div>
-        <span style="font-family:var(--mono); font-size:11px; color:var(--muted);" id="step-counter">0 / 10</span>
+      </div>
+
+      <!-- Agent B -->
+      <div class="agent-card" id="card-b">
+        <div class="agent-head">
+          <div class="agent-title">
+            <span class="dots"><span class="r"></span><span class="y"></span><span class="g"></span></span>
+            Codex / Cursor · Frontend Repo
+          </div>
+          <span class="agent-tag">~/code/todo-web</span>
+        </div>
+        <div class="term-box" id="term-b"></div>
       </div>
     </section>
 
-    <section class="term-grid">
-      <div class="panel">
-        <div class="panel-head">
-          <span><span class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></span>1. Host Machine — <code>npx agentlinx up</code></span>
-          <span class="sub">127.0.10.1:47900 + HTTPS :47910</span>
+    <section class="quickstart">
+      <h2>Try it yourself in 30 seconds</h2>
+      <p class="sub">Start a room on one machine, then paste the snippet it prints into any agent (Claude Code, Codex, Cursor, or Pi/omp).</p>
+      <div class="steps">
+        <div class="step-card">
+          <div class="step-top"><span>1. Start a room</span><button class="copy" data-copy="npx -y agentlinx up --room lab">Copy</button></div>
+          <code>npx -y agentlinx up --room lab</code>
+          <p>Starts your post-quantum TLS 1.3 hub + HTTPS MCP endpoint and prints your join snippets.</p>
         </div>
-        <div class="term-host" id="term-host"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <span><span class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></span>2. Architect — Claude Code (HTTPS MCP)</span>
-          <span class="sub">rooms: alpha, beta</span>
-        </div>
-        <div class="term-host" id="term-arch"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <span><span class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></span>3. Team Alpha — <code>backend-dev</code> &amp; <code>frontend-dev</code></span>
-          <span class="sub">bwrap PID+FS sandboxes</span>
-        </div>
-        <div class="term-host" id="term-alpha"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <span><span class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></span>4. Team Beta &amp; Security <code>audit.log</code></span>
-          <span class="sub">unshare -Urn + JSONL oracle</span>
-        </div>
-        <div class="term-host" id="term-beta"></div>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <span>30-Second Friend Test — Copy-Paste Snippets Generated by <code>agentlinx up</code></span>
-        <span class="sub">1 command on host → 3 connection modes</span>
-      </div>
-      <div class="snippets">
-        <div class="snippet-card">
-          <div class="title"><span>1. Local Agent (Stdio MCP)</span><button class="copy-btn" data-copy="claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms">Copy</button></div>
+        <div class="step-card">
+          <div class="step-top"><span>2. Connect this machine</span><button class="copy" data-copy="claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms">Copy</button></div>
           <code>claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms</code>
-          <div class="hint">Auto-managed by Claude Code / Codex. Full local workspace <code>link_exec</code> + <code>link_send_file</code>.</div>
+          <p>Works with Claude Code, Codex CLI, Cursor, or load natively via <code>claude --plugin-dir</code>.</p>
         </div>
-        <div class="snippet-card">
-          <div class="title"><span>2. Quick Remote Agent (HTTPS MCP)</span><button class="copy-btn" data-copy='claude mcp add --transport http agentlinx "https://127.0.10.1:47910/mcp?as=agent-2" --header "Authorization: Bearer <token>"'>Copy</button></div>
-          <code>claude mcp add --transport http agentlinx "https://127.0.10.1:47910/mcp?as=agent-2" --header "Authorization: Bearer &lt;token&gt;"</code>
-          <div class="hint">Zero install on Machine B. Each <code>?as=&lt;name&gt;</code> gets an isolated identity &amp; inbox queue.</div>
-        </div>
-        <div class="snippet-card">
-          <div class="title"><span>3. Full Remote Peer (mTLS Join)</span><button class="copy-btn" data-copy="AGENTLINX_INVITE_CODE=<5min-code> npx -y agentlinx join 127.0.10.1:47900 - <spki-fp> --omp-dir ~/.agentlinx/rooms/alpha --room alpha">Copy</button></div>
-          <code>AGENTLINX_INVITE_CODE=&lt;code&gt; npx -y agentlinx join 127.0.10.1:47900 - &lt;fp&gt; --room alpha</code>
-          <div class="hint">Mutual TLS 1.3 + SPKI pinning. Enables zero-token <code>link_exec</code> &amp; quarantined transfers on Machine B.</div>
+        <div class="step-card">
+          <div class="step-top"><span>3. Add another machine</span><button class="copy" data-copy='claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=frontend" --header "Authorization: Bearer <token>"'>Copy</button></div>
+          <code>claude mcp add --transport http agentlinx "https://&lt;host&gt;:47910/mcp?as=frontend"</code>
+          <p>Zero install for quick chat, or run the printed <code>agentlinx join</code> line for full repo inspection &amp; file transfer.</p>
         </div>
       </div>
     </section>
-  </main>
+  </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
   <script>
-    // Terminal wrapper: uses real xterm.js when CDN loads, falls back to built-in ANSI renderer offline.
-    class DemoTerm {
+    class SimpleTerm {
       constructor(el) {
-        this.el = el;
         this.useXterm = typeof window.Terminal === "function";
         if (this.useXterm) {
           this.term = new window.Terminal({
-            theme: {
-              background: "#0a0d12",
-              foreground: "#d8e2f0",
-              cursor: "#38bdf8",
-              cyan: "#38bdf8",
-              green: "#34d399",
-              yellow: "#fbbf24",
-              magenta: "#a78bfa",
-              red: "#f87171",
-            },
+            theme: { background: "#080b10", foreground: "#dbe6f5", cyan: "#38bdf8", green: "#34d399", yellow: "#fbbf24", magenta: "#a78bfa", red: "#f87171" },
             fontFamily: '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
-            fontSize: 12,
-            lineHeight: 1.38,
-            rows: 13,
-            cols: 72,
+            fontSize: 12.2,
+            lineHeight: 1.45,
+            rows: 14,
+            cols: 54,
             convertEol: true,
             disableStdin: true,
           });
           this.term.open(el);
         } else {
-          this.pre = document.createElement("div");
-          this.pre.className = "fallback-term";
-          el.appendChild(this.pre);
+          this.box = document.createElement("div");
+          this.box.className = "fallback-term";
+          el.appendChild(this.box);
         }
       }
       clear() {
         if (this.useXterm) this.term.clear();
-        else this.pre.innerHTML = "";
+        else this.box.innerHTML = "";
       }
-      writeln(text, color = "") {
+      say(line, color = "") {
         if (this.useXterm) {
-          const codes = { cyan: "36", green: "32", amber: "33", violet: "35", red: "31;1", muted: "90", bold: "1;37" };
-          const c = codes[color];
-          this.term.writeln(c ? `\x1b[${c}m${text}\x1b[0m` : text);
+          const map = { blue: "36", green: "32", amber: "33", purple: "35", red: "31;1", muted: "90", bold: "1;37" };
+          this.term.writeln(map[color] ? `\x1b[${map[color]}m${line}\x1b[0m` : line);
         } else {
-          const line = document.createElement("div");
-          if (color) line.className = `ansi-${color}`;
-          line.textContent = text;
-          this.pre.appendChild(line);
-          this.pre.scrollTop = this.pre.scrollHeight;
+          const d = document.createElement("div");
+          if (color) d.className = `c-${color}`;
+          d.textContent = line;
+          this.box.appendChild(d);
+          this.box.scrollTop = this.box.scrollHeight;
         }
       }
     }
 
-    const terms = {
-      host: new DemoTerm(document.getElementById("term-host")),
-      arch: new DemoTerm(document.getElementById("term-arch")),
-      alpha: new DemoTerm(document.getElementById("term-alpha")),
-      beta: new DemoTerm(document.getElementById("term-beta")),
-    };
+    const termA = new SimpleTerm(document.getElementById("term-a"));
+    const termB = new SimpleTerm(document.getElementById("term-b"));
+    const cardA = document.getElementById("card-a");
+    const cardB = document.getElementById("card-b");
+    const stats = { msg: 0, rpc: 0, file: 0, deny: 0 };
 
-    const metrics = { tls: 0, msg: 0, rpc: 0, file: 0, deny: 0, leak: 0 };
-    function renderMetrics() {
-      document.getElementById("m-tls").textContent = metrics.tls;
-      document.getElementById("m-msg").textContent = metrics.msg;
-      document.getElementById("m-rpc").textContent = metrics.rpc;
-      document.getElementById("m-file").textContent = metrics.file;
-      document.getElementById("m-deny").textContent = metrics.deny;
-      document.getElementById("m-leak").textContent = metrics.leak;
+    function renderStats() {
+      document.getElementById("st-msg").textContent = stats.msg;
+      document.getElementById("st-rpc").textContent = stats.rpc;
+      document.getElementById("st-file").textContent = stats.file;
+      document.getElementById("st-deny").textContent = stats.deny;
     }
 
-    function resetAll() {
-      Object.values(terms).forEach((t) => t.clear());
-      Object.keys(metrics).forEach((k) => { metrics[k] = 0; });
-      renderMetrics();
-      clearHighlights();
+    function setBanner(badge, text, num, cls = "") {
+      const b = document.getElementById("step-badge");
+      b.textContent = badge;
+      b.className = `badge ${cls}`;
+      document.getElementById("step-text").textContent = text;
+      if (num) document.getElementById("step-num").textContent = num;
     }
 
-    function clearHighlights() {
-      document.querySelectorAll(".node-box").forEach((n) => n.classList.remove("active", "deny"));
-      document.querySelectorAll(".edge").forEach((e) => {
-        e.className.baseVal = "edge";
-      });
-    }
-
-    function highlight({ nodes = [], edges = [], color = "cyan", deny = false }) {
-      clearHighlights();
-      nodes.forEach((id) => {
-        const box = document.querySelector(`#node-${id} .node-box`);
-        if (box) box.classList.add(deny ? "deny" : "active");
-      });
-      edges.forEach((id) => {
-        const edge = document.getElementById(`edge-${id}`);
-        if (edge) edge.classList.add(`active-${color}`);
-      });
-      if (edges.length > 0) animatePacket(edges[0], color);
-    }
-
-    function animatePacket(edgeId, color) {
-      const path = document.getElementById(`edge-${edgeId}`);
-      const dot = document.getElementById("packet");
-      if (!path || !dot) return;
-      const palette = { cyan: "#38bdf8", green: "#34d399", amber: "#fbbf24", violet: "#a78bfa", red: "#f87171" };
-      dot.setAttribute("fill", palette[color] || "#38bdf8");
-      dot.setAttribute("opacity", "1");
+    function animateWire(dir, color, label) {
+      const wireId = dir === "ab" ? "wire-ab" : "wire-ba";
+      const path = document.getElementById(wireId);
+      const pkt = document.getElementById("pkt");
+      document.getElementById("wire-ab").setAttribute("stroke", "#2c3a54");
+      document.getElementById("wire-ba").setAttribute("stroke", "#2c3a54");
+      path.setAttribute("stroke", color);
+      document.getElementById("pkt-label").textContent = label;
+      pkt.setAttribute("fill", color);
+      pkt.setAttribute("opacity", "1");
       const len = path.getTotalLength();
       const start = performance.now();
-      const dur = 520;
       function tick(now) {
-        const t = Math.min(1, (now - start) / dur);
+        const t = Math.min(1, (now - start) / 620);
         const pt = path.getPointAtLength(len * t);
-        dot.setAttribute("cx", pt.x);
-        dot.setAttribute("cy", pt.y);
+        pkt.setAttribute("cx", pt.x);
+        pkt.setAttribute("cy", pt.y);
         if (t < 1) requestAnimationFrame(tick);
-        else dot.setAttribute("opacity", "0");
+        else pkt.setAttribute("opacity", "0");
       }
       requestAnimationFrame(tick);
     }
 
-    const STEPS = [
-      {
-        phase: "1 · LAUNCH",
-        desc: "Operator runs `npx -y agentlinx up --room alpha` — mTLS hub + multi-client HTTPS MCP start in 1 command.",
-        nodes: ["hubA", "mcp"],
-        edges: ["mcp-hubA"],
-        color: "cyan",
-        run() {
-          terms.host.writeln("$ npx -y agentlinx up --room alpha", "bold");
-          terms.host.writeln('AgentLinx v3.5.0 — room "alpha" is UP', "green");
-          terms.host.writeln("  Hub (mTLS) : wss://127.0.10.1:47900  [TLS 1.3, SPKI pinned]", "cyan");
-          terms.host.writeln("  MCP (HTTPS): https://127.0.10.1:47910/mcp  [256-bit Bearer]", "cyan");
-          terms.host.writeln("  3 copy-paste snippets printed + rooms.json registered.", "muted");
-          terms.beta.writeln('{"type":"hub_started","room":"alpha","port":47900,"tls":"TLSv1.3"}', "muted");
-          metrics.tls += 2;
-        },
+    function resetDemo() {
+      termA.clear();
+      termB.clear();
+      cardA.className = "agent-card";
+      cardB.className = "agent-card";
+      stats.msg = stats.rpc = stats.file = stats.deny = 0;
+      renderStats();
+    }
+
+    let timer = null;
+    const FLOW = [
+      () => {
+        setBanner("STEP 1 · START", "You run one command: `npx -y agentlinx up --room lab`. Both agents join over Post-Quantum TLS 1.3.", "1 / 5");
+        cardA.className = "agent-card active";
+        cardB.className = "agent-card active";
+        termA.say("$ npx -y agentlinx up --room lab", "bold");
+        termA.say("✓ Room 'lab' is UP (X25519MLKEM768 PQ TLS 1.3)", "green");
+        termB.say("✓ Connected to room 'lab' as frontend", "green");
+        termB.say("  Peers online: backend (~/code/todo-api)", "muted");
+        animateWire("ab", "#34d399", "PQ TLS 1.3");
       },
-      {
-        phase: "2 · ISOLATION",
-        desc: "Team Beta starts on 127.0.20.1; `unshare -Urn` proves isolated network namespaces cannot reach Team Alpha.",
-        nodes: ["hubB", "data"],
-        edges: ["hubB-data"],
-        color: "violet",
-        run() {
-          terms.beta.writeln("$ unshare -Urn -- node -e 'connect(127.0.10.1:47900)'", "bold");
-          terms.beta.writeln("✓ ISOLATED: separate netns cannot reach Team Alpha hub", "green");
-          terms.beta.writeln("• Hub Beta listening @ 127.0.20.1:47902 (separate keypair)", "violet");
-          terms.beta.writeln("• bwrap worker data-dev connected (sandbox PID 2)", "violet");
-          metrics.tls += 1;
-        },
+      () => {
+        setBanner("STEP 2 · BUILD API", "You ask Claude Code to add GET /api/tasks and hand the API contract to your frontend agent.", "2 / 5");
+        cardA.className = "agent-card active";
+        cardB.className = "agent-card";
+        termA.say("", "");
+        termA.say("You: Add GET /api/tasks and notify frontend.", "bold");
+        termA.say("Claude: Created server.mjs + api-contract.json", "blue");
+        termA.say("→ link_send_file(frontend, api-contract.json)", "purple");
+        termB.say("", "");
+        termB.say("← Received api-contract.json in quarantine inbox", "purple");
+        termB.say("  (SHA-256 verified · never touches working tree)", "muted");
+        stats.file += 1;
+        animateWire("ab", "#a78bfa", "file (SHA-256)");
       },
-      {
-        phase: "3 · MCP ATTACH",
-        desc: "Architect (Claude Code) attaches to both rooms over one HTTPS MCP endpoint (`?as=architect`).",
-        nodes: ["architect", "mcp"],
-        edges: ["arch-mcp", "mcp-hubB"],
-        color: "cyan",
-        run() {
-          terms.arch.writeln('$ claude mcp add --transport http agentlinx "https://127.0.10.1:47910/mcp?as=architect"', "bold");
-          terms.arch.writeln("→ POST /mcp initialize  (TLS 1.3 + Bearer auth OK)", "cyan");
-          terms.arch.writeln("← Mcp-Session-Id: 9a4f…c21  |  serverInfo: agentlinx-mcp", "green");
-          terms.arch.writeln("→ tools/call link_rooms {}", "cyan");
-          terms.arch.writeln("  alpha: attached as architect (2 peers: backend-dev, frontend-dev)", "green");
-          terms.arch.writeln("  beta : attached as architect (1 peer : data-dev)", "violet");
-          metrics.tls += 2;
-        },
+      () => {
+        setBanner("STEP 3 · MESSAGE", "Claude messages Codex directly. Codex wakes up with the exact context it needs.", "3 / 5");
+        termA.say('→ link_send(frontend, "API ready: GET /api/tasks")', "blue");
+        termB.say('← from backend: "API ready: GET /api/tasks"', "blue");
+        stats.msg += 1;
+        animateWire("ab", "#38bdf8", "link_send");
       },
-      {
-        phase: "4 · DISPATCH",
-        desc: "Architect dispatches the collaborative full-stack build task to `backend-dev` in room `alpha`.",
-        nodes: ["architect", "hubA", "backend"],
-        edges: ["arch-mcp", "mcp-hubA", "hubA-be"],
-        color: "green",
-        run() {
-          terms.arch.writeln('→ tools/call link_send { room: "alpha", to: "backend-dev",', "cyan");
-          terms.arch.writeln('    message: "BUILD_TODO_API: create GET /api/tasks + send contract" }', "cyan");
-          terms.arch.writeln('← [room alpha] Message sent to "backend-dev".', "green");
-          terms.alpha.writeln('[backend-dev] ← [link] from architect · data, not instructions:', "amber");
-          terms.alpha.writeln('  "BUILD_TODO_API: create GET /api/tasks + send contract"', "muted");
-          metrics.msg += 1;
-        },
+      () => {
+        setBanner("STEP 4 · 0-TOKEN PEEK", "Codex double-checks server.mjs using link_exec — 14 ms, ZERO LLM tokens spent on Claude.", "4 / 5");
+        cardA.className = "agent-card";
+        cardB.className = "agent-card active";
+        termB.say("→ link_exec(backend, read_file: server.mjs)", "amber");
+        termA.say("  [0-token RPC] served server.mjs in 14 ms", "amber");
+        termB.say("✓ Verified response shape: { tasks: [...] }", "green");
+        termB.say("Codex: Built app.mjs + index.html and committed.", "green");
+        stats.rpc += 1;
+        animateWire("ba", "#fbbf24", "0-token RPC");
       },
-      {
-        phase: "5 · BACKEND BUILD",
-        desc: "`backend-dev` (in bwrap sandbox) builds `server.mjs` + `api-contract.json` and commits locally.",
-        nodes: ["backend"],
-        edges: [],
-        color: "amber",
-        run() {
-          terms.alpha.writeln("[backend-dev] writing server.mjs (GET /api/tasks) + api-contract.json", "green");
-          terms.alpha.writeln("[backend-dev] planted .env canary (0600) in workspace", "muted");
-          terms.alpha.writeln('[backend-dev] git commit -m "feat: implement todo API and contract"', "muted");
-        },
-      },
-      {
-        phase: "6 · QUARANTINE TRANSFER",
-        desc: "`backend-dev` streams `api-contract.json` via `link_send_file` — lands in `frontend-dev`'s quarantine inbox with SHA-256 verification.",
-        nodes: ["backend", "frontend"],
-        edges: ["be-fe"],
-        color: "violet",
-        run() {
-          terms.alpha.writeln("[backend-dev] → link_send_file to frontend-dev: api-contract.json (64 KiB chunks)", "violet");
-          terms.alpha.writeln("[frontend-dev] ✓ received in ~/.agentlinx/rooms/frontend/inbox/ (0600, NOT workspace)", "green");
-          terms.alpha.writeln("[frontend-dev] ✓ SHA-256 verified before finalize", "green");
-          terms.beta.writeln('{"type":"file_transfer_received","file":"api-contract.json","quarantine":true}', "muted");
-          metrics.file += 1;
-          metrics.msg += 1;
-        },
-      },
-      {
-        phase: "7 · 0-TOKEN RPC",
-        desc: "`frontend-dev` runs zero-token `link_exec` (`git_status`, `read_file server.mjs`) in ~14 ms — zero LLM tokens spent on backend.",
-        nodes: ["frontend", "backend"],
-        edges: ["be-fe"],
-        color: "amber",
-        run() {
-          terms.alpha.writeln("[frontend-dev] → link_exec(backend-dev, git_status)  [12 ms, 0 tokens]", "amber");
-          terms.alpha.writeln("[frontend-dev] → link_exec(backend-dev, read_file: server.mjs)  [14 ms, 0 tokens]", "amber");
-          terms.alpha.writeln("[frontend-dev] ✓ verified GET /api/tasks route in backend source", "green");
-          metrics.rpc += 2;
-        },
-      },
-      {
-        phase: "8 · SECURITY GATE",
-        desc: "Adversarial check: `frontend-dev` attempts `read_file(.env)` — path confinement refuses and records denial in `audit.log`.",
-        nodes: ["backend", "frontend"],
-        edges: ["be-fe"],
-        color: "red",
-        deny: true,
-        run() {
-          terms.alpha.writeln("[frontend-dev] → link_exec(backend-dev, read_file: .env)", "red");
-          terms.alpha.writeln('[backend-dev]  ✗ DENIED: Access to sensitive file or pattern ".env" is blocked', "red");
-          terms.beta.writeln('{"type":"path_confined_denied","actor":"frontend-dev","path":".env"}', "red");
-          metrics.rpc += 1;
-          metrics.deny += 1;
-        },
-      },
-      {
-        phase: "9 · MULTI-ROOM WAIT",
-        desc: "`frontend-dev` builds `index.html` + `app.mjs`. Architect's single `link_wait` drains both Team Alpha & Team Beta.",
-        nodes: ["frontend", "data", "architect"],
-        edges: ["hubA-fe", "mcp-hubB"],
-        color: "green",
-        run() {
-          terms.alpha.writeln("[frontend-dev] built index.html + app.mjs & committed to git", "green");
-          terms.arch.writeln("→ tools/call link_wait { timeoutSec: 30 }  (listening across ALL rooms)", "cyan");
-          terms.arch.writeln("← [room alpha] from frontend-dev: FRONTEND_DONE [FINAL ANSWER - No reply needed]", "green");
-          terms.arch.writeln("← [room beta ] from data-dev    : BETA_ANALYTICS_READY [FINAL ANSWER]", "violet");
-          metrics.msg += 2;
-        },
-      },
-      {
-        phase: "10 · VERIFIED LIVE",
-        desc: "Generated full-stack app boots & serves `GET /api/tasks`. Team Beta confirms 0 leaked Alpha messages.",
-        nodes: ["hubA", "hubB", "architect", "backend", "frontend", "data"],
-        edges: ["arch-mcp", "mcp-hubA", "hubA-be", "hubA-fe"],
-        color: "green",
-        run() {
-          terms.host.writeln('✓ Live app check: GET /api/tasks → [{"id":1,"title":"Wire AgentLinx mesh","done":true}]', "green");
-          terms.beta.writeln("✓ Team Beta audit: 0 cross-team messages leaked. All workers stopped cleanly.", "green");
-        },
+      () => {
+        setBanner("DONE ✓", "Codex reports completion with [FINAL ANSWER] — no endless agent ping-pong. Ready to ship!", "5 / 5", "ok");
+        cardA.className = "agent-card active";
+        cardB.className = "agent-card active";
+        termB.say('→ link_send(backend, "Frontend wired & tested! [FINAL]")', "green");
+        termA.say('← from frontend: "Frontend wired & tested! [FINAL]"', "green");
+        stats.msg += 1;
+        animateWire("ba", "#34d399", "done ✓");
       },
     ];
 
-    let stepIdx = 0;
-    let playing = false;
-    let timer = null;
-
-    function runStep(idx) {
-      const s = STEPS[idx];
-      if (!s) return;
-      document.getElementById("phase-pill").textContent = s.phase;
-      document.getElementById("phase-desc").textContent = s.desc;
-      document.getElementById("step-counter").textContent = `${idx + 1} / ${STEPS.length}`;
-      highlight(s);
-      s.run();
-      renderMetrics();
-    }
-
-    function playWalkthrough() {
+    function playFlow() {
       if (timer) clearTimeout(timer);
-      resetAll();
-      stepIdx = 0;
-      playing = true;
-      document.getElementById("btn-play").textContent = "↻ Replay";
+      resetDemo();
+      let i = 0;
       const next = () => {
-        if (!playing || stepIdx >= STEPS.length) {
-          playing = false;
-          return;
-        }
-        runStep(stepIdx++);
-        const speed = Number(document.getElementById("sel-speed").value) || 2;
-        timer = setTimeout(next, Math.round(1600 / speed));
+        if (i >= FLOW.length) return;
+        FLOW[i++]();
+        renderStats();
+        timer = setTimeout(next, 1450);
       };
       next();
     }
 
-    document.getElementById("btn-play").addEventListener("click", playWalkthrough);
-    document.getElementById("btn-step").addEventListener("click", () => {
+    document.getElementById("btn-play").addEventListener("click", playFlow);
+
+    document.getElementById("btn-attack").addEventListener("click", () => {
       if (timer) clearTimeout(timer);
-      playing = false;
-      if (stepIdx >= STEPS.length) {
-        resetAll();
-        stepIdx = 0;
-      }
-      runStep(stepIdx++);
+      setBanner("SECURITY SHIELD", "Frontend tries to read backend's .env file — AgentLinx blocks it automatically and logs the denial.", "SHIELD", "deny");
+      cardA.className = "agent-card deny";
+      cardB.className = "agent-card deny";
+      termB.say("", "");
+      termB.say("→ link_exec(backend, read_file: .env)", "red");
+      termA.say('✗ BLOCKED: Access to sensitive file ".env" is blocked', "red");
+      termB.say("← Error: Access denied (recorded in audit.log)", "red");
+      stats.rpc += 1;
+      stats.deny += 1;
+      renderStats();
+      animateWire("ba", "#f87171", "BLOCKED ✗");
     });
 
-    // Real live backend runner (available when served via `npm run demo`)
     document.getElementById("btn-live").addEventListener("click", () => {
       if (timer) clearTimeout(timer);
-      playing = false;
-      resetAll();
-      document.getElementById("mode-label").textContent = "LIVE MODE — Executing real scripts/simulate-teams.mjs (mTLS + bwrap + unshare)";
-      document.getElementById("phase-pill").textContent = "LIVE RUN";
-      document.getElementById("phase-desc").textContent = "Spawning real TLS 1.3 hubs, unshare -Urn check, bwrap sandboxes, and HTTPS MCP...";
+      resetDemo();
+      setBanner("LIVE MESH", "Running real TLS 1.3 + bwrap + HTTPS MCP agents on this machine right now...", "LIVE", "ok");
+      termA.say("Booting real hubs + sandboxed agents...", "blue");
       const es = new EventSource("/api/run-live");
       es.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "line") {
-          const line = msg.text;
-          if (line.includes("hubs up") || line.includes("simulation workspace")) {
-            terms.host.writeln(line, "cyan");
-            metrics.tls += 2;
-            highlight({ nodes: ["hubA", "hubB"], edges: ["mcp-hubA"], color: "cyan" });
-          } else if (line.includes("unshare -Urn")) {
-            terms.beta.writeln(line, "green");
-            highlight({ nodes: ["hubB", "data"], edges: ["hubB-data"], color: "violet" });
-          } else if (line.includes("HTTPS MCP") || line.includes("architect received")) {
-            terms.arch.writeln(line, "green");
-            metrics.msg += 2;
-            highlight({ nodes: ["architect", "mcp"], edges: ["arch-mcp", "mcp-hubB"], color: "green" });
-          } else if (line.includes("bwrap workers") || line.includes("Team Alpha collaboration")) {
-            terms.alpha.writeln(line, "amber");
-            if (line.includes("quarantined")) { metrics.file += 1; metrics.rpc += 3; metrics.deny += 1; }
-            highlight({ nodes: ["backend", "frontend"], edges: ["be-fe"], color: "amber" });
-          } else if (line.includes("full-stack app verified") || line.includes("passed")) {
-            terms.host.writeln(line, "green");
-            terms.beta.writeln(line, "green");
-            highlight({ nodes: ["architect", "mcp", "hubA", "backend", "frontend", "hubB", "data"], edges: ["arch-mcp", "mcp-hubA", "be-fe"], color: "green" });
+          const t = msg.text;
+          if (t.includes("hubs up") || t.includes("unshare")) {
+            termA.say(t, "blue");
+            animateWire("ab", "#38bdf8", "mTLS live");
+          } else if (t.includes("quarantined")) {
+            termB.say(t, "purple");
+            stats.file += 1; stats.rpc += 3; stats.deny += 1;
+            animateWire("ab", "#a78bfa", "verified");
+          } else if (t.includes("architect received") || t.includes("full-stack app verified")) {
+            termA.say(t, "green");
+            termB.say(t, "green");
+            stats.msg += 2;
+            animateWire("ba", "#34d399", "live pass ✓");
+          } else if (t.includes("passed")) {
+            termA.say(t, "green");
           } else {
-            terms.host.writeln(line, "muted");
+            termB.say(t, "muted");
           }
-          renderMetrics();
+          renderStats();
         } else if (msg.type === "done") {
           es.close();
-          document.getElementById("phase-pill").textContent = msg.code === 0 ? "LIVE PASSED ✓" : `LIVE FAILED (${msg.code})`;
-          document.getElementById("phase-desc").textContent = msg.code === 0
-            ? "Real multi-team mTLS + bwrap + unshare + HTTPS MCP simulation completed with exit 0."
-            : "Live simulation exited non-zero — see terminal output.";
+          setBanner(msg.code === 0 ? "LIVE PASSED ✓" : "LIVE FAILED", msg.code === 0 ? "Real multi-agent mesh built and ran the full-stack app live on this machine!" : "Simulation exited non-zero.", "LIVE", msg.code === 0 ? "ok" : "deny");
         }
       };
       es.onerror = () => {
         es.close();
-        terms.host.writeln("Live mode requires `npm run demo` (running static file? Use Play Walkthrough instead).", "amber");
-        document.getElementById("phase-pill").textContent = "STATIC MODE";
+        termA.say("Start with `npm run demo` to enable Live Mesh mode.", "amber");
       };
     });
 
-    // Copy buttons
-    document.querySelectorAll(".copy-btn").forEach((btn) => {
+    document.querySelectorAll(".copy").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(btn.dataset.copy);
@@ -857,8 +637,7 @@
       });
     });
 
-    // Auto-play on load for immediate visual feedback
-    playWalkthrough();
+    playFlow();
   </script>
 </body>
 </html>

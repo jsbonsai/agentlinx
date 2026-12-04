@@ -112,7 +112,9 @@ function readLinkConfig() {
 
 function isLoopbackHost(host) {
   const value = String(host || "").trim().toLowerCase();
-  return value === "localhost" || value === "::1" || value.startsWith("127.");
+  if (value === "localhost" || value === "::1" || value === "[::1]") return true;
+  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  return Boolean(m && Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255);
 }
 
 /**
@@ -2172,7 +2174,7 @@ function runRooms(flags, positionals) {
     doc.rooms.push(entry);
     mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
     const tmpAdd = `${roomsFile}.tmp.${randomBytes(6).toString("hex")}`;
-    writeFileSync(tmpAdd, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(tmpAdd, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     try { chmodSync(tmpAdd, 0o600); } catch {}
     renameSync(tmpAdd, roomsFile);
     if (flags.json === true) emitJson({ ok: true, file: roomsFile, added: entry, rooms: doc.rooms });
@@ -2195,7 +2197,7 @@ function runRooms(flags, positionals) {
     }
     mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
     const tmpRm = `${roomsFile}.tmp.${randomBytes(6).toString("hex")}`;
-    writeFileSync(tmpRm, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(tmpRm, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     try { chmodSync(tmpRm, 0o600); } catch {}
     renameSync(tmpRm, roomsFile);
     if (flags.json === true) emitJson({ ok: true, file: roomsFile, removed: name, rooms: doc.rooms });

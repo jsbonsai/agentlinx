@@ -171,7 +171,7 @@ export function atomicWriteSecureFile(filePath: string, content: string | Buffer
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   const tmpPath = `${filePath}.tmp.${crypto.randomBytes(6).toString("hex")}`;
-  fs.writeFileSync(tmpPath, content, { mode: 0o600 });
+  fs.writeFileSync(tmpPath, content, { mode: 0o600, flag: "wx" });
   try {
     fs.chmodSync(tmpPath, 0o600);
   } catch {}

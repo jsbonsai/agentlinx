@@ -168,6 +168,9 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
       runtimes.get("__default__")!.lastSeenAt = now;
       return { key: "__default__", runtime: rt };
     }
+    if (!options.provisionAgentRooms) {
+      return { status: 400, error: "Per-client ?as=<name> requires isolated guest provisioning (use `agentlinx up`)" };
+    }
     if (!AGENT_NAME_RE.test(agentName)) {
       return { status: 400, error: `Invalid agent name "${agentName}"; must match ${AGENT_NAME_RE}` };
     }
@@ -179,9 +182,12 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     if (runtimes.size >= MAX_HTTP_IDENTITIES) {
       return { status: 429, error: `Maximum concurrent HTTP MCP identities (${MAX_HTTP_IDENTITIES}) reached` };
     }
-    const agentRooms = options.provisionAgentRooms
-      ? options.provisionAgentRooms(agentName)
-      : options.rooms.map((r) => ({ ...r, terminalName: agentName }));
+    let agentRooms: MultiServerOptions["rooms"];
+    try {
+      agentRooms = options.provisionAgentRooms(agentName);
+    } catch (err: unknown) {
+      return { status: 429, error: err instanceof Error ? err.message : String(err) };
+    }
     const rt = createMultiRuntime({ ...options, rooms: agentRooms }, (m) => log(`[as=${agentName}] ${m}`));
     runtimes.set(agentName, { runtime: rt, lastSeenAt: now });
     return { key: agentName, runtime: rt };

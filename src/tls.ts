@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import * as tls from "node:tls";
 import type { PeerCertificate, TLSSocket } from "node:tls";
 import type { Socket } from "node:net";
 import type { ServerOptions as HttpsServerOptions } from "node:https";
@@ -30,16 +31,12 @@ export const CLASSICAL_ECDH_CURVES = "X25519:P-256";
 
 let cachedEcdhCurve: string | null = null;
 
-/** Probe once whether this OpenSSL/runtime accepts `X25519MLKEM768` in `ecdhCurve`. */
+/** Probe once via `tls.createSecureContext` whether this runtime actually supports `X25519MLKEM768`. */
 export function getPreferredEcdhCurve(): string {
   if (cachedEcdhCurve !== null) return cachedEcdhCurve;
   try {
-    // OpenSSL 3.5+ supports X25519MLKEM768 natively; earlier runtimes throw on setECDHCurve.
-    const openssl = process.versions.openssl || "";
-    const m = /^(\d+)\.(\d+)/.exec(openssl);
-    const major = m ? Number(m[1]) : 0;
-    const minor = m ? Number(m[2]) : 0;
-    cachedEcdhCurve = major > 3 || (major === 3 && minor >= 5) ? HYBRID_PQ_ECDH_CURVES : CLASSICAL_ECDH_CURVES;
+    tls.createSecureContext({ ecdhCurve: HYBRID_PQ_ECDH_CURVES, minVersion: "TLSv1.3" });
+    cachedEcdhCurve = HYBRID_PQ_ECDH_CURVES;
   } catch {
     cachedEcdhCurve = CLASSICAL_ECDH_CURVES;
   }

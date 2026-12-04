@@ -28,6 +28,7 @@ import { startServe, type ServeHandle } from "./serve.js";
 
 const SAFE_ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const HTTP_GUEST_PASS_THROUGH = ["link_send", "link_list"] as const;
+const MAX_PROVISIONED_GUESTS = 32;
 
 export interface UpOptions {
   room?: string;
@@ -78,7 +79,15 @@ function registerRoomInFile(roomsFile: string, roomName: string, stateDir: strin
  * hub-stored display name (Invariant 22).
  */
 function provisionHttpGuestState(hubDir: string, room: string, hub: ServeHandle["node"], guestName: string): string {
-  const guestDir = path.join(hubDir, "http-guests", guestName);
+  const guestsRoot = path.join(hubDir, "http-guests");
+  const guestDir = path.join(guestsRoot, guestName);
+  if (!fs.existsSync(guestDir)) {
+    fs.mkdirSync(guestsRoot, { recursive: true, mode: 0o700 });
+    const existingGuests = fs.readdirSync(guestsRoot).filter((d) => !d.startsWith("."));
+    if (existingGuests.length >= MAX_PROVISIONED_GUESTS) {
+      throw new Error(`Maximum provisioned HTTP guest identities (${MAX_PROVISIONED_GUESTS}) reached for room "${room}"`);
+    }
+  }
   fs.mkdirSync(guestDir, { recursive: true, mode: 0o700 });
   const guestId = getOrCreateDeviceIdentity(guestDir);
   const now = Date.now();
@@ -163,6 +172,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
         { name: room, dir: provisionHttpGuestState(stateDir, room, serve.node, agentName), terminalName: agentName },
       ],
       allowedPassThroughTools: HTTP_GUEST_PASS_THROUGH,
+      redactHostPaths: true,
       childScript: options.childScript,
       logDir,
       host: mcpHost,

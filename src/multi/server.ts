@@ -134,6 +134,8 @@ export interface MultiServerOptions {
   logDir: string;
   /** Optional allowlist of pass-through tools (e.g. least-privilege HTTP guests restrict to chat/list). */
   allowedPassThroughTools?: readonly string[];
+  /** Omit host filesystem `dir` from roomView structuredContent (for remote HTTP guests). */
+  redactHostPaths?: boolean;
 }
 
 export interface MultiMcpRuntime {
@@ -267,15 +269,16 @@ export function createMultiRuntime(
 
   function roomView(slot: Slot): Record<string, unknown> {
     const c = slot.conn;
-    return {
+    const view: Record<string, unknown> = {
       room: slot.room.name,
-      dir: slot.room.dir,
       terminalName: slot.room.terminalName,
       phase: c?.phase ?? "starting",
       detail: c?.detail ?? "",
       peers: c?.roster ?? [],
       waiting: queue.filter((m) => m.room === slot.room.name).length,
     };
+    if (!options.redactHostPaths) view.dir = slot.room.dir;
+    return view;
   }
 
   const ROOM_PROP = {

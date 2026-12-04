@@ -109,3 +109,17 @@
   - `npm run typecheck`: pass
   - `tests/regression/pq-and-hardening.test.mjs` (7/7, incl. live `X25519MLKEM768` handshake), `https-mcp-and-teams.test.mjs` (5/5), `multi-room.test.mjs` (9/9), `tests/security.test.mjs` (33/33): 54/54 pass
   - `npm run smoke` & `npm run simulate`: pass
+
+### Completed (2026-12-04, Part 5 — Vibe-Coder Demo Redesign, Docs & Adversarial Audit Round 2)
+- **Demo UI redesign (`demo/index.html`, `demo/server.mjs`):**
+  - Rebuilt `demo/index.html` into a clean, normie/vibe-coder-friendly 2-agent side-by-side experience (Claude Code Backend <-> PQ TLS 1.3 Bridge <-> Codex/Cursor Frontend), 5-step plain-English walkthrough, one-click `🛡 Test Security (.env Peek)` button, live mesh button, and 3-step 30-second quickstart.
+  - Hardened `demo/server.mjs` with strict loopback `Host` header validation, `Sec-Fetch-Site`/Origin CSRF check, and `activeChild` reference lock with `SIGKILL` fallback.
+- **Documentation (`SECURITY.md`):**
+  - Added §14 (Hybrid Post-Quantum Key Exchange `X25519MLKEM768` + honest ML-DSA-65 roadmap) and §15 (Streamable HTTPS MCP & `agentlinx up` least-privilege guest model).
+- **Adversarial Audit Round 2 fixes closed:**
+  - Capped total provisioned HTTP guest identities (`MAX_PROVISIONED_GUESTS = 32` in `src/up.ts`) to prevent unbounded disk & `paired-devices.json` bloat.
+  - Disallowed `?as=<name>` on standalone `agentlinx-mcp --https` without `provisionAgentRooms` (`src/multi/http.ts`) so standalone HTTP MCP cannot spoof names under the host's device cert.
+  - Redacted host filesystem `dir` from `link_rooms`/`link_status` structuredContent for remote HTTP guests (`redactHostPaths: true` in `src/multi/server.ts` & `src/up.ts`).
+  - Upgraded `getPreferredEcdhCurve()` (`src/tls.ts`) to probe runtime PQ support via `tls.createSecureContext` instead of version regex alone.
+  - Added `flag: "wx"` to `atomicWriteSecureFile` (`src/identity.ts`) and `runRooms` (`bin/omp-link.mjs`), and mirrored strict `isLoopbackHost()` in `bin/omp-link.mjs`.
+- **Verification (all green):** `npm run typecheck`, `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `multi-room` (9/9), `security` (33/33), `npm run smoke`, `npm run simulate`, and live demo HTTP check (`http://127.0.0.1:47980/`).
