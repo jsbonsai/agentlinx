@@ -380,9 +380,26 @@ export const COMMANDS = Object.freeze([
       flag("--room", "value", "Human label for the room (default link)", "label"),
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
       flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10; 0 never holds or stops)", "n"),
-      flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
+      flag("--port", "value", "TCP port to listen on (default 47900; 0 binds a free port)", "n"),
       flag("--omp-dir", "value", "State directory (default: the usual state dir, or $OMP_DIR)", "dir"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind, which answers on every interface"),
+    ],
+  }),
+  command({
+    name: "rooms",
+    surface: "cli",
+    usage: "rooms [list | add <name> <dir> [--name <terminal>] | remove <name>]",
+    summary: "Manage the multi-room config (~/.config/agentlinx/rooms.json)",
+    maxArgs: 3,
+    details: [
+      "Edits the rooms file read by `agentlinx-mcp --rooms`.",
+      "  rooms list                          List configured rooms (default)",
+      "  rooms add <name> <dir> [--name X]   Add or update a room entry",
+      "  rooms remove <name>                 Remove a room entry",
+    ],
+    flags: [
+      flag("--file", "value", "Rooms file path (default ~/.config/agentlinx/rooms.json)", "path"),
+      flag("--name", "value", "Optional per-room terminalName for `rooms add`", "terminal"),
     ],
   }),
   command({

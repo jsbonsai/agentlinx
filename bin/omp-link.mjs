@@ -8,9 +8,9 @@
 // codes all come from src/command-registry.mjs — this file never invents a
 // verb or a help line of its own.
 
-import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { randomBytes, createHash, X509Certificate } from "node:crypto";
 import { createInterface } from "node:readline/promises";
@@ -32,8 +32,8 @@ import {
 const REPO_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const VERSION = getVersion();
 
-const HUB_PORT = 9900;
-const UDP_DISCOVERY_PORT = 9901;
+const HUB_PORT = 47900;
+const UDP_DISCOVERY_PORT = 47901;
 const LOOPBACK_PROBE_TIMEOUT_MS = 800;
 const REMOTE_PROBE_TIMEOUT_MS = 1200;
 const UDP_SCAN_WINDOW_MS = 900;
@@ -74,12 +74,15 @@ function resolveAgentBin() {
 
 /** Same rule as getOmpDir() in src/identity.ts, reimplemented because this file must run under bare node. */
 function resolveOmpDir() {
+  if (process.env.AGENTLINX_DIR) return process.env.AGENTLINX_DIR;
   if (process.env.OMP_DIR) return process.env.OMP_DIR;
+  const agentlinxDir = join(homedir(), ".agentlinx");
+  if (existsSync(agentlinxDir)) return agentlinxDir;
   const ompDir = join(homedir(), ".omp");
   if (existsSync(ompDir)) return ompDir;
   const piDir = join(homedir(), ".pi");
   if (existsSync(piDir)) return piDir;
-  return ompDir;
+  return agentlinxDir;
 }
 
 /**
@@ -119,14 +122,18 @@ function isLoopbackHost(host) {
  * stronger mode is the opt-in to `lan`, and it outranks a `loopback` from the weaker channels.
  */
 function effectiveNetwork(config) {
-  const bindEnv = typeof process.env.OMP_LINK_BIND === "string" ? process.env.OMP_LINK_BIND.trim() : "";
-  const envMode = normalizeNetworkMode(process.env.OMP_LINK_NETWORK);
+  const bindRaw = process.env.AGENTLINX_BIND ?? process.env.OMP_LINK_BIND;
+  const bindEnv = typeof bindRaw === "string" ? bindRaw.trim() : "";
+  const bindSourceName = process.env.AGENTLINX_BIND !== undefined ? "AGENTLINX_BIND" : "OMP_LINK_BIND";
+  const netRaw = process.env.AGENTLINX_NETWORK ?? process.env.OMP_LINK_NETWORK;
+  const envMode = normalizeNetworkMode(netRaw);
+  const netSourceName = process.env.AGENTLINX_NETWORK !== undefined ? "AGENTLINX_NETWORK" : "OMP_LINK_NETWORK";
   const configMode = normalizeNetworkMode(config?.network);
   let mode = envMode || configMode;
-  let source = envMode ? "OMP_LINK_NETWORK" : (configMode ? "link.json" : "default");
+  let source = envMode ? netSourceName : (configMode ? "link.json" : "default");
   if (bindEnv && (!mode || (mode === "loopback" && !isLoopbackHost(bindEnv)))) {
     mode = isLoopbackHost(bindEnv) ? "loopback" : "lan";
-    source = "OMP_LINK_BIND";
+    source = bindSourceName;
   }
   return { mode: mode || DEFAULT_NETWORK_MODE, source, bindHost: bindEnv || null };
 }
@@ -134,7 +141,7 @@ function effectiveNetwork(config) {
 function describeNetwork(effective) {
   const where = effective.source === "default"
     ? `default: "network" is unset or not one of ${NETWORK_MODES.join(", ")}`
-    : `from ${effective.source}${effective.bindHost && effective.source === "OMP_LINK_BIND" ? ` ${effective.bindHost}` : ""}`;
+    : `from ${effective.source}${effective.bindHost && (effective.source === "AGENTLINX_BIND" || effective.source === "OMP_LINK_BIND") ? ` ${effective.bindHost}` : ""}`;
   return effective.mode === "loopback"
     ? `loopback (this machine only: other machines cannot join; ${where})`
     : `${effective.mode} (reachable from other machines; ${where})`;
@@ -1378,10 +1385,10 @@ async function runServe(flags) {
   return await handle.done;
 }
 
-// ── Local hub snapshots (EMBER read API, S5a) ────────────────────────────────
+// ── Local hub snapshots (read API, S5a) ──────────────────────────────────────
 
 /**
- * Schema names EMBER reads. A schemaVersion is bumped only when an existing field changes
+ * Snapshot schema names. A schemaVersion is bumped only when an existing field changes
  * meaning or disappears; adding fields keeps the same version.
  */
 const SNAPSHOT_SCHEMAS = Object.freeze({
@@ -1394,7 +1401,7 @@ const SNAPSHOT_SCHEMAS = Object.freeze({
 });
 
 /**
- * A read that no hub answered is not "an empty room": EMBER must not mistake an absent hub for
+ * A read that no hub answered is not "an empty room": callers must not mistake an absent hub for
  * zero peers or holds. `connected` says whether ANY hub answered; `ok` is the RPC verdict.
  */
 function readRpcCode(snap) {
@@ -1695,7 +1702,7 @@ async function runDevices(flags, positionals) {
   return EXIT.OK;
 }
 
-// ── S5b write verbs (EMBER driver) ───────────────────────────────────────────
+// ── S5b write verbs ──────────────────────────────────────────────────────────
 
 /**
  * A failed write is not a report: the CLI exits 3 when no local hub answered (nothing could
@@ -1812,9 +1819,9 @@ async function runInvite(flags) {
   }
   const invite = snap.result || {};
   const joinCommand = buildJoinCommand(invite);
-  // The task contract for EMBER: a join code and its expiry. The SAS words never leave the
+  // The invite contract: a join code and its expiry. The SAS words never leave the
   // local terminal, and the secret is a credential, so it appears in no audit line either.
-  // `expires_at` is kept as the deprecated alias the first EMBER build read. The rest is what
+  // `expires_at` is kept as a backward-compatible alias alongside `expiresAt`. The rest is what
   // the other machine needs: where to dial, which key to pin, and the line that does both.
   if (flags.json === true) {
     writeRpcJson(snap, {
@@ -1979,9 +1986,9 @@ async function runJoin(flags, positionals) {
   }
   // `-` keeps the credential off argv: the invite's paste line sets it for this one command.
   if (secret === "-") {
-    secret = String(process.env.OMP_LINK_INVITE_CODE || "").trim();
+    secret = String(process.env.AGENTLINX_INVITE_CODE || process.env.OMP_LINK_INVITE_CODE || "").trim();
     if (!secret) {
-      console.error("The invite secret is \"-\" but OMP_LINK_INVITE_CODE is not set; paste the whole line omp-link invite printed.");
+      console.error("The invite secret is \"-\" but AGENTLINX_INVITE_CODE / OMP_LINK_INVITE_CODE is not set; paste the whole line agentlinx invite printed.");
       return EXIT.USAGE;
     }
   }
@@ -2071,7 +2078,10 @@ async function runJoin(flags, positionals) {
     if (flags.json === true) {
       emitJson({ ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: roomLabel || "link" });
     } else {
+      const label = roomLabel || "link";
       emit(`Joined ${plainLine(target, 128)} as "${plainLine(storedName, 80)}". State and pinned host recorded in ${ompDir}.`);
+      emit(`  Add to multi-room MCP: agentlinx rooms add ${label} ${ompDir}`);
+      emit(`  Or run directly      : agentlinx-mcp --room ${label}=${ompDir} --name ${plainLine(storedName, 80)}`);
     }
     return EXIT.OK;
   } catch (err) {
@@ -2089,6 +2099,100 @@ function defaultJoinName() {
     host = String(hostname() || "").split(".")[0].replace(/[^A-Za-z0-9._-]/g, "").replace(/^[^A-Za-z0-9_]+/, "").slice(0, 40);
   } catch {}
   return host || `omp-link-join-${process.pid}`;
+}
+
+// ── Multi-room config (`agentlinx rooms`) ────────────────────────────────────
+
+function defaultRoomsFilePath() {
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx", "rooms.json");
+}
+
+function runRooms(flags, positionals) {
+  const sub = String(positionals[0] || "list").trim().toLowerCase();
+  const roomsFile = typeof flags.file === "string" && flags.file.trim()
+    ? flags.file.trim()
+    : defaultRoomsFilePath();
+  let doc = { rooms: [] };
+  if (existsSync(roomsFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(roomsFile, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.rooms)) {
+        doc = parsed;
+      } else {
+        console.error(`${roomsFile}: expected {"rooms": [...]}`);
+        return EXIT.ERROR;
+      }
+    } catch (err) {
+      console.error(`Cannot read ${roomsFile}: ${err?.message || String(err)}`);
+      return EXIT.ERROR;
+    }
+  }
+
+  if (sub === "list") {
+    if (flags.json === true) {
+      emitJson({ ok: true, file: roomsFile, rooms: doc.rooms });
+    } else if (doc.rooms.length === 0) {
+      emit(`No rooms configured in ${roomsFile}.`);
+      emit("Add one with: agentlinx rooms add <name> <state-dir>");
+    } else {
+      emit(`Rooms in ${roomsFile}:`);
+      for (const r of doc.rooms) {
+        const who = r.terminalName ? ` (as ${r.terminalName})` : "";
+        emit(`  ${r.name}  ${r.dir}${who}`);
+      }
+    }
+    return EXIT.OK;
+  }
+
+  if (sub === "add") {
+    const name = String(positionals[1] || "").trim();
+    const dir = String(positionals[2] || "").trim();
+    if (!name || !dir) {
+      console.error("Usage: agentlinx rooms add <name> <state-dir> [--name <terminal>]");
+      return EXIT.USAGE;
+    }
+    if (!SAFE_NAME.test(name)) {
+      console.error(`Room name "${plainLine(name, 80)}" must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$.`);
+      return EXIT.USAGE;
+    }
+    const termName = typeof flags.name === "string" && flags.name.trim() ? flags.name.trim() : undefined;
+    if (termName && !SAFE_NAME.test(termName)) {
+      console.error(`--name "${plainLine(termName, 80)}" must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$.`);
+      return EXIT.USAGE;
+    }
+    const resolvedDir = resolve(dir);
+    const entry = termName ? { name, dir: resolvedDir, terminalName: termName } : { name, dir: resolvedDir };
+    doc.rooms = doc.rooms.filter((r) => r.name !== name);
+    doc.rooms.push(entry);
+    mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
+    writeFileSync(roomsFile, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    if (flags.json === true) emitJson({ ok: true, file: roomsFile, added: entry, rooms: doc.rooms });
+    else emit(`Saved room "${name}" -> ${resolvedDir} in ${roomsFile}.`);
+    return EXIT.OK;
+  }
+
+  if (sub === "remove" || sub === "rm") {
+    const name = String(positionals[1] || "").trim();
+    if (!name) {
+      console.error("Usage: agentlinx rooms remove <name>");
+      return EXIT.USAGE;
+    }
+    const before = doc.rooms.length;
+    doc.rooms = doc.rooms.filter((r) => r.name !== name);
+    if (doc.rooms.length === before) {
+      if (flags.json === true) emitJson({ ok: false, file: roomsFile, error: `Room "${name}" not found` });
+      else console.error(`Room "${name}" not found in ${roomsFile}.`);
+      return EXIT.REFUSED;
+    }
+    mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
+    writeFileSync(roomsFile, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    if (flags.json === true) emitJson({ ok: true, file: roomsFile, removed: name, rooms: doc.rooms });
+    else emit(`Removed room "${name}" from ${roomsFile}.`);
+    return EXIT.OK;
+  }
+
+  console.error(`Unknown rooms subcommand "${sub}". Use list, add, or remove.`);
+  return EXIT.USAGE;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
@@ -2193,6 +2297,9 @@ if (!known && !removed) {
       break;
     case "serve":
       code = await runServe(flags);
+      break;
+    case "rooms":
+      code = runRooms(flags, positionals);
       break;
     case "update":
       code = await runUpdate(flags);

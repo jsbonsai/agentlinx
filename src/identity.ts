@@ -153,13 +153,16 @@ export const SAS_WORD_LIST: readonly string[] = Object.freeze([
 ]);
 
 export function getOmpDir(): string {
+  if (process.env.AGENTLINX_DIR) return process.env.AGENTLINX_DIR;
   if (process.env.OMP_DIR) return process.env.OMP_DIR;
   const home = os.homedir();
+  const agentlinxDir = path.join(home, ".agentlinx");
+  if (fs.existsSync(agentlinxDir)) return agentlinxDir;
   const ompDir = path.join(home, ".omp");
   if (fs.existsSync(ompDir)) return ompDir;
   const piDir = path.join(home, ".pi");
   if (fs.existsSync(piDir)) return piDir;
-  return ompDir;
+  return agentlinxDir;
 }
 
 export function atomicWriteSecureFile(filePath: string, content: string | Buffer): void {
@@ -475,10 +478,12 @@ export type DeviceKeyType = "ed25519" | "ec";
  * mixed fleet that must agree on one type; anything else is refused rather than guessed at.
  */
 export function preferredDeviceKeyType(env: NodeJS.ProcessEnv = process.env): DeviceKeyType {
-  const forced = env.OMP_LINK_KEY_TYPE?.trim().toLowerCase();
+  const rawForced = env.AGENTLINX_KEY_TYPE ?? env.OMP_LINK_KEY_TYPE;
+  const forced = rawForced?.trim().toLowerCase();
   if (forced) {
     if (forced === "ed25519" || forced === "ec") return forced;
-    throw new Error(`OMP_LINK_KEY_TYPE must be "ed25519" or "ec", not ${JSON.stringify(env.OMP_LINK_KEY_TYPE)}.`);
+    const varName = env.AGENTLINX_KEY_TYPE !== undefined ? "AGENTLINX_KEY_TYPE" : "OMP_LINK_KEY_TYPE";
+    throw new Error(`${varName} must be "ed25519" or "ec", not ${JSON.stringify(rawForced)}.`);
   }
   return process.versions.boringssl !== undefined ? "ec" : "ed25519";
 }

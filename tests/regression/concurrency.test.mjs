@@ -36,7 +36,7 @@ import { ABSOLUTE_TIMEOUT_MS, CHUNK_SIZE } from "../../src/transfer-receiver.js"
 // asserted every cycle.
 
 /** The one port the tool is not free to choose: `attemptLocalSuccession` and `omp-link cleanup` hardcode it. */
-const HUB_PORT = 9900;
+const HUB_PORT = 47900;
 
 const live = new Set();
 

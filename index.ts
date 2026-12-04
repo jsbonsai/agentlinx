@@ -197,17 +197,17 @@ function receiptField(value: unknown, max = 28): string {
 function normalizeEndpoint(raw: string): { endpoint: string } | { error: string } {
   const trimmed = raw.trim().replace(/^(wss?|https?):\/\//i, "").replace(/\/+$/, "");
   if (!trimmed || /[\s/?#]/.test(trimmed)) {
-    return { error: `"${raw}" is not an address. Use <ip-or-host>:<port>, e.g. /link join 192.168.1.43:9900` };
+    return { error: `"${raw}" is not an address. Use <ip-or-host>:<port>, e.g. /link join 192.168.1.43:${DEFAULT_PORT}` };
   }
   const match = /^(\[[0-9A-Fa-f:]+\]|[^:]+)(?::(\d+))?$/.exec(trimmed);
   if (!match) {
-    return { error: `"${raw}" is not an address. Use <ip-or-host>:<port>, e.g. /link join 192.168.1.43:9900` };
+    return { error: `"${raw}" is not an address. Use <ip-or-host>:<port>, e.g. /link join 192.168.1.43:${DEFAULT_PORT}` };
   }
   const host = match[1];
   if (match[2] === undefined) return { endpoint: `${host}:${DEFAULT_PORT}` };
   const port = Number(match[2]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return { error: `Port ${match[2]} is out of range in "${raw}". Ports are 1-65535; omp-link hubs listen on ${DEFAULT_PORT}.` };
+    return { error: `Port ${match[2]} is out of range in "${raw}". Ports are 1-65535; agentlinx hubs listen on ${DEFAULT_PORT}.` };
   }
   return { endpoint: `${host}:${port}` };
 }
@@ -362,11 +362,14 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
   };
-  const wakeEnabled = (): boolean => resolveWakeEnabled(readFlag("link-wake"), process.env.OMP_LINK_WAKE);
+  const wakeEnabled = (): boolean =>
+    resolveWakeEnabled(readFlag("link-wake"), process.env.AGENTLINX_WAKE ?? process.env.OMP_LINK_WAKE);
   let wakeBudgetState: WakeBudget | null = null;
   /** Created on first use, once the launch flags are readable; one budget per agent process. */
   const wakeBudget = (): WakeBudget => {
-    wakeBudgetState ??= new WakeBudget(parseWakeBudget(readFlag("link-wake-budget"), process.env.OMP_LINK_WAKE_BUDGET));
+    wakeBudgetState ??= new WakeBudget(
+      parseWakeBudget(readFlag("link-wake-budget"), process.env.AGENTLINX_WAKE_BUDGET ?? process.env.OMP_LINK_WAKE_BUDGET),
+    );
     return wakeBudgetState;
   };
   /** From the host's agent_start/agent_end events; used only when no context can say isIdle(). */

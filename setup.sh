@@ -35,20 +35,20 @@ link_into_place() {
   ln -sfn "$src" "$dst"
 }
 
-echo "⚡ Setting up omp-link..."
+echo "⚡ Setting up AgentLinx..."
 
 # 1. Cleanup old versions and stale registrations
 echo "🧹 Cleaning up legacy versions and stale configs..."
 
-# Report — never kill — whatever holds 9900/9901. Setup has no way to prove a
-# listener is an omp-link hub, and killing by port has taken down live agent
-# sessions and unrelated dev servers. Use `omp-link cleanup` for that: it proves
+# Report — never kill — whatever holds 47900/47901. Setup has no way to prove a
+# listener is an AgentLinx hub, and killing by port has taken down live agent
+# sessions and unrelated dev servers. Use `agentlinx cleanup` for that: it proves
 # ownership over /status first and asks before signalling anything.
 if command -v lsof >/dev/null 2>&1; then
-  PORT_HOLDERS="$(lsof -nP -iTCP:9900 -sTCP:LISTEN -t 2>/dev/null || true)"
+  PORT_HOLDERS="$(lsof -nP -iTCP:47900 -sTCP:LISTEN -t 2>/dev/null || true)"
   if [[ -n "$PORT_HOLDERS" ]]; then
-    echo "  ! Port 9900 is already in use by PID(s): $(echo "$PORT_HOLDERS" | tr '\n' ' ')"
-    echo "    Left running. Inspect with: omp-link cleanup"
+    echo "  ! Port 47900 is already in use by PID(s): $(echo "$PORT_HOLDERS" | tr '\n' ' ')"
+    echo "    Left running. Inspect with: agentlinx cleanup"
   fi
 fi
 

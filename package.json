@@ -23,12 +23,15 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "files": [
+    ".claude-plugin",
+    ".mcp.json",
     "AGENT.md",
     "CHANGELOG.md",
     "LICENSE",
     "NOTICE",
     "README.md",
     "bin",
+    "contrib",
     "index.ts",
     "setup.sh",
     "skills",

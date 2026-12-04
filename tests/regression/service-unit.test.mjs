@@ -20,15 +20,15 @@ function unitKey(lines, key) {
   return line ? line.slice(key.length + 1) : null;
 }
 
-describe("REGRESSION: contrib/ember-link.service is a real serve invocation a supervisor can trust", () => {
-  const text = read("contrib/ember-link.service");
+describe("REGRESSION: contrib/agentlinx-serve.service is a real serve invocation a supervisor can trust", () => {
+  const text = read("contrib/agentlinx-serve.service");
   const lines = text.split("\n").map((l) => l.trim());
 
   test("ExecStart parses on the CLI surface as `serve` with --network loopback", () => {
     const execStart = unitKey(lines, "ExecStart");
     assert.ok(execStart, "ExecStart is missing");
     const tokens = execStart.split(/\s+/);
-    assert.match(tokens[0], /\/omp-link$/, `ExecStart program is not omp-link: ${tokens[0]}`);
+    assert.match(tokens[0], /\/agentlinx$/, `ExecStart program is not agentlinx: ${tokens[0]}`);
     const invocation = parseInvocation(tokens.slice(1), { surface: "cli" });
     assert.strictEqual(invocation.error, null, invocation.error);
     assert.strictEqual(invocation.command, "serve");

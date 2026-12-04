@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { type TLSSocket } from "node:tls";
 import { exec } from "node:child_process";
-// Ember Crew patch (bun-ws): import the real `ws` package by path. Under Bun (omp's runtime) the
+// Bun compatibility (bun-ws): import the real `ws` package by path. Under Bun (omp's runtime) the
 // bare "ws" specifier is replaced by Bun's own shim, which ignores key/cert/checkServerIdentity, so
 // an agent inside omp could never complete the mutual-TLS handshake. Node resolves the same file.
 // The types still come from the "ws" package (type-only, erased at run time).
@@ -173,7 +173,7 @@ export interface TerminalDescriptor {
   name: string;
   workspaceLabel?: string;
   isSelf?: boolean;
-  /** Verified local-sibling connection (this device's own principal); not a room peer to EMBER. */
+  /** Verified local-sibling connection (this device's own principal); filtered from peer lists. */
   ephemeral?: boolean;
 }
 
@@ -2486,8 +2486,8 @@ export class LinkNode {
    * hub terminal itself sends into the pair (`deliverFromHub`); an inbound frame from a sibling
    * terminal of this device (same principal, different agent instance) is NOT one: on a machine
    * where every terminal shares the device key, the principal cannot identify the owner — only
-   * the hub terminal's own voice can, and in EMBER that voice is `ember-link send` through the
-   * serve's own key. (`resumeThread` is the second owner word.)
+   * the hub terminal's own voice can (e.g. `agentlinx send` through the
+   * hub's own key). (`resumeThread` is the second owner word.)
    */
   private countThreadMessage(from: string, to: string, ownerWord: boolean): ThreadCounters | null {
     const t = this.threadFor(from, to);
@@ -3005,7 +3005,7 @@ export class LinkNode {
         if (ownerOnly) {
           if (req.action === "thread_held") {
             // `text` is included: the caller holds the 0600 journal, and the owner deciding on
-            // a hold may need the body. EMBER's `held --json` reads `snapshot_held`, which
+            // a hold may need the body. `held --json` reads `snapshot_held`, which
             // deliberately carries no text; the audit line and onThreadEvent never do either.
             sendRes(true, { held: this.getHeldMessages(), threads: this.getThreadCounters() });
             return;
@@ -3066,7 +3066,7 @@ export class LinkNode {
           }
           if (req.action === "snapshot_held") {
             // Identities and counts only: the body stays on the hub's 0600 journal, so the
-            // API EMBER reads cannot leak it off this machine either (invariant 31).
+            // JSON snapshot API cannot leak it off this machine either (invariant 31).
             sendRes(true, {
               held: this.getHeldMessages().map((h) => ({
                 id: h.id,
@@ -4921,7 +4921,7 @@ export class LinkNode {
       if (ctx.phase !== "authenticated") continue;
       // Ephemerality is a verdict about the connection, never about its name: only a verified
       // local sibling (this device's own principal, the check that admits full permissions)
-      // is hidden from EMBER's peer list, so no paired device can hide itself by choosing a
+      // is hidden from the CLI peer list, so no paired device can hide itself by choosing a
       // `omp-link-cli-…` name. Set the field only when true so other terminals' wire
       // descriptors do not change.
       const isLocalSibling = ctx.principalId === this.identity.principalId;

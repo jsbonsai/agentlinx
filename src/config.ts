@@ -104,8 +104,10 @@ export const LOOPBACK_BIND_HOST = "127.0.0.1";
 
 /** Launch flag (`--bind <addr>`) and environment channels for the same two decisions. */
 export const BIND_HOST_FLAG = "bind";
-export const BIND_HOST_ENV = "OMP_LINK_BIND";
-export const NETWORK_MODE_ENV = "OMP_LINK_NETWORK";
+export const BIND_HOST_ENV = "AGENTLINX_BIND";
+export const LEGACY_BIND_HOST_ENV = "OMP_LINK_BIND";
+export const NETWORK_MODE_ENV = "AGENTLINX_NETWORK";
+export const LEGACY_NETWORK_MODE_ENV = "OMP_LINK_NETWORK";
 
 export function normalizeNetworkMode(value: unknown): NetworkMode | null {
   if (typeof value !== "string") return null;
@@ -206,7 +208,7 @@ export function resolveBindPlan(input: BindPlanInput = {}): BindPlan {
   for (const [source, raw] of [
     ["option", input.bindHost],
     ["flag", input.bindFlag],
-    ["env", env[BIND_HOST_ENV]],
+    ["env", env[BIND_HOST_ENV] ?? env[LEGACY_BIND_HOST_ENV]],
   ] as Array<[BindSource, unknown]>) {
     if (raw === undefined || raw === null || raw === "") continue;
     const host = usableHost(raw);
@@ -224,7 +226,7 @@ export function resolveBindPlan(input: BindPlanInput = {}): BindPlan {
   let modeSource: BindSource = "default";
   for (const [source, raw] of [
     ["option", input.networkMode],
-    ["env", env[NETWORK_MODE_ENV]],
+    ["env", env[NETWORK_MODE_ENV] ?? env[LEGACY_NETWORK_MODE_ENV]],
     ["config", input.config?.network],
   ] as Array<[BindSource, unknown]>) {
     if (raw === undefined || raw === null || raw === "") continue;
@@ -299,7 +301,7 @@ export function loopbackOnlyNotice(bindHost: string, port: number): string {
     + `or pass --bind <addr>.`;
 }
 
-/** The one-line warning for every non-loopback bind, wildcard included (EMBER auth review). */
+/** The one-line warning for every non-loopback bind, wildcard included. */
 export function lanExposureNotice(): string {
   return "listening on the LAN: anyone on this network can try to pair";
 }

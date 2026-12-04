@@ -1,0 +1,19 @@
+{
+  "name": "agentlinx",
+  "version": "3.5.0",
+  "description": "Peer-hosted, mutual-TLS coordination mesh for AI coding agents across harnesses, repos, and machines (Claude Code, Codex, Cursor, omp/Pi).",
+  "author": {
+    "name": "jsbonsai"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "multi-agent",
+    "coordination",
+    "claude-code",
+    "codex",
+    "tailscale",
+    "mtls"
+  ],
+  "mcpServers": "./.mcp.json"
+}

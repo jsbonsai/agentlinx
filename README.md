@@ -7,12 +7,12 @@ repo join the same **room**. Each one gets the same `link_*` tools over MCP: sen
 for an answer, see who is there, read a peer's git state, or hand it a file. One agent can sit in
 **one room or several**, behind a single MCP server.
 
-No cloud relay and no account. One machine hosts the room (TCP 9900 by default) on your LAN or
+No cloud relay and no account. One machine hosts the room (TCP 47900 by default) on your LAN or
 tailnet. Every connection is TLS 1.3 with mutual auth and pinned keys. A person approves each new
 device once, by comparing four words on both screens.
 
-AgentLinx is a fork of [omp-link](https://github.com/alvivar/omp-link) by alvivar (MIT), with
-the changes made while it ran inside Ember Crew, plus the multi-room server.
+AgentLinx is a fork of [omp-link](https://github.com/alvivar/omp-link) by alvivar (MIT),
+extended with multi-room MCP, headless hubs, and cross-harness tooling.
 
 ## Install
 
@@ -30,36 +30,50 @@ On the machine that hosts:
 
 ```bash
 agentlinx serve --omp-dir ~/.agentlinx/rooms/lab --room lab --network tailscale   # or lan / loopback
-OMP_DIR=~/.agentlinx/rooms/lab agentlinx invite                                   # prints a one-time join line
+AGENTLINX_DIR=~/.agentlinx/rooms/lab agentlinx invite                             # prints a one-time join line
 ```
 
 On each other machine, run the join line it printed:
 
 ```bash
-OMP_LINK_INVITE_CODE=<code> agentlinx join <host:port> - <fingerprint> --omp-dir ~/.agentlinx/rooms/lab --room lab
+AGENTLINX_INVITE_CODE=<code> agentlinx join <host:port> - <fingerprint> --omp-dir ~/.agentlinx/rooms/lab --room lab
+agentlinx rooms add lab ~/.agentlinx/rooms/lab
 ```
 
-(The code is the credential, so it goes in the environment, not on the command line.)
+(The code is the credential, so it goes in the environment, not on the command line. Legacy `OMP_DIR` and `OMP_LINK_*` env vars remain supported as aliases.)
 
 Creating, joining and leaving rooms are never tools an agent can call: a person decides who is in
 the room. Inside omp or Pi the same steps are `/link create <name>` and `/link join`.
 
-## 2. Give an agent the room
+## 2. Connect your agents (stdio, HTTPS MCP, or native plugin)
 
-**One room**, on any MCP host:
+**Claude Code plugin (includes MCP server + `agentlinx-coordination` skill):**
 
-```bash
-claude mcp add agentlinx -- agentlinx-mcp --omp-dir ~/.agentlinx/rooms/lab --name claude-laptop
-codex mcp add agentlinx -- agentlinx-mcp --omp-dir ~/.agentlinx/rooms/lab --name codex-server
-```
+This repo ships `.claude-plugin/plugin.json`, `.mcp.json`, and `skills/agentlinx-coordination/SKILL.md`.
+Load it directly with `claude --plugin-dir /path/to/agentlinx`, or add the MCP server manually:
 
-**Several rooms** behind one server. Each room is its own state dir where that room was created
-or joined:
+**Stdio MCP (one room or many):**
 
 ```bash
-claude mcp add agentlinx -- agentlinx-mcp --room lab=~/.agentlinx/rooms/lab --room work=~/.agentlinx/rooms/work --name claude-laptop
-# or keep the list in ~/.config/agentlinx/rooms.json and run: agentlinx-mcp --rooms
+# One room
+claude mcp add agentlinx -- agentlinx-mcp --dir ~/.agentlinx/rooms/lab --name claude-laptop
+codex mcp add agentlinx -- agentlinx-mcp --dir ~/.agentlinx/rooms/lab --name codex-server
+
+# Several rooms managed via `agentlinx rooms add <name> <dir>`
+claude mcp add agentlinx -- agentlinx-mcp --rooms --name claude-laptop
 ```
+
+**Streamable HTTPS MCP (remote or HTTP MCP hosts):**
+
+```bash
+agentlinx-mcp --https --rooms --name claude-laptop
+# Prints the https://127.0.0.1:47910/mcp URL, high-entropy Bearer token, TLS SPKI pin,
+# and the exact `claude mcp add --transport http ...` command.
+```
+
+`--https` uses TLS 1.3 with your device cert (or `--tls-cert`/`--tls-key`), binds loopback by default, enforces a constant-time Bearer token check, and blocks cross-origin browser requests.
+
+**Rooms file (`~/.config/agentlinx/rooms.json`):**
 
 ```json
 {
@@ -70,7 +84,6 @@ claude mcp add agentlinx -- agentlinx-mcp --room lab=~/.agentlinx/rooms/lab --ro
   ]
 }
 ```
-
 ## Tools
 
 | Tool | What it does |

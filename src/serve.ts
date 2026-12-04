@@ -3,7 +3,7 @@
  *
  * The Pi extension hosts rooms inside a terminal pane, and the MCP server is a client and
  * nothing else (AGENTS.md invariant 29). This module gives an operator one hub per machine,
- * loopback first (F15), that EMBER or a `systemd --user` unit can drive: a pid file, signal
+ * loopback first (F15), that a supervising app or `systemd --user` unit can drive: a pid file, signal
  * handling, JSON events with `--json`, and a pairing request whose four SAS words are printed
  * on stderr and nothing else.
  *
@@ -109,8 +109,9 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   // at the requested state root before anything resolves a path, so `serve --omp-dir` moves the
   // audit log with everything else instead of leaving it under the default dir (L7). The flag
   // wins over an ambient OMP_DIR, exactly as it wins over every other channel.
-  if (options.customOmpDir && process.env.OMP_DIR !== options.customOmpDir) {
-    process.env.OMP_DIR = options.customOmpDir;
+  if (options.customOmpDir) {
+    if (process.env.AGENTLINX_DIR !== options.customOmpDir) process.env.AGENTLINX_DIR = options.customOmpDir;
+    if (process.env.OMP_DIR !== options.customOmpDir) process.env.OMP_DIR = options.customOmpDir;
   }
   const ompDir = options.customOmpDir || getOmpDir();
   const timings = getTimings(options.customOmpDir);
@@ -398,7 +399,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   const modePhrase = ({
     option: "decided by --network",
     flag: "decided by --bind",
-    env: "decided by OMP_LINK_NETWORK",
+    env: "decided by AGENTLINX_NETWORK / OMP_LINK_NETWORK",
     config: "decided by link.json",
     mode: "restated by mode",
   } as Record<string, string>)[node.bindPlan.modeSource] ?? "decided by default";

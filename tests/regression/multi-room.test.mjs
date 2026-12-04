@@ -179,7 +179,7 @@ describe("AgentLinx multi-room MCP: configuration errors", () => {
     try {
       const child = new McpChild(root, [], { bin: AGENTLINX_MCP_BIN });
       const init = await child.handshake();
-      assert.strictEqual(init.result.serverInfo.name, "omp-link");
+      assert.strictEqual(init.result.serverInfo.name, "agentlinx");
       await child.close();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

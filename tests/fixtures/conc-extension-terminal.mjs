@@ -96,7 +96,7 @@ if (role === "host") {
 const joinDeadline = Date.now() + 6000;
 let joined = false;
 while (Date.now() < joinDeadline) {
-  await runLink("join 127.0.0.1:9900", ctx);
+  await runLink("join 127.0.0.1:47900", ctx);
   if ((await status()).usable) {
     joined = true;
     break;

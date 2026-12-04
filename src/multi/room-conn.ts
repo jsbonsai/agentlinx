@@ -10,7 +10,7 @@
 // `link_status` poll for the roster. While attached, `link_status` answers from memory without
 // probing the hub, so the poll costs the hub nothing.
 //
-// Adapted from Ember Crew's kit/mcp/lib/link.ts (one connection per team).
+// Manages one room's single-room MCP child process, draining messages and tracking roster.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
@@ -48,6 +48,7 @@ export function childEnv(): NodeJS.ProcessEnv {
     env[k] = v;
   }
   delete env.OMP_DIR;
+  delete env.AGENTLINX_DIR;
   return env;
 }
 
@@ -351,7 +352,7 @@ export class LinkConn {
     this.phase = usable ? "attached" : "detached";
     const attach = isRecord(d.attach) ? d.attach : {};
     this.detail = usable
-      ? `attached as ${this.name}`
+      ? ""
       : (str(attach.detail) ?? str(d.state) ?? "not attached").slice(0, 600);
     const peers = Array.isArray(d.peers) ? d.peers : [];
     const names = peers.map((p) => (isRecord(p) ? (str(p.name) ?? "") : "")).filter((n) => n.length > 0);

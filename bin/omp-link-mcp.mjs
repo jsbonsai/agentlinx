@@ -46,10 +46,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") return { help: true };
     if (arg === "-v" || arg === "--version") return { version: true };
-    if (arg === "--name" || arg === "--omp-dir") {
+    if (arg === "--name" || arg === "--omp-dir" || arg === "--dir") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("-")) {
-        fail(`${arg} needs a value. Run omp-link-mcp --help.`);
+        fail(`${arg} needs a value. Run agentlinx-mcp --help.`);
       }
       if (arg === "--name") options.terminalName = value;
       else options.ompDir = value;
@@ -73,7 +73,10 @@ if (args.version) {
 
 // Before the import: modules under src/ read the state root through getOmpDir(), and an
 // --omp-dir that lands after them would be silently ignored by anything eager.
-if (args.ompDir) process.env.OMP_DIR = args.ompDir;
+if (args.ompDir) {
+  process.env.AGENTLINX_DIR = args.ompDir;
+  process.env.OMP_DIR = args.ompDir;
+}
 
 const { startMcpServer } = await loadTypeScript(
   new URL("../src/mcp-server.ts", import.meta.url).href,

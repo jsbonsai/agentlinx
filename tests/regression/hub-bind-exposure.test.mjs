@@ -233,7 +233,7 @@ describe("REGRESSION: lan and tailnet binds resolve to real addresses or refuse 
     await startNode(hub);
     assert.strictEqual(hub.bindHost, lanIp);
     assert.strictEqual(hub.loopbackOnly, false);
-    assert.deepStrictEqual(hub.listenAddresses(), [lanIp]);
+    assert.deepStrictEqual(hub.listenAddresses(), [lanIp, "127.0.0.1"]);
     assert.deepStrictEqual(notices.map((n) => n.text), [lanExposureNotice()]);
   });
 

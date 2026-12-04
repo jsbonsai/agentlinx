@@ -16,27 +16,39 @@ import { loadTypeScript } from "./ts-loader.mjs";
 const VERSION = getVersion();
 const DEFAULT_ROOMS_FILE = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx", "rooms.json");
 
-const USAGE = `agentlinx-mcp ${VERSION}: MCP stdio server for AgentLinx
+const USAGE = `agentlinx-mcp ${VERSION}: MCP server for AgentLinx (stdio or Streamable HTTPS/HTTP)
 
-Launched by an MCP host (Claude Code, Codex CLI, Cursor, Gemini CLI...), not run by hand.
+Launched by an MCP host (Claude Code, Codex CLI, Cursor, Gemini CLI...), or run as a local
+HTTPS MCP endpoint with --https.
 
-One room (the room recorded in the state dir's link.json):
-  agentlinx-mcp [--omp-dir <dir>] [--name <name>]
+One room (stdio, uses the room recorded in the state dir's link.json):
+  agentlinx-mcp [--dir <dir>] [--name <name>]
 
-Several rooms behind one endpoint (each is a state dir where a room was created or joined):
+Several rooms behind one stdio endpoint:
   agentlinx-mcp --rooms [file]            rooms file, default ${DEFAULT_ROOMS_FILE}
-  agentlinx-mcp --room lab=~/.omp --room work=~/.agentlinx/rooms/work [--name <name>]
+  agentlinx-mcp --room lab=~/.agentlinx/rooms/lab --room work=~/.agentlinx/rooms/work [--name <name>]
+
+Streamable HTTPS / HTTP MCP endpoint (for remote/HTTP MCP hosts):
+  agentlinx-mcp --https [--port 47910] [--host 127.0.0.1] --room lab=~/.agentlinx/rooms/lab [--token <secret>]
+  agentlinx-mcp --http  [--port 47910] --room lab=~/.agentlinx/rooms/lab   (loopback only)
 
 Rooms file:
   {"terminalName": "claude-laptop",
-   "rooms": [{"name": "lab", "dir": "~/.omp"},
+   "rooms": [{"name": "lab", "dir": "~/.agentlinx/rooms/lab"},
              {"name": "work", "dir": "~/.agentlinx/rooms/work", "terminalName": "claude-work"}]}
 
 Options:
-  -h, --help        Show this help
-  -v, --version     Show version
+  --https             Serve Streamable HTTP MCP over TLS 1.3 (default port 47910, 127.0.0.1)
+  --http              Serve Streamable HTTP MCP without TLS (loopback only)
+  --host <addr>       Bind address for --https/--http (default 127.0.0.1)
+  --port <n>          Port for --https/--http (default 47910; 0 for ephemeral)
+  --token <secret>    Bearer token for --https/--http (or AGENTLINX_MCP_TOKEN; random if omitted)
+  --tls-cert <file>   Custom TLS certificate PEM for --https (default: device cert)
+  --tls-key <file>    Custom TLS private key PEM for --https (default: device key)
+  --json              Emit startup connection info as JSON (for --https/--http)
+  -h, --help          Show this help
+  -v, --version       Show version
 `;
-
 function fail(message) {
   process.stderr.write(`agentlinx-mcp: ${message}\n`);
   process.exit(EXIT.USAGE);
@@ -45,9 +57,17 @@ function fail(message) {
 const argv = process.argv.slice(2);
 let roomsFile;
 let multi = false;
+let httpMode = null; // "https" | "http" | null
+let httpHost = "127.0.0.1";
+let httpPort;
+let httpToken = process.env.AGENTLINX_MCP_TOKEN;
+let tlsCertPath;
+let tlsKeyPath;
+let jsonOutput = false;
 const pairs = [];
 const single = [];
 let name;
+let singleDir;
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
   if (arg === "-h" || arg === "--help") {
@@ -57,6 +77,32 @@ for (let i = 0; i < argv.length; i++) {
   if (arg === "-v" || arg === "--version") {
     process.stdout.write(`${VERSION}\n`);
     process.exit(EXIT.OK);
+  }
+  if (arg === "--https") {
+    httpMode = "https";
+    continue;
+  }
+  if (arg === "--http") {
+    httpMode = "http";
+    continue;
+  }
+  if (arg === "--json") {
+    jsonOutput = true;
+    continue;
+  }
+  if (arg === "--host" || arg === "--port" || arg === "--token" || arg === "--tls-cert" || arg === "--tls-key") {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("-")) fail(`${arg} needs a value`);
+    if (arg === "--host") httpHost = next;
+    else if (arg === "--port") {
+      const p = Number(next);
+      if (!Number.isInteger(p) || p < 0 || p > 65535) fail(`--port must be 0..65535, got "${next}"`);
+      httpPort = p;
+    } else if (arg === "--token") httpToken = next;
+    else if (arg === "--tls-cert") tlsCertPath = next;
+    else if (arg === "--tls-key") tlsKeyPath = next;
+    i++;
+    continue;
   }
   if (arg === "--rooms") {
     multi = true;
@@ -85,32 +131,86 @@ for (let i = 0; i < argv.length; i++) {
     i++;
     continue;
   }
+  if (arg === "--omp-dir" || arg === "--dir") {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("-")) fail(`${arg} needs a value`);
+    singleDir = next;
+    single.push("--omp-dir", next);
+    i++;
+    continue;
+  }
   single.push(arg);
 }
 
-if (!multi) {
-  // One room: hand the arguments to the single-room server unchanged.
+if (!multi && !httpMode) {
+  // One room over stdio: hand the arguments to the single-room server unchanged.
   process.argv = [process.argv[0], fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)), ...single];
   await import("./omp-link-mcp.mjs");
 } else {
-  if (single.some((a) => a === "--omp-dir")) fail("--omp-dir is for one room; with several, give each room its dir");
+  if (multi && singleDir) fail("--omp-dir/--dir is for one room; with several, give each room its dir");
   const { loadRooms, startMultiServer } = await loadTypeScript(
     new URL("../src/multi/server.ts", import.meta.url).href,
     "agentlinx-mcp",
   );
   const { hostname } = await import("node:os");
   const fallback = name ?? `${hostname().split(".")[0].replace(/[^A-Za-z0-9._-]/g, "-") || "agent"}-mcp`;
+  const effectivePairs = (!multi && httpMode)
+    ? [`default=${singleDir || process.env.AGENTLINX_DIR || process.env.OMP_DIR || join(homedir(), ".agentlinx")}`]
+    : pairs;
   let config;
   try {
-    config = loadRooms(roomsFile, pairs, fallback);
+    config = loadRooms(roomsFile, effectivePairs, fallback);
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
   if (name) for (const room of config.rooms) room.terminalName = name;
   const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  startMultiServer({
-    rooms: config.rooms,
-    childScript: fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)),
-    logDir: join(stateHome, "agentlinx", "logs"),
-  });
+  const logDir = join(stateHome, "agentlinx", "logs");
+  const childScript = fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url));
+
+  if (httpMode) {
+    const { startHttpMcpServer } = await loadTypeScript(
+      new URL("../src/multi/http.ts", import.meta.url).href,
+      "agentlinx-mcp",
+    );
+    try {
+      const handle = await startHttpMcpServer({
+        rooms: config.rooms,
+        childScript,
+        logDir,
+        host: httpHost,
+        port: httpPort,
+        tls: httpMode === "https",
+        tlsCertPath,
+        tlsKeyPath,
+        token: httpToken,
+      });
+      if (jsonOutput) {
+        process.stdout.write(`${JSON.stringify({
+          ok: true,
+          url: handle.url,
+          host: handle.host,
+          port: handle.port,
+          protocol: handle.protocol,
+          token: handle.token,
+          fingerprint: handle.fingerprint,
+          rooms: config.rooms.map((r) => r.name),
+        })}\n`);
+      } else {
+        process.stdout.write(`AgentLinx MCP (${handle.protocol.toUpperCase()}) listening at ${handle.url}\n`);
+        process.stdout.write(`  Bearer token : ${handle.token}\n`);
+        if (handle.fingerprint) process.stdout.write(`  TLS SPKI pin : ${handle.fingerprint}\n`);
+        process.stdout.write(`  Claude Code  : claude mcp add --transport http agentlinx ${handle.url} --header "Authorization: Bearer ${handle.token}"\n`);
+      }
+      const shutdown = () => {
+        void handle.stop().finally(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  } else {
+    startMultiServer({ rooms: config.rooms, childScript, logDir });
+  }
 }

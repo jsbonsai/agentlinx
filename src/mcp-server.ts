@@ -48,7 +48,7 @@ import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js"
 
 // ── Protocol constants ───────────────────────────────────────────────────────
 
-const SERVER_NAME = "omp-link";
+const SERVER_NAME = "agentlinx";
 
 /**
  * Revisions this server can speak, newest first. `initialize` echoes the client's requested

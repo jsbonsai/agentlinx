@@ -5,8 +5,8 @@ import { execSync } from "node:child_process";
 import { isLoopbackBind, isWildcardBind, type NetworkMode } from "./config.js";
 import { PROTOCOL_VERSION } from "./protocol-schema.js";
 
-export const DEFAULT_PORT = 9900;
-export const UDP_DISCOVERY_PORT = 9901;
+export const DEFAULT_PORT = 47900;
+export const UDP_DISCOVERY_PORT = 47901;
 
 export interface NetworkInfo {
   hostname: string;

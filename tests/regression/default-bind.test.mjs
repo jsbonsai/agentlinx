@@ -459,7 +459,7 @@ describe("REGRESSION R78c: the loopback notice is one sentence, said everywhere"
     assert.match(cli, /other machines cannot join/);
     // The launcher restates the ladder because it cannot import TypeScript; it must still rank
     // env above the config file, exactly as resolveBindPlan does.
-    assert.match(cli, /normalizeNetworkMode\(process\.env\.OMP_LINK_NETWORK\)[\s\S]*normalizeNetworkMode\(config\?\.network\)/);
+    assert.match(cli, /AGENTLINX_NETWORK\s*\?\?\s*process\.env\.OMP_LINK_NETWORK[\s\S]*normalizeNetworkMode\(config\?\.network\)/);
   });
 
   test("a loopback hub is not reachable on this host's own LAN address", async (t) => {

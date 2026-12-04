@@ -89,7 +89,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.ok(res.result, `initialize failed: ${JSON.stringify(res.error)}`);
     assert.strictEqual(res.result.protocolVersion, "2025-06-18", "the client's requested revision must be echoed");
     assert.ok(res.result.capabilities?.tools, "the tools capability must be declared");
-    assert.strictEqual(res.result.serverInfo?.name, "omp-link");
+    assert.strictEqual(res.result.serverInfo?.name, "agentlinx");
     assert.match(res.result.serverInfo?.version || "", /^\d+\.\d+\.\d+/);
     assert.ok(
       typeof res.result.instructions === "string" && res.result.instructions.length > 0,

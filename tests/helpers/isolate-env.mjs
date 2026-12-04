@@ -12,6 +12,6 @@
 // `env` argument or in the environment of a child process they spawn. OMP_LINK_TEST_NETWORK,
 // the suite's own opt-in for listening off loopback, is deliberately left alone.
 
-for (const name of ["OMP_LINK_NETWORK", "OMP_LINK_BIND"]) {
+for (const name of ["AGENTLINX_NETWORK", "AGENTLINX_BIND", "OMP_LINK_NETWORK", "OMP_LINK_BIND"]) {
   delete process.env[name];
 }
