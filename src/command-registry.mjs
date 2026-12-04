@@ -154,8 +154,15 @@ export const COMMANDS = Object.freeze([
       "Never creates a room. Discovery offers candidates; you choose one.",
       "From a terminal, --omp-dir names a state directory whose fresh identity joins by the",
       "invite, and the room is remembered in that directory's link.json before the CLI exits.",
+      "A secret of - is read from OMP_LINK_INVITE_CODE, so it stays off the command line.",
+      "--name is the name the host stores for the joined device and routes it by from then on",
+      "(default: this machine's short hostname); --room labels the room in link.json.",
     ],
-    flags: [flag("--omp-dir", "value", "State directory whose fresh identity joins (default: the usual state dir)", "dir")],
+    flags: [
+      flag("--omp-dir", "value", "State directory whose fresh identity joins (default: the usual state dir)", "dir"),
+      flag("--name", "value", "Name the host stores and routes the joined device by (terminal only)", "name"),
+      flag("--room", "value", "Local label for the joined room in link.json (terminal only)", "label"),
+    ],
     maxArgs: 3,
   }),
   command({
@@ -229,6 +236,10 @@ export const COMMANDS = Object.freeze([
     surface: "both",
     usage: "invite",
     summary: "Mint a single-use, 5-minute pairing invite",
+    details: [
+      "--json adds endpoint, fingerprint, room and joinCommand: the one line the other machine",
+      "pastes. It passes the secret in OMP_LINK_INVITE_CODE for that command, never on argv.",
+    ],
   }),
   command({
     name: "accept",
@@ -368,7 +379,7 @@ export const COMMANDS = Object.freeze([
       flag("--network", "value", "Reach: loopback (default), lan or tailscale", "mode"),
       flag("--room", "value", "Human label for the room (default link)", "label"),
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
-      flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10)", "n"),
+      flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10; 0 never holds or stops)", "n"),
       flag("--port", "value", "TCP port to listen on (default 9900; 0 binds a free port)", "n"),
       flag("--omp-dir", "value", "State directory (default: the usual state dir, or $OMP_DIR)", "dir"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind, which answers on every interface"),

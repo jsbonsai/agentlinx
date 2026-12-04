@@ -2,7 +2,6 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { appendAuditLog, type AuditEventType } from "./audit.js";
 
 export interface DevicePermissions {
@@ -211,8 +210,9 @@ export function normalizeFingerprint(fp: string): string {
  * it in canonical form, or null when `value` is not one.
  *
  * The key type is matched as a class rather than as a literal because `identityFromCertificate`
- * accepts ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
- * openssl invocation fails — so `ec-sha256:…` is an ordinary principal in the field, and any
+ * accepts ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when ed25519 key
+ * generation fails (and older builds did so whenever their openssl binary could not make an
+ * ed25519 key) — so `ec-sha256:…` is an ordinary principal in the field, and any
  * check that special-cases one key type silently breaks principal-addressed routing for the
  * other. Never throws: a non-principal is an ordinary answer here.
  */
@@ -363,6 +363,184 @@ function claimIdentityKey(stageKey: string, keyPath: string): boolean {
   }
 }
 
+// ── The device certificate, encoded with node:crypto alone ──────────────────────────────────
+//
+// Identity creation used to shell out to `openssl req -x509 -newkey ed25519 …`. Stock macOS
+// ships LibreSSL, which cannot make an ed25519 key, and a bare host (or omp's embedded Bun with
+// no openssl on PATH) has no binary at all. node:crypto — and Bun's — generates and signs with
+// both key types; the only missing piece is the X.509 encoding, and for one fixed self-signed
+// shape that is a few dozen lines of DER. The certificate reproduces what `openssl req -x509`
+// (OpenSSL 3, default config, `v3_ca`) wrote: version 3, a positive random serial of up to 159
+// bits, issuer = subject = CN=omp-link-device as a UTF8String, valid from now for 3650 days,
+// a subjectKeyIdentifier (SHA-1 of the public key bits), an authorityKeyIdentifier holding the
+// same key id, and a critical basicConstraints CA:TRUE. The key file is PKCS#8 PEM, as openssl
+// wrote it. Pins are SPKI fingerprints, and the SPKI is the key's own encoding either way, so
+// nothing a peer has stored changes and existing identities load exactly as before.
+
+const DEVICE_CERT_COMMON_NAME = "omp-link-device";
+const DEVICE_CERT_VALIDITY_DAYS = 3650;
+
+/** Complete DER encodings (tag, length, value) of the object identifiers the certificate uses. */
+const DER_OID = {
+  ed25519: Buffer.from([0x06, 0x03, 0x2b, 0x65, 0x70]), // 1.3.101.112
+  ecdsaWithSha256: Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]), // 1.2.840.10045.4.3.2
+  commonName: Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), // 2.5.4.3
+  subjectKeyIdentifier: Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x0e]), // 2.5.29.14
+  authorityKeyIdentifier: Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x23]), // 2.5.29.35
+  basicConstraints: Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x13]), // 2.5.29.19
+} as const;
+
+const DER_TRUE = Buffer.from([0x01, 0x01, 0xff]);
+
+function derLength(length: number): Buffer {
+  if (length < 0x80) return Buffer.from([length]);
+  const octets: number[] = [];
+  for (let v = length; v > 0; v = Math.floor(v / 256)) octets.unshift(v & 0xff);
+  return Buffer.from([0x80 | octets.length, ...octets]);
+}
+
+function derTlv(tag: number, ...parts: Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([tag]), derLength(body.length), body]);
+}
+
+const derSequence = (...parts: Buffer[]): Buffer => derTlv(0x30, ...parts);
+const derOctetString = (value: Buffer): Buffer => derTlv(0x04, value);
+
+/** A non-negative INTEGER from its big-endian magnitude, minimally encoded. */
+function derUnsignedInteger(magnitude: Buffer): Buffer {
+  let start = 0;
+  while (start < magnitude.length - 1 && magnitude[start] === 0) start++;
+  const trimmed = magnitude.length === 0 ? Buffer.from([0]) : magnitude.subarray(start);
+  return derTlv(0x02, (trimmed[0] & 0x80) !== 0 ? Buffer.concat([Buffer.from([0]), trimmed]) : trimmed);
+}
+
+/** RFC 5280 §4.1.2.5: UTCTime through 2049, GeneralizedTime from 2050, whole seconds, Zulu. */
+function derTime(date: Date): Buffer {
+  const digits = date.toISOString().slice(0, 19).replace(/[-:T]/g, ""); // YYYYMMDDHHMMSS
+  const year = date.getUTCFullYear();
+  if (year >= 1950 && year < 2050) return derTlv(0x17, Buffer.from(`${digits.slice(2)}Z`, "latin1"));
+  return derTlv(0x18, Buffer.from(`${digits}Z`, "latin1"));
+}
+
+/** One DER element at `offset`: its tag and the bounds of its contents. */
+function derElementAt(buf: Buffer, offset: number): { tag: number; start: number; end: number } {
+  if (offset + 2 > buf.length) throw new Error("truncated DER element");
+  const tag = buf[offset];
+  const first = buf[offset + 1];
+  let start = offset + 2;
+  let length = first;
+  if (first & 0x80) {
+    const count = first & 0x7f;
+    if (count === 0 || count > 4 || start + count > buf.length) throw new Error("bad DER length");
+    length = 0;
+    for (let i = 0; i < count; i++) length = length * 256 + buf[start + i];
+    start += count;
+  }
+  const end = start + length;
+  if (end > buf.length) throw new Error("truncated DER element");
+  return { tag, start, end };
+}
+
+/**
+ * The subjectPublicKey bits of a DER SubjectPublicKeyInfo — what RFC 5280 §4.2.1.2 method (1),
+ * and openssl's `subjectKeyIdentifier=hash`, take the SHA-1 of.
+ */
+function spkiPublicKeyBits(spkiDer: Buffer): Buffer {
+  const spki = derElementAt(spkiDer, 0);
+  const algorithm = derElementAt(spkiDer, spki.start);
+  const bits = derElementAt(spkiDer, algorithm.end);
+  if (spki.tag !== 0x30 || algorithm.tag !== 0x30 || bits.tag !== 0x03 || spkiDer[bits.start] !== 0) {
+    throw new Error("unexpected SubjectPublicKeyInfo shape");
+  }
+  return spkiDer.subarray(bits.start + 1, bits.end);
+}
+
+function toPem(label: string, der: Buffer): string {
+  const lines = der.toString("base64").match(/.{1,64}/g) ?? [];
+  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
+}
+
+export type DeviceKeyType = "ed25519" | "ec";
+
+/**
+ * The key type a NEW identity gets; an identity already on disk is never touched.
+ *
+ * ed25519, except where this runtime's TLS cannot use it. BoringSSL, which Bun links (and so omp,
+ * whose embedded Bun runs this extension), neither offers nor accepts Ed25519 signatures in a TLS
+ * handshake: verified on Bun 1.4.2 (omp 18.3.5), an Ed25519 certificate fails with
+ * handshake_failure as server, as client and as mTLS peer, against node too, and the `sigalgs`
+ * option does not enable it. There a new identity is P-256 — the same `ec` identity older builds
+ * made wherever openssl could not make Ed25519. `OMP_LINK_KEY_TYPE=ed25519|ec` overrides, for a
+ * mixed fleet that must agree on one type; anything else is refused rather than guessed at.
+ */
+export function preferredDeviceKeyType(env: NodeJS.ProcessEnv = process.env): DeviceKeyType {
+  const forced = env.OMP_LINK_KEY_TYPE?.trim().toLowerCase();
+  if (forced) {
+    if (forced === "ed25519" || forced === "ec") return forced;
+    throw new Error(`OMP_LINK_KEY_TYPE must be "ed25519" or "ec", not ${JSON.stringify(env.OMP_LINK_KEY_TYPE)}.`);
+  }
+  return process.versions.boringssl !== undefined ? "ec" : "ed25519";
+}
+
+/**
+ * Mint a fresh keypair and its self-signed device certificate, in memory, with node:crypto alone.
+ * `ec` is P-256 with ecdsa-with-SHA256, the fallback `generateDeviceCertificate()` uses when the
+ * runtime cannot make an ed25519 key. `now` exists for tests; the serial is always random.
+ */
+export function createSelfSignedDeviceIdentity(
+  keyType: DeviceKeyType,
+  now: Date = new Date(),
+): { keyType: DeviceKeyType; keyPem: string; certPem: string } {
+  const { privateKey, publicKey } = keyType === "ed25519"
+    ? crypto.generateKeyPairSync("ed25519")
+    : crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spkiDer = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+  const keyId = crypto.createHash("sha1").update(spkiPublicKeyBits(spkiDer)).digest();
+
+  const signatureAlgorithm = derSequence(keyType === "ed25519" ? DER_OID.ed25519 : DER_OID.ecdsaWithSha256);
+  const name = derSequence(
+    derTlv(0x31, derSequence(DER_OID.commonName, derTlv(0x0c, Buffer.from(DEVICE_CERT_COMMON_NAME, "utf8")))),
+  );
+  const serial = crypto.randomBytes(20);
+  serial[0] &= 0x7f; // positive, at most 159 bits: the shape of OpenSSL's random serials
+  const notBefore = new Date(Math.floor(now.getTime() / 1000) * 1000);
+  const notAfter = new Date(notBefore.getTime() + DEVICE_CERT_VALIDITY_DAYS * 86_400_000);
+
+  const tbs = derSequence(
+    derTlv(0xa0, derUnsignedInteger(Buffer.from([2]))), // [0] EXPLICIT version: v3
+    derUnsignedInteger(serial),
+    signatureAlgorithm,
+    name, // issuer
+    derSequence(derTime(notBefore), derTime(notAfter)),
+    name, // subject
+    spkiDer,
+    derTlv(0xa3, derSequence( // [3] EXPLICIT extensions, in openssl's order
+      derSequence(DER_OID.subjectKeyIdentifier, derOctetString(derOctetString(keyId))),
+      derSequence(DER_OID.authorityKeyIdentifier, derOctetString(derSequence(derTlv(0x80, keyId)))),
+      derSequence(DER_OID.basicConstraints, DER_TRUE, derOctetString(derSequence(DER_TRUE))),
+    )),
+  );
+  const signature = keyType === "ed25519"
+    ? crypto.sign(null, tbs, privateKey)
+    : crypto.sign("sha256", tbs, privateKey); // DER-encoded ECDSA-Sig-Value, node's default
+  const certDer = derSequence(tbs, signatureAlgorithm, derTlv(0x03, Buffer.from([0]), signature));
+
+  // Read it back with the runtime's own X.509 parser before anything touches the disk: an
+  // encoding mistake fails here, at creation, instead of in a peer's handshake later.
+  const parsed = new crypto.X509Certificate(certDer);
+  const parsedSpki = parsed.publicKey.export({ format: "der", type: "spki" }) as Buffer;
+  if (!parsedSpki.equals(spkiDer) || !parsed.verify(publicKey)) {
+    throw new Error(`the generated ${keyType} device certificate does not verify against its own key`);
+  }
+
+  return {
+    keyType,
+    keyPem: privateKey.export({ format: "pem", type: "pkcs8" }) as string,
+    certPem: toPem("CERTIFICATE", certDer),
+  };
+}
+
 /**
  * Generate the device keypair into a private staging directory and claim it atomically.
  *
@@ -371,6 +549,10 @@ function claimIdentityKey(stageKey: string, keyPath: string): boolean {
  * own device principal, which breaks pinning for every peer that already paired with the loser.
  * `link()` is atomic and fails with EEXIST, so exactly one process installs its pair and the
  * others discard theirs and adopt the winner's.
+ *
+ * Nothing is spawned: the pair is minted in-process by `createSelfSignedDeviceIdentity()` with the
+ * key type `preferredDeviceKeyType()` names, and an ed25519 attempt the runtime refuses falls back
+ * to P-256, so no openssl binary is needed.
  *
  * Returns the key type of the identity now on disk, and whether this process created it.
  */
@@ -381,25 +563,19 @@ export function generateDeviceCertificate(
   const stageDir = fs.mkdtempSync(path.join(path.dirname(keyPath), ".genid-"));
   const stageKey = path.join(stageDir, "key.pem");
   const stageCert = path.join(stageDir, "cert.pem");
-  let keyType = "ed25519";
-
-  const argsFor = (algo: string[]) => [
-    "req", "-x509",
-    "-newkey", ...algo,
-    "-nodes",
-    "-keyout", stageKey,
-    "-out", stageCert,
-    "-days", "3650",
-    "-subj", "/CN=omp-link-device",
-  ];
 
   try {
+    const preferred = preferredDeviceKeyType();
+    let minted: ReturnType<typeof createSelfSignedDeviceIdentity>;
     try {
-      execFileSync("openssl", argsFor(["ed25519"]), { stdio: "pipe" });
-    } catch {
-      keyType = "ec";
-      execFileSync("openssl", argsFor(["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]), { stdio: "pipe" });
+      minted = createSelfSignedDeviceIdentity(preferred);
+    } catch (err: unknown) {
+      if (preferred !== "ed25519") throw err;
+      minted = createSelfSignedDeviceIdentity("ec");
     }
+    const keyType: string = minted.keyType;
+    fs.writeFileSync(stageKey, minted.keyPem, { mode: 0o600, flag: "wx" });
+    fs.writeFileSync(stageCert, minted.certPem, { mode: 0o600, flag: "wx" });
 
     try {
       fs.chmodSync(stageKey, 0o600);

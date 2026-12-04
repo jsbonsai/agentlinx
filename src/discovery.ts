@@ -70,24 +70,23 @@ export function resolveListenAddresses(bindHost: string): string[] {
 /**
  * Which loopback port a machine's own attach probes (`/link on`, the MCP attach) should ask
  * first. A room this device hosts binds whatever port `serve` or `/link create` named; probing
- * only 9900 would miss it and report "nobody is hosting" while the hub is up. The endpoint is
- * honoured only for this device's own room on loopback, and only for the port it really
- * carries: a foreign room's endpoint is answered by its own hub, and discovery is candidates,
- * never trust, so anything else stays at DEFAULT_PORT.
+ * only 9900 would miss it and report "nobody is hosting" while the hub is up. The endpoint's
+ * port is honoured only for this device's own room, on loopback or not (a LAN or tailnet hub
+ * also listens on 127.0.0.1 at the same port): a foreign room's endpoint is answered by its own
+ * hub, and discovery is candidates, never trust, so anything else stays at DEFAULT_PORT.
  */
 export function localHubProbePort(
   room: { hubPrincipalId: string; endpoint: string },
   ownPrincipalId: string,
 ): number {
+  // This device's own room: its hub answers on 127.0.0.1 at the room's port whatever address
+  // the endpoint names, because a LAN or tailnet hub also listens on loopback (the twin in
+  // `LinkNode.startHub`). Only the port is taken from the record, never the host.
   if (room.hubPrincipalId === ownPrincipalId) {
     const sep = room.endpoint.lastIndexOf(":");
     if (sep > 0) {
-      let host = room.endpoint.slice(0, sep);
-      if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
-      if (isLoopbackBind(host)) {
-        const port = Number(room.endpoint.slice(sep + 1));
-        if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
-      }
+      const port = Number(room.endpoint.slice(sep + 1));
+      if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
     }
   }
   return DEFAULT_PORT;
@@ -197,12 +196,14 @@ function ipv4ToInt(address: string): number | null {
  * netmask is what defines the broadcast domain and `NetworkInfo` only publishes the derived
  * broadcast addresses.
  */
-function collectLocalIpv4Ranges(): Ipv4Range[] {
+function collectLocalIpv4Ranges(onlyAddress?: string | null): Ipv4Range[] {
   const ranges: Ipv4Range[] = [{ network: LOOPBACK_NETWORK, mask: LOOPBACK_MASK }];
   const nets = os.networkInterfaces();
   for (const name of Object.keys(nets)) {
     for (const net of nets[name] || []) {
       if (net.family !== "IPv4" || net.internal) continue;
+      // A hub bound to one address answers only that address's own network (plus loopback).
+      if (onlyAddress && net.address !== onlyAddress) continue;
       const address = ipv4ToInt(net.address);
       const mask = net.netmask ? ipv4ToInt(net.netmask) : null;
       if (address === null || mask === null) continue;
@@ -220,26 +221,40 @@ function isWithinRanges(address: string, ranges: Ipv4Range[]): boolean {
   return ranges.some((range) => ((value & range.mask) >>> 0) === range.network);
 }
 
+/**
+ * The LAN discovery responder: answers `OMP_LINK_DISCOVER` broadcasts on UDP 9901 with this
+ * hub's TCP port, so a hub on any port (`serve --port 19911`) is found by `scan`/`link_discover`.
+ *
+ * It always binds the wildcard 0.0.0.0:9901, even for a hub bound to one LAN address: a UDP
+ * socket bound to a unicast address never receives a broadcast (Linux and macOS alike), so the
+ * old bind to the hub's own address answered nothing. The reply set is narrowed instead: a hub
+ * bound to one address answers only sources on that address's network and loopback.
+ *
+ * Several hubs on one machine share 9901: `reuseAddr` (SO_REUSEADDR on Linux, SO_REUSEPORT on
+ * macOS) lets each bind it, and every bound socket receives the broadcast, so each hub answers
+ * with its own port. A port held by some other program without reuse costs this hub its
+ * discovery, never its listener: `onError` is told once and the socket is closed.
+ */
 export function startUdpDiscoveryResponder(
   tcpPort: number,
-  options: { bindHost?: string; enabled?: boolean } = {},
+  options: { bindHost?: string; enabled?: boolean; onError?: (err: NodeJS.ErrnoException) => void } = {},
 ): dgram.Socket | null {
   if (options.enabled === false) {
     return null;
   }
   // If bindHost is loopback or Tailscale IP, disable LAN UDP discovery
   if (
-    options.bindHost === "127.0.0.1" ||
-    options.bindHost === "::1" ||
+    (options.bindHost && isLoopbackBind(options.bindHost)) ||
     (options.bindHost && options.bindHost.startsWith("100."))
   ) {
     return null;
   }
+  const scopeAddress = options.bindHost && !isWildcardBind(options.bindHost) ? options.bindHost : null;
 
   try {
     const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
 
-    let ranges = collectLocalIpv4Ranges();
+    let ranges = collectLocalIpv4Ranges(scopeAddress);
     let rangesComputedAt = Date.now();
     /** Sliding window of reply timestamps per source address. */
     const recentReplies = new Map<string, number[]>();
@@ -249,7 +264,7 @@ export function startUdpDiscoveryResponder(
       // A laptop changes networks without restarting its hub: re-read the interfaces at most
       // once a minute, and only when a datagram would otherwise be dropped.
       if (Date.now() - rangesComputedAt < UDP_RANGE_REFRESH_MS) return false;
-      ranges = collectLocalIpv4Ranges();
+      ranges = collectLocalIpv4Ranges(scopeAddress);
       rangesComputedAt = Date.now();
       return isWithinRanges(address, ranges);
     };
@@ -284,10 +299,14 @@ export function startUdpDiscoveryResponder(
         socket.send(resp, rinfo.port, rinfo.address);
       } catch {}
     });
-    socket.on("error", () => {
+    let failed = false;
+    socket.on("error", (err: NodeJS.ErrnoException) => {
       try { socket.close(); } catch {}
+      if (failed) return;
+      failed = true;
+      try { options.onError?.(err); } catch {}
     });
-    socket.bind(UDP_DISCOVERY_PORT, options.bindHost && options.bindHost !== "0.0.0.0" ? options.bindHost : "0.0.0.0");
+    socket.bind(UDP_DISCOVERY_PORT, "0.0.0.0");
     return socket;
   } catch {
     return null;

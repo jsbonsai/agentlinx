@@ -345,6 +345,7 @@ Every event type, and what it tells you:
 | `local_sibling_admitted` | `handleHubClientHello` | Another terminal on **this machine** joined with full capabilities, no pairing |
 | `local_hub_succession` | `attemptLocalSuccession` (`index.ts`) | A sibling terminal on this machine claimed the vanished hub's port; the room continues under the same device certificate, so pins stay valid ([scenarios.md#d-the-hosting-terminal-exits](scenarios.md#d-the-hosting-terminal-exits)) |
 | `display_name_collision` | `uniqueDisplayName` | Two live connections wanted the same name; the newcomer was suffixed `@<6 hex>`. `requested` and `assigned` say which |
+| `display_name_stored_kept` | hub handshake | A paired device asked for a different display name; the name stored when it was approved is kept. `requested` and `stored` say which |
 | `pairing_approved` | `approvePairing` | A device was pinned. `permissions` is exactly what it got |
 | `pairing_denied` | `denyPairing` | You refused explicitly |
 | `pairing_rejected_missing_sas` | `approvePairing` | An approval was attempted with no code |

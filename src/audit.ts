@@ -59,6 +59,7 @@ export type AuditEventType =
   | "pairing_rate_limited"
   | "local_sibling_admitted"
   | "display_name_collision"
+  | "display_name_stored_kept"
   | "device_revoked"
   | "outbound_state_dir_refused"
   | "permissions_updated"

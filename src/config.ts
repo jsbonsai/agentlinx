@@ -16,6 +16,7 @@
  *   "rooms": [                        // RoomRecord[]; entries that cannot route are dropped
  *     { "roomId": "…", "label": "backend", "hubPrincipalId": "…", "hubFingerprint": "…",
  *       "endpoint": "192.168.1.5:9900", "lastJoinedAt": 1757462400000 }
+ *     // + "hostedBy": "serve" on a room `omp-link serve` hosts; siblings never take it over
  *   ],
  *   "timings": { "heartbeatIntervalMs": 20000 }   // optional; per-key override of DEFAULT_TIMINGS
  * }
@@ -314,6 +315,30 @@ export interface RoomRecord {
   hubFingerprint: string;
   endpoint: string;
   lastJoinedAt: number;
+  /**
+   * `"serve"` when `omp-link serve` wrote this record: a headless hub owns the room and a sibling
+   * terminal must never host it or rewrite it (see `isServeHostedRoom`). Absent on terminal
+   * rooms and on every record written before the mark existed.
+   */
+  hostedBy?: "serve";
+}
+
+/**
+ * True when `omp-link serve` owns this device's room, so a sibling terminal joins it at its
+ * recorded endpoint and never hosts it or rewrites its record (B1: a sibling whose probe missed
+ * took the room over on the default port). The record's mark is the answer; a serve running from
+ * this state dir (`serveRunning`) counts only while no record carries the mark, i.e. a serve
+ * from before the mark existed. A room of another device is never this device's to host.
+ */
+export function isServeHostedRoom(
+  room: RoomRecord,
+  ownPrincipalId: string,
+  rooms: RoomRecord[],
+  serveRunning: boolean,
+): boolean {
+  if (room.hubPrincipalId !== ownPrincipalId) return false;
+  if (room.hostedBy === "serve") return true;
+  return serveRunning && !rooms.some((r) => r.hostedBy === "serve");
 }
 
 /** Operator-tunable timings. Every value is a positive integer of milliseconds unless named otherwise. */
@@ -441,6 +466,7 @@ function validRoom(value: unknown): RoomRecord | null {
     hubFingerprint: r.hubFingerprint,
     endpoint: r.endpoint,
     lastJoinedAt: typeof r.lastJoinedAt === "number" ? r.lastJoinedAt : 0,
+    ...(r.hostedBy === "serve" ? { hostedBy: "serve" as const } : {}),
   };
 }
 

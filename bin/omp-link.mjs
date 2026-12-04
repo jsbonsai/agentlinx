@@ -9,7 +9,7 @@
 // verb or a help line of its own.
 
 import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { randomBytes, createHash, X509Certificate } from "node:crypto";
@@ -287,6 +287,23 @@ function probeHubStatus(host, port = HUB_PORT, timeoutMs = REMOTE_PROBE_TIMEOUT_
   });
 }
 
+/** The broadcast address of every non-internal IPv4 interface with a private address. */
+function subnetBroadcasts() {
+  const out = [];
+  try {
+    for (const list of Object.values(networkInterfaces())) {
+      for (const net of list || []) {
+        if (net.family !== "IPv4" || net.internal || !net.netmask) continue;
+        if (!/^(10\.|192\.168\.|172\.)/.test(net.address)) continue;
+        const ip = net.address.split(".").map(Number);
+        const mask = net.netmask.split(".").map(Number);
+        out.push(ip.map((b, i) => (b | (~mask[i] & 255)) >>> 0).join("."));
+      }
+    }
+  } catch {}
+  return out;
+}
+
 /** LAN UDP sweep, same wire strings as src/discovery.ts. */
 function udpScan(timeoutMs = UDP_SCAN_WINDOW_MS) {
   return new Promise((resolve) => {
@@ -319,7 +336,9 @@ function udpScan(timeoutMs = UDP_SCAN_WINDOW_MS) {
         socket.setBroadcast(true);
       } catch {}
       const payload = Buffer.from("OMP_LINK_DISCOVER");
-      for (const target of ["255.255.255.255"]) {
+      // The limited broadcast leaves by one interface only; each attached subnet's own
+      // broadcast address reaches the others (same targets as src/discovery.ts).
+      for (const target of new Set(["255.255.255.255", ...subnetBroadcasts()])) {
         try {
           socket.send(payload, UDP_DISCOVERY_PORT, target);
         } catch {}
@@ -508,6 +527,7 @@ async function runStatus(flags) {
             fingerprint: hub.fingerprint,
             holdEvery: hub.holdEvery,
             listen: Array.isArray(hub.listen) ? hub.listen : null,
+            discovery: hub.discovery && typeof hub.discovery === "object" ? hub.discovery : null,
           }
         : null,
       peersCount: hub ? peers.length : null,
@@ -539,6 +559,9 @@ async function runStatus(flags) {
   }
   if (hub) {
     emit(`  Live      : role ${plainLine(String(hub.role), 24)}, room ${plainLine(String(hub.roomId), 16)}, ${peers.length} peer(s), ${heldCount} held`);
+    if (Array.isArray(hub.listen) && hub.listen.length > 0) {
+      emit(`  Listen    : ${hub.listen.map((a) => plainLine(String(a), 64)).join(", ")} (port ${snapshot.port ?? HUB_PORT})`);
+    }
     for (const t of threads || []) {
       const paused = t.held > 0 ? ", 1 held" : t.stopped !== null ? ", stopped" : "";
       emit(`    ${plainLine(String(t.pair?.[0]), 40)} ↔ ${plainLine(String(t.pair?.[1]), 40)}: ${t.count} message(s), ${t.sinceOwner} since owner spoke${paused}`);
@@ -1314,7 +1337,8 @@ async function runServe(flags) {
     console.error(`--network accepts one of: ${NETWORK_MODES.join(", ")}.`);
     return EXIT.USAGE;
   }
-  const hold = integerFlag(flags.holdEvery, 1, 49, "--hold-every", "an integer from 1 to 49");
+  // 0 is "never hold, never stop" (LinkNode's holdEvery 0, the S3 behaviour); 1..49 hold.
+  const hold = integerFlag(flags.holdEvery, 0, 49, "--hold-every", "an integer from 0 (never hold) to 49");
   if (!hold.ok) {
     console.error(hold.error);
     return EXIT.USAGE;
@@ -1787,20 +1811,64 @@ async function runInvite(flags) {
     return writeRpcCode(snap);
   }
   const invite = snap.result || {};
+  const joinCommand = buildJoinCommand(invite);
   // The task contract for EMBER: a join code and its expiry. The SAS words never leave the
   // local terminal, and the secret is a credential, so it appears in no audit line either.
-  // `expires_at` is kept as the deprecated alias the first EMBER build read.
+  // `expires_at` is kept as the deprecated alias the first EMBER build read. The rest is what
+  // the other machine needs: where to dial, which key to pin, and the line that does both.
   if (flags.json === true) {
-    writeRpcJson(snap, { code: invite.code, expiresAt: invite.expiresAt, expires_at: invite.expiresAt });
+    writeRpcJson(snap, {
+      code: invite.code,
+      expiresAt: invite.expiresAt,
+      expires_at: invite.expiresAt,
+      endpoint: typeof invite.endpoint === "string" && SAFE_ENDPOINT.test(invite.endpoint) ? invite.endpoint : null,
+      fingerprint: typeof invite.fingerprint === "string" && FINGERPRINT_RE.test(invite.fingerprint) ? invite.fingerprint : null,
+      principalId: typeof invite.principalId === "string" ? plainLine(invite.principalId, 160) : null,
+      room: typeof invite.room === "string" && SAFE_NAME.test(invite.room) ? invite.room : null,
+      joinCommand,
+    });
     return EXIT.OK;
   }
-  const endpoint = plainLine(String(invite.endpoint || ""), 128);
   emit(`One-time invite, expires in 5 minutes. Single use.\n`);
   emit(`  WARNING: the code below IS the credential. Anyone who reads it before it is used `);
   emit(`  can join this room message-only, with no confirmation on your side.\n`);
   emit(`  On the other machine run:\n`);
-  emit(`  omp-link join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
+  if (joinCommand) {
+    emit(`  ${joinCommand}`);
+  } else {
+    const endpoint = plainLine(String(invite.endpoint || ""), 128);
+    emit(`  omp-link join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
+  }
   return EXIT.OK;
+}
+
+/** A host:port the hub advertises: IPv4, a hostname, or a bracketed IPv6, then a port. */
+const SAFE_ENDPOINT = /^(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]):\d{1,5}$/;
+const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+/** Names and room labels on argv: never a leading `-` (it would read as a flag), no `@`. */
+const SAFE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * The one line the other machine pastes. The secret rides in the environment of that one
+ * command (`join` reads `-` from OMP_LINK_INVITE_CODE), never in its argv, where `ps` shows it.
+ * Every piece is checked against a strict shape first, because this string is meant to be run
+ * by a shell: anything that does not fit gives no command at all rather than a quoted guess.
+ */
+function buildJoinCommand(invite) {
+  const code = typeof invite.code === "string" && /^[0-9a-f]{64}$/.test(invite.code) ? invite.code : null;
+  const endpoint = typeof invite.endpoint === "string" && SAFE_ENDPOINT.test(invite.endpoint) ? invite.endpoint : null;
+  const fingerprint = typeof invite.fingerprint === "string" && FINGERPRINT_RE.test(invite.fingerprint) ? invite.fingerprint : null;
+  if (!code || !endpoint || !fingerprint) return null;
+  const room = typeof invite.room === "string" && SAFE_NAME.test(invite.room) ? invite.room : null;
+  // A fresh directory per room: join refuses one that already holds an identity.
+  const dirLabel = room || `hub-${fingerprint.replace(/:/g, "").slice(0, 12).toLowerCase()}`;
+  const parts = [
+    `OMP_LINK_INVITE_CODE=${code}`,
+    "omp-link", "join", endpoint, "-", fingerprint,
+    "--omp-dir", `~/.omp-link/joined/${dirLabel}`,
+  ];
+  if (room) parts.push("--room", room);
+  return parts.join(" ");
 }
 
 async function runAccept(flags, positionals) {
@@ -1900,13 +1968,33 @@ async function runSend(flags, positionals) {
  */
 async function runJoin(flags, positionals) {
   const endpoint = String(positionals[0] || "").trim();
-  const secret = String(positionals[1] || "").trim();
+  let secret = String(positionals[1] || "").trim();
   const fingerprint = String(positionals[2] || "").trim();
   // join always pairs a FRESH identity in its own directory (a job's, never this machine's own
   // key): --omp-dir is required and a directory that already holds an identity is refused.
   const ompDir = typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : "";
   if (!endpoint || !secret || !fingerprint || !ompDir) {
-    console.error("Usage: omp-link join <endpoint> <invite-secret> <fingerprint> --omp-dir DIR");
+    console.error("Usage: omp-link join <endpoint> <invite-secret|-> <fingerprint> --omp-dir DIR [--name NAME] [--room LABEL]");
+    return EXIT.USAGE;
+  }
+  // `-` keeps the credential off argv: the invite's paste line sets it for this one command.
+  if (secret === "-") {
+    secret = String(process.env.OMP_LINK_INVITE_CODE || "").trim();
+    if (!secret) {
+      console.error("The invite secret is \"-\" but OMP_LINK_INVITE_CODE is not set; paste the whole line omp-link invite printed.");
+      return EXIT.USAGE;
+    }
+  }
+  // The name the host stores for this device and routes it by from now on: the hub keeps the
+  // name it stored at join over any later hello, so this is the moment to choose it.
+  const requestedName = typeof flags.name === "string" ? flags.name.trim() : "";
+  if (requestedName && !SAFE_NAME.test(requestedName)) {
+    console.error(`--name "${plainLine(requestedName, 80)}" must be 1-64 characters of letters, digits, ".", "_" or "-", not starting with "-".`);
+    return EXIT.USAGE;
+  }
+  const roomLabel = typeof flags.room === "string" ? flags.room.trim() : "";
+  if (roomLabel && !SAFE_NAME.test(roomLabel)) {
+    console.error(`--room "${plainLine(roomLabel, 80)}" must be 1-64 characters of letters, digits, ".", "_" or "-", not starting with "-".`);
     return EXIT.USAGE;
   }
   if (!/^([0-9A-Fa-f]{2}[:-]?){31}[0-9A-Fa-f]{2}$/.test(fingerprint)) {
@@ -1937,7 +2025,7 @@ async function runJoin(flags, positionals) {
 
   let node;
   try {
-    node = new linkMod.LinkNode({ port: 0, customOmpDir: ompDir, terminalName: `omp-link-join-${process.pid}` });
+    node = new linkMod.LinkNode({ port: 0, customOmpDir: ompDir, terminalName: requestedName || defaultJoinName() });
   } catch (err) {
     console.error(`cannot create a link node in ${ompDir}: ${err?.message || String(err)}`);
     return EXIT.ERROR;
@@ -1965,17 +2053,25 @@ async function runJoin(flags, positionals) {
     const rooms = (loaded.config.rooms || []).filter((r) => r.roomId !== node.roomId);
     rooms.push({
       roomId: node.roomId,
-      label: "link",
+      label: roomLabel || "link",
       hubPrincipalId: cert.principalId,
       hubFingerprint: cert.fingerprint,
       endpoint: target,
       lastJoinedAt: Date.now(),
     });
     configMod.saveConfig({ rooms, currentRoomId: node.roomId }, ompDir);
+    // What the host actually stored: a taken name comes back suffixed (`name@abc123`), and that
+    // is the name every later connection of this device is routed by.
+    // The roster that lists this device arrives just after the admission; wait for it briefly.
+    const nameDeadline = Date.now() + 1_500;
+    while (!node.getHubAssignedName() && Date.now() < nameDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const storedName = node.getHubAssignedName() || node.terminalName;
     if (flags.json === true) {
-      emitJson({ ok: true, roomId: node.roomId, endpoint: target, ompDir });
+      emitJson({ ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: roomLabel || "link" });
     } else {
-      emit(`Joined ${plainLine(target, 128)}. State and pinned host recorded in ${ompDir}.`);
+      emit(`Joined ${plainLine(target, 128)} as "${plainLine(storedName, 80)}". State and pinned host recorded in ${ompDir}.`);
     }
     return EXIT.OK;
   } catch (err) {
@@ -1984,6 +2080,15 @@ async function runJoin(flags, positionals) {
   } finally {
     try { await node.stop(); } catch {}
   }
+}
+
+/** This machine's short hostname as a device name, or the old per-process fallback. */
+function defaultJoinName() {
+  let host = "";
+  try {
+    host = String(hostname() || "").split(".")[0].replace(/[^A-Za-z0-9._-]/g, "").replace(/^[^A-Za-z0-9_]+/, "").slice(0, 40);
+  } catch {}
+  return host || `omp-link-join-${process.pid}`;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────

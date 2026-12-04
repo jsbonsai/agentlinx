@@ -3,9 +3,21 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { type TLSSocket } from "node:tls";
-import { WebSocketServer, WebSocket } from "ws";
 import { exec } from "node:child_process";
+// Ember Crew patch (bun-ws): import the real `ws` package by path. Under Bun (omp's runtime) the
+// bare "ws" specifier is replaced by Bun's own shim, which ignores key/cert/checkServerIdentity, so
+// an agent inside omp could never complete the mutual-TLS handshake. Node resolves the same file.
+// The types still come from the "ws" package (type-only, erased at run time).
+import type { WebSocket as WsWebSocket, WebSocketServer as WsWebSocketServer } from "ws";
+// @ts-ignore -- wrapper.mjs ships no type declarations; the types are the "ws" ones above.
+import * as realWs from "../node_modules/ws/wrapper.mjs";
+const WebSocketServer = (realWs as unknown as { WebSocketServer: typeof WsWebSocketServer }).WebSocketServer;
+type WebSocketServer = WsWebSocketServer;
+const WebSocket = (realWs as unknown as { WebSocket: typeof WsWebSocket }).WebSocket;
+type WebSocket = WsWebSocket;
 
 import {
   type DeviceIdentity,
@@ -107,7 +119,7 @@ import {
 import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog, getAuditLogStatus } from "./audit.js";
-import { startUdpDiscoveryResponder, getNetworkInfo, resolveListenAddresses, DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
+import { startUdpDiscoveryResponder, getNetworkInfo, resolveListenAddresses, DEFAULT_PORT, UDP_DISCOVERY_PORT, hubAdvertisedHost } from "./discovery.js";
 import {
   getTimings,
   isLoopbackBind,
@@ -225,6 +237,8 @@ const MAX_ROSTER_ENTRIES = 64;
  * asked, never how long the run may be.
  */
 const THREAD_STOP_AT = 50;
+/** `--port 0` with a loopback twin: how many ephemeral picks before 127.0.0.1's clash is final. */
+const LOOPBACK_TWIN_PORT0_ATTEMPTS = 5;
 
 /**
  * Upper bound on tracked thread pairs. The roster cap bounds live names, not names seen over a
@@ -364,6 +378,10 @@ export class LinkNode {
 
   /** Roster as reported by the hub. Clients have no inbound connections of their own. */
   private hubRoster: TerminalDescriptor[] = [];
+  /** The name the hub gives its own row in the roster it attests (the row it marks `isSelf`). */
+  private hubOwnName: string | null = null;
+  /** Client only: the name the hub's roster lists for this terminal (see `absorbRoster`). */
+  private hubAssignedName: string | null = null;
 
   /** Settles the in-flight connectToHub() promise once the handshake reaches a real verdict. */
   private clientConnectSettle?: (outcome?: ConnectOutcome, err?: Error) => void;
@@ -400,7 +418,16 @@ export class LinkNode {
 
   /** The concrete addresses this hub is reachable on, after the bind is resolved. */
   public listenAddresses(): string[] {
-    return resolveListenAddresses(this.bindHost);
+    const addresses = resolveListenAddresses(this.bindHost);
+    if (this.loopbackServer !== null && this.role === "hub" && !addresses.includes(LOOPBACK_BIND_HOST)) {
+      addresses.push(LOOPBACK_BIND_HOST);
+    }
+    return addresses;
+  }
+
+  /** Hub only: the LAN discovery responder's state, for `status --json` and `serve`. */
+  public udpDiscoveryStatus(): { state: "answering" | "off" | "unavailable"; port: number; error: string | null } {
+    return { state: this.udpDiscovery.state, port: UDP_DISCOVERY_PORT, error: this.udpDiscovery.error };
   }
   /**
    * How `bindHost`/`networkMode` were decided and why, kept so `status` and `doctor` can name
@@ -449,6 +476,14 @@ export class LinkNode {
   private httpsServer: HttpsServer | null = null;
   private wss: WebSocketServer | null = null;
   private udpSocket: any = null;
+  /**
+   * Hub only: the 127.0.0.1 listener a LAN or tailnet hub runs beside its primary socket, so
+   * this machine's own terminals, MCP server and CLI reach it. Null for a loopback or wildcard
+   * bind (those already answer on loopback).
+   */
+  private loopbackServer: HttpsServer | null = null;
+  /** Hub only: whether the UDP discovery responder answers (`lan` mode), and why not if not. */
+  private udpDiscovery: { state: "answering" | "off" | "unavailable"; error: string | null } = { state: "off", error: null };
   private hubConnections = new Map<any, ConnectionContext>(); // socket -> context
   /** Per-pair thread counters, keyed `a + "\n" + b` (a `\n` cannot survive sanitizeDisplayName). */
   private threads = new Map<string, ThreadCounters>();
@@ -843,8 +878,32 @@ export class LinkNode {
 
     const tlsOptions = getServerTlsOptions(this.identity);
 
+    // A hub bound to one LAN or tailnet address is unreachable from its own machine at
+    // 127.0.0.1, and every local attach path (sibling terminals, the MCP server, the CLI's owner
+    // verbs) dials loopback. So such a hub also listens on 127.0.0.1 at the same port: one hub,
+    // one identity, two sockets. A wildcard bind already covers loopback and a loopback bind is
+    // loopback, so neither gets a second listener.
+    const wantsLoopbackTwin = !isLoopbackBind(this.bindHost) && !isWildcardBind(this.bindHost);
+    // `--port 0` picks the port on the first socket; when 127.0.0.1 happens to hold that same
+    // number the pick is retried, never reported as "port 0 in use".
+    const attempts = wantsLoopbackTwin && this.port === 0 ? LOOPBACK_TWIN_PORT0_ATTEMPTS : 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.listenHub(tlsOptions, wantsLoopbackTwin);
+        return;
+      } catch (err) {
+        if (attempt >= attempts || (err as { loopbackTwin?: boolean })?.loopbackTwin !== true) throw err;
+        this.port = 0;
+      }
+    }
+  }
+
+  private listenHub(tlsOptions: ReturnType<typeof getServerTlsOptions>, wantsLoopbackTwin: boolean): Promise<void> {
     return new Promise((resolve, reject) => {
-      this.httpsServer = createHttpsServer(tlsOptions, (req, res) => {
+      // One handler for both sockets: the loopback twin answers `/status` and upgrades exactly
+      // like the primary, under the same rate-limit maps (loopback is one bucket, as it always
+      // was for a loopback hub).
+      const handleRequest = (req: IncomingMessage, res: ServerResponse): void => {
         // Minimal, public status endpoint with strict security headers (no sensitive session name exposed)
         if (req.method === "GET" && (req.url === "/status" || req.url?.startsWith("/status?"))) {
           // Unauthenticated by design, so it is rate limited: `omp-link scan` and `link_discover`
@@ -895,7 +954,8 @@ export class LinkNode {
           "Cache-Control": "no-store",
         });
         res.end("Not Found");
-      });
+      };
+      this.httpsServer = createHttpsServer(tlsOptions, handleRequest);
 
       // One idempotent handler on BOTH emitters. `ws` forwards the underlying server's "error"
       // to the WebSocketServer (ws/lib/websocket-server.js), so an unhandled wss "error" kills
@@ -934,11 +994,14 @@ export class LinkNode {
         });
         const failedWss = this.wss;
         const failedHttps = this.httpsServer;
+        const failedTwin = this.loopbackServer;
         this.wss = null;
         this.httpsServer = null;
+        this.loopbackServer = null;
         this.role = "disconnected";
         try { failedWss?.close(); } catch {}
         try { failedHttps?.close(); } catch {}
+        try { failedTwin?.close(); } catch {}
         reject(err);
       };
 
@@ -955,17 +1018,27 @@ export class LinkNode {
         this.handleHubInboundConnection(socket, req);
       });
 
-      // listen() reports failure through the "error" event, never synchronously.
-      this.httpsServer.listen(this.port, this.bindHost, () => {
+      const finishStart = (): void => {
         listening = true;
         this.role = "hub";
-        const bound = this.httpsServer?.address();
-        if (bound && typeof bound === "object") this.port = bound.port;
+        this.udpDiscovery = { state: "off", error: null };
         if (this.networkMode === "lan") {
           this.udpSocket = startUdpDiscoveryResponder(this.port, {
             bindHost: this.bindHost,
             enabled: true,
+            onError: (err) => {
+              // Another program holding 9901 without address reuse (two omp-link hubs share it)
+              // costs this hub its LAN discovery, never its listener: say so once, keep serving.
+              this.udpSocket = null;
+              this.udpDiscovery = { state: "unavailable", error: err.code || err.message };
+              this.onNotification?.(
+                `LAN discovery is off: UDP ${UDP_DISCOVERY_PORT} could not be opened (${err.code || err.message}). `
+                + `Peers can still join by address: ${hubAdvertisedHost(this)}:${this.port}`,
+                "warning",
+              );
+            },
           });
+          if (this.udpSocket) this.udpDiscovery = { state: "answering", error: null };
         } else {
           this.udpSocket = null;
         }
@@ -991,6 +1064,38 @@ export class LinkNode {
           this.onNotification?.(lanExposureNotice(), "warning");
         }
         resolve();
+      };
+
+      // listen() reports failure through the "error" event, never synchronously.
+      this.httpsServer.listen(this.port, this.bindHost, () => {
+        const bound = this.httpsServer?.address();
+        if (bound && typeof bound === "object") this.port = bound.port;
+        if (!wantsLoopbackTwin) {
+          finishStart();
+          return;
+        }
+        // The loopback twin: same TLS identity, same request handler, and its upgrades are
+        // handed to the one WebSocketServer, so a connection is the same connection whichever
+        // socket it arrived on. A twin that cannot bind fails the start (marked, so a `--port 0`
+        // start can pick again): a hub whose own machine reaches some other process at
+        // 127.0.0.1:<port> would pin-fail every local tool.
+        const twin = createHttpsServer(tlsOptions, handleRequest);
+        this.loopbackServer = twin;
+        twin.on("error", (err: NodeJS.ErrnoException) => {
+          if (!listening) (err as NodeJS.ErrnoException & { loopbackTwin?: boolean }).loopbackTwin = true;
+          handleServerError(err);
+        });
+        twin.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+          const wss = this.wss;
+          if (!wss) {
+            socket.destroy();
+            return;
+          }
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            wss.emit("connection", ws, req);
+          });
+        });
+        twin.listen(this.port, LOOPBACK_BIND_HOST, () => finishStart());
       });
     });
   }
@@ -1357,6 +1462,22 @@ export class LinkNode {
     // operator approved it; the wire name is honoured only for a device with no local record,
     // i.e. during pairing, which is the one case where it is the operator's own input.
     const knownDevice = store.get(canonicalFp);
+    if (knownDevice?.deviceName && typeof msg.displayName === "string") {
+      const asked = sanitizeDisplayName(msg.displayName);
+      if (asked && asked !== knownDevice.deviceName) {
+        // Kept, not silent: the client is told through the roster (absorbRoster) and the
+        // operator through this line.
+        appendAuditLog({
+          type: "display_name_stored_kept",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          principalId: peerCert.principalId,
+          agentInstanceId: msg.agentInstanceId,
+          requested: asked,
+          stored: knownDevice.deviceName,
+        });
+      }
+    }
     ctx.displayName = this.uniqueDisplayName(
       knownDevice?.deviceName || msg.displayName,
       socket,
@@ -2930,6 +3051,7 @@ export class LinkNode {
               fingerprint: this.identity.fingerprint,
               holdEvery: this.holdEvery,
               listen: this.listenAddresses(),
+              discovery: this.udpDiscoveryStatus(),
               peers: this.getConnectedTerminalsList(),
               threads: this.getThreadCounters(),
               heldCount: this.heldMessages.size,
@@ -3004,6 +3126,9 @@ export class LinkNode {
               fingerprint: invite.hubFingerprint,
               principalId: this.identity.principalId,
               endpoint,
+              // The local label (`serve --room`), so the joiner's link.json can carry the same
+              // name. It reaches only this sibling caller; the operator decides to pass it on.
+              room: this.currentSessionId,
             });
             return;
           }
@@ -3561,6 +3686,8 @@ export class LinkNode {
     this.pinnedHubFingerprint = null;
     this.helloCarriedInviteSecret = false;
     this.hubRoster = [];
+    this.hubOwnName = null;
+    this.hubAssignedName = null;
     this.rejectPendingRequests(reason);
     this.resolvePendingReceipts("not delivered: lost the hub");
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
@@ -4023,6 +4150,19 @@ export class LinkNode {
    */
   private absorbRoster(terminals: TerminalDescriptor[] | undefined): void {
     if (!Array.isArray(terminals)) return;
+    // The hub's own row is the one it marks `isSelf` in its attestation. Kept before the flag is
+    // cleared below: `--link-wake` exempts that name, the one `omp-link send` (the owner) uses.
+    const hubRow = terminals.find((t) => !!t && t.isSelf === true && typeof t.name === "string");
+    this.hubOwnName = hubRow ? hubRow.name : null;
+    // The hub routes this terminal by the name IT holds for it, which can differ from the one
+    // this node asked for: a name taken in the room gets an `@<6 hex>` suffix, and a device
+    // paired by invite keeps the name stored when it joined. Record it and say so once, so a
+    // `--name` the hub did not honour is never a silent difference.
+    const own = terminals.find(
+      (t) => !!t && typeof t.agentInstanceId === "string" && t.agentInstanceId === this.agentInstanceId
+        && typeof t.name === "string" && t.name.length > 0 && t.name.length <= 128,
+    );
+    if (own) this.noteHubAssignedName(own.name);
     this.hubRoster = terminals
       .filter(
         (t): t is TerminalDescriptor =>
@@ -4040,6 +4180,34 @@ export class LinkNode {
       .map((t) => ({ ...t, isSelf: false }))
       .slice(0, MAX_ROSTER_ENTRIES);
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
+  }
+
+  private noteHubAssignedName(name: string): void {
+    const clean = sanitizeDisplayName(name) || "";
+    if (!clean || clean === this.hubAssignedName) return;
+    this.hubAssignedName = clean;
+    if (clean !== this.terminalName) {
+      this.onNotification?.(
+        `The hub routes this terminal as "${clean}", not "${sanitizeDisplayName(this.terminalName) || this.terminalName}": `
+        + "a name already taken in the room gets a suffix, and a device paired by invite keeps the name "
+        + "stored when it joined (omp-link join --name sets it).",
+        "warning",
+      );
+    }
+  }
+
+  /**
+   * Client only: the name the hub lists this terminal under, once it has listed it (null before
+   * that). Peers address this terminal by this name, whatever `terminalName` asked for.
+   */
+  public getHubAssignedName(): string | null {
+    return this.role === "client" ? this.hubAssignedName : null;
+  }
+
+  /** Client only: the hub's name for this terminal when it differs from the one asked for. */
+  public getRoutedName(): string | null {
+    const assigned = this.getHubAssignedName();
+    return assigned && assigned !== this.terminalName ? assigned : null;
   }
 
   /** Capabilities for the hub come from this machine's own record, never from the wire. */
@@ -4326,8 +4494,9 @@ export class LinkNode {
    */
   private resolveExpectedResponder(to: string): string | undefined {
     // A principal id is `<keytype>-sha256:<32 octets of colon hex>`. `identity.ts` accepts
-    // ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when the ed25519
-    // openssl invocation fails, so `ec-sha256:…` is ordinary in the field. A shortcut keyed on
+    // ed25519 AND ec, and `generateDeviceCertificate()` falls back to ec when ed25519 key
+    // generation fails (older builds did so wherever openssl could not make an ed25519 key, e.g.
+    // macOS's LibreSSL), so `ec-sha256:…` is ordinary in the field. A shortcut keyed on
     // one key type means a caller addressing a peer by the full principal that `link_status`
     // prints falls through to a roster lookup, resolves to nothing, and lands in the fail-open
     // branch — principal-addressed routing broken for half the identity population.
@@ -4720,6 +4889,17 @@ export class LinkNode {
   }
 
   /**
+   * The hub's display name: this terminal's own name when it hosts, else the name the hub
+   * gave its own row in the last roster it attested. Null while not in a room. The hub owner's
+   * `omp-link send` arrives under this name.
+   */
+  public get hubTerminalName(): string | null {
+    if (this.role === "hub") return this.terminalName;
+    if (this.role === "client") return this.hubOwnName;
+    return null;
+  }
+
+  /**
    * Authoritative membership. On a hub this is built from live connections; on a client it is
    * whatever the hub last published, because a client has no inbound connections of its own.
    */
@@ -4727,7 +4907,8 @@ export class LinkNode {
     const self: TerminalDescriptor = {
       principalId: this.identity.principalId,
       agentInstanceId: this.agentInstanceId,
-      name: this.terminalName,
+      // A client lists itself the way the hub routes it, not the way it asked to be called.
+      name: (this.role === "client" && this.hubAssignedName) || this.terminalName,
       workspaceLabel: path.basename(this.workspaceRoot),
       isSelf: true,
     };
@@ -4843,9 +5024,11 @@ export class LinkNode {
       }
     }
 
-    if (this.httpsServer) {
-      const server = this.httpsServer;
-      this.httpsServer = null;
+    const servers = [this.httpsServer, this.loopbackServer];
+    this.httpsServer = null;
+    this.loopbackServer = null;
+    for (const server of servers) {
+      if (!server) continue;
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         // An idle keep-alive or never-upgraded TLS connection keeps close() from ever calling
@@ -4853,6 +5036,7 @@ export class LinkNode {
         try { server.closeAllConnections(); } catch {}
       });
     }
+    this.udpDiscovery = { state: "off", error: null };
 
     if (this.clientWs) {
       const ws = this.clientWs;
@@ -4884,6 +5068,8 @@ export class LinkNode {
     this.threadJournal = null;
     this.threads.clear();
     this.hubRoster = [];
+    this.hubOwnName = null;
+    this.hubAssignedName = null;
     this.role = "disconnected";
   }
 }

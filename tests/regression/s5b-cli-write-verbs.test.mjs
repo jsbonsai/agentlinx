@@ -221,7 +221,7 @@ describe("REGRESSION S5B: write verbs on the local hub (release/deny/resume/invi
     const doc = JSON.parse(res.stdout);
     assert.deepStrictEqual(
       Object.keys(doc).sort(),
-      ["code", "connected", "error", "expiresAt", "expires_at", "ok", "schema", "schemaVersion", "ts"],
+      ["code", "connected", "endpoint", "error", "expiresAt", "expires_at", "fingerprint", "joinCommand", "ok", "principalId", "room", "schema", "schemaVersion", "ts"],
       JSON.stringify(doc),
     );
     assert.strictEqual(doc.schema, "omp-link.write");

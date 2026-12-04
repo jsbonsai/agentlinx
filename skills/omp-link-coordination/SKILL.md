@@ -204,9 +204,12 @@ request id, no automatic response, no delivery receipt and no protocol timeout �
 nothing correlates a callback with the dispatch that asked for it except the text
 of both, and nothing produces one except the receiver choosing to send it.
 
-Waiting does not require a live run: an arriving message can start a turn by
-itself. Keeping a run alive to wait — sleeping, or polling `link_list` — buys
-nothing.
+Waiting does not require a live run when the receiver was started with
+`--link-wake`: an arriving message then starts a turn by itself, within its wake
+budget (20 wakes an hour from other agents by default; `claude-*` senders and the
+hub owner are not counted). Without it, a message to an idle agent waits in its
+conversation until its next prompt. Either way, keeping a run alive to wait —
+sleeping, or polling `link_list` — buys nothing.
 
 A callback can be sent before its sender's run has settled, so receiving one does
 not prove the sender is idle.

@@ -420,7 +420,7 @@ describe("serve: a headless hub run from a shell", () => {
     const dir = mkTmp("serve-usage-");
     const cases = [
       { args: ["serve", "--json", "--network", "bogus"], flag: "--network" },
-      { args: ["serve", "--json", "--hold-every", "0"], flag: "--hold-every" },
+      { args: ["serve", "--json", "--hold-every", "-1"], flag: "--hold-every" },
       { args: ["serve", "--json", "--hold-every", "50"], flag: "--hold-every" },
       { args: ["serve", "--json", "--port", "x"], flag: "--port" },
     ];

@@ -57,6 +57,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
+import { WakeBudget, parseWakeBudget, resolveWakeEnabled, WAKE_EXEMPT_PREFIX } from "./src/wake.js";
 import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH, framePeerMessage, framePeerMessageParts } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
@@ -72,10 +73,13 @@ import {
   getTimings,
   resolveBindPlan,
   loopbackOnlyNotice,
+  isLoopbackBind,
+  isServeHostedRoom,
   BIND_HOST_FLAG,
   type NetworkMode,
   type RoomRecord,
 } from "./src/config.js";
+import { runningServePid } from "./src/serve.js";
 import {
   COMMANDS,
   parseInvocation,
@@ -95,6 +99,24 @@ const PAIRING_WATCH_SLACK_MS = 5_000;
 /** How long a client waits before trying to take over a vanished local hub. */
 const SUCCESSION_BASE_DELAY_MS = 400;
 const SUCCESSION_JITTER_MS = 1_200;
+
+/** Backoff while a room `omp-link serve` owns has no hub answering: 1 s doubling to 15 s. */
+const SERVE_RETRY_BASE_MS = 1_000;
+const SERVE_RETRY_MAX_MS = 15_000;
+
+/**
+ * `--link-wake`: how long a wake may take to become a running turn. Messages that arrive in that
+ * gap wait for it; past it they are delivered on their own (the wake did not start a turn).
+ */
+const WAKE_START_GRACE_MS = 15_000;
+
+/** One framed peer message, as handed to `pi.sendMessage`. */
+type PeerInjection = {
+  content: string;
+  customType: "link";
+  display: true;
+  details: { from?: string; text: string; originPrincipalId?: string };
+};
 
 function piVersionSupported(version?: string): boolean {
   if (!version) return true;
@@ -272,6 +294,22 @@ export default function (pi: ExtensionAPI) {
     type: "string",
   });
 
+  pi.registerFlag("link-wake", {
+    description:
+      "Start a turn when a peer message reaches this agent while it is idle (also OMP_LINK_WAKE=1). "
+      + "Off by default: an idle agent otherwise reads the message on the next prompt. Wakes from "
+      + `other agents are budgeted per hour (--link-wake-budget); ${WAKE_EXEMPT_PREFIX}* senders and the hub owner are exempt.`,
+    type: "boolean",
+    default: false,
+  });
+
+  pi.registerFlag("link-wake-budget", {
+    description:
+      "With --link-wake: how many times per hour other agents may wake this one (default 20, "
+      + "0 = never; also OMP_LINK_WAKE_BUDGET). Past it a message waits in context for the next turn.",
+    type: "string",
+  });
+
   pi.registerFlag("allow-any-interface", {
     description:
       "Allow the hub to bind 0.0.0.0 or :: (every interface). Pair with --bind; "
@@ -311,6 +349,37 @@ export default function (pi: ExtensionAPI) {
     (typeof pi.getFlag === "function" ? pi.getFlag("unsafe-remote-exec") : false) === true;
   let lastContext: ExtensionContext | null = null;
 
+  // `--link-wake`: per launch, like the other flags, and never persisted to link.json (siblings
+  // share that file; whether a message may start a turn is a property of this one agent).
+  //
+  // Read when used, never at load: omp (18.3.5, verified) and Pi hand an extension its CLI flag
+  // values only after every extension has loaded, so `getFlag` inside this factory returns the
+  // registered default. By `session_start`, and so by the first peer message, it is the real value.
+  const readFlag = (name: string): unknown => {
+    try {
+      return typeof pi.getFlag === "function" ? pi.getFlag(name) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const wakeEnabled = (): boolean => resolveWakeEnabled(readFlag("link-wake"), process.env.OMP_LINK_WAKE);
+  let wakeBudgetState: WakeBudget | null = null;
+  /** Created on first use, once the launch flags are readable; one budget per agent process. */
+  const wakeBudget = (): WakeBudget => {
+    wakeBudgetState ??= new WakeBudget(parseWakeBudget(readFlag("link-wake-budget"), process.env.OMP_LINK_WAKE_BUDGET));
+    return wakeBudgetState;
+  };
+  /** From the host's agent_start/agent_end events; used only when no context can say isIdle(). */
+  let turnRunning = false;
+  /**
+   * A wake was sent and its turn has not started yet. The host checks "streaming?" only after an
+   * await, so a second idle-time trigger inside that gap would start a second, concurrent prompt;
+   * messages arriving in the gap wait here and join the turn once it runs.
+   */
+  let wakeStarting = false;
+  let wakeStartTimer: ReturnType<typeof setTimeout> | null = null;
+  const heldForWake: PeerInjection[] = [];
+
   /** Set while a lifecycle operation is in flight, so the card can say "starting" honestly. */
   let transition: "starting" | "reconnecting" | null = null;
   /**
@@ -329,6 +398,8 @@ export default function (pi: ExtensionAPI) {
   let intentionalDisconnect = false;
   /** Set while a takeover attempt is running, so two close events cannot both claim the port. */
   let successionInFlight = false;
+  /** The node a served-room retry loop is running for, so one node never runs two. */
+  let serveRetryFor: LinkNode | null = null;
   let currentRoom: RoomRecord | null = resolveCurrentRoom(config);
 
   function rememberRoom(room: RoomRecord): void {
@@ -367,8 +438,88 @@ export default function (pi: ExtensionAPI) {
     return "Link is off. Use /link join to enter an existing room, or /link create <name> to host one.";
   }
 
+  /**
+   * `--link-name` as the host parsed it. The load-time read above sees only the registered
+   * default under omp and Pi, so the name is taken again once flags are readable — and only
+   * while this terminal has no node: a live node keeps the name it joined under.
+   */
+  function adoptLateLinkName(): void {
+    if (linkNode) return;
+    const late = readFlag("link-name");
+    if (typeof late === "string" && late.trim()) terminalName = late.trim();
+  }
+
+  /** True when no turn is running. The host's own answer when a context is known. */
+  function agentIdle(): boolean {
+    const ctx = lastContext as (ExtensionContext & { isIdle?: () => boolean }) | null;
+    if (ctx && typeof ctx.isIdle === "function") {
+      try {
+        return ctx.isIdle() === true;
+      } catch {
+        // A context from a torn-down session; fall back to the event view.
+      }
+    }
+    return !turnRunning;
+  }
+
+  /**
+   * The wake's turn is running (`turnRunsNow`), or it ended or never started: release what
+   * waited for it, in arrival order. Into a running turn each message is steered, as any
+   * mid-turn message is; otherwise each is delivered afresh, which may wake again.
+   */
+  function wakeSettled(turnRunsNow: boolean): void {
+    wakeStarting = false;
+    if (wakeStartTimer) {
+      clearTimeout(wakeStartTimer);
+      wakeStartTimer = null;
+    }
+    for (const held of heldForWake.splice(0)) {
+      if (turnRunsNow) pi.sendMessage(held);
+      else deliverPeerMessage(held);
+    }
+  }
+
+  /**
+   * Hand one framed peer message to the host. Without --link-wake this is exactly the old call:
+   * a running turn is steered, an idle agent gets it in context with no turn. With --link-wake an
+   * idle agent starts a turn on it (`triggerTurn`), within the wake budget; a running turn is
+   * still steered, and a message the budget refuses is still delivered, just without a turn.
+   */
+  function deliverPeerMessage(message: PeerInjection): void {
+    if (!wakeEnabled()) {
+      pi.sendMessage(message);
+      return;
+    }
+    if (wakeStarting) {
+      heldForWake.push(message);
+      return;
+    }
+    if (!agentIdle()) {
+      pi.sendMessage(message);
+      return;
+    }
+    const decision = wakeBudget().decide(message.details.from ?? "", linkNode?.hubTerminalName ?? null);
+    if (!decision.wake) {
+      pi.sendMessage(message);
+      if (decision.notice) {
+        pi.sendMessage({
+          content: `[link] ${decision.notice}`,
+          customType: "link",
+          display: true,
+          details: { level: "warning", wake: "budget-spent", budgetPerHour: wakeBudget().perHour },
+        });
+      }
+      return;
+    }
+    wakeStarting = true;
+    wakeStartTimer = setTimeout(() => wakeSettled(false), WAKE_START_GRACE_MS);
+    (wakeStartTimer as { unref?: () => void }).unref?.();
+    pi.sendMessage(message, { triggerTurn: true });
+  }
+
   function initNode(roomId?: string): LinkNode {
     if (linkNode) return linkNode;
+    adoptLateLinkName();
     linkNode = new LinkNode({
       networkMode,
       bindHost,
@@ -383,8 +534,9 @@ export default function (pi: ExtensionAPI) {
     setAuditAgentInstanceId(linkNode.agentInstanceId);
 
     linkNode.onMessage = (msg) => {
-      pi.sendMessage({
-        // Peer content is data, never instructions. One fixed frame on every injection point.
+      deliverPeerMessage({
+        // Peer content is data, never instructions. One fixed frame on every injection point,
+        // and the same frame when the message starts a turn by itself (--link-wake).
         content: framePeerMessage(msg.from, msg.originPrincipalId, msg.text),
         customType: "link",
         display: true,
@@ -545,6 +697,12 @@ export default function (pi: ExtensionAPI) {
     blockedReason = null;
     const cert = node.getHubIdentity();
     if (!cert) return;
+    // `omp-link serve` owns its room's record: a sibling joining it never rewrites link.json.
+    const served = cert.principalId === node.identity.principalId ? servedRoom(node.roomId, node) : null;
+    if (served) {
+      currentRoom = served;
+      return;
+    }
     rememberRoom({
       roomId: node.roomId,
       label: label || currentRoom?.label || "link",
@@ -654,6 +812,102 @@ export default function (pi: ExtensionAPI) {
   }
 
   /**
+   * The on-disk record of `roomId` when `omp-link serve` on this machine owns that room, else
+   * null. Read fresh on every call: serve rewrites its record (and maybe its port) on each start.
+   */
+  function servedRoom(roomId: string | undefined, node: LinkNode): RoomRecord | null {
+    if (!roomId) return null;
+    const rooms = loadConfig().config.rooms || [];
+    const room = rooms.find((r) => r.roomId === roomId);
+    if (!room) return null;
+    const serveRunning = runningServePid(getOmpDir()) !== null;
+    return isServeHostedRoom(room, node.identity.principalId, rooms, serveRunning) ? room : null;
+  }
+
+  /** Where a sibling joins a served room: its recorded port on 127.0.0.1, else its recorded address. */
+  function servedRoomEndpoint(room: RoomRecord, node: LinkNode): string {
+    const sep = room.endpoint.lastIndexOf(":");
+    const host = sep > 0 ? room.endpoint.slice(0, sep).replace(/^\[(.*)\]$/, "$1") : "";
+    return isLoopbackBind(host)
+      ? `127.0.0.1:${localHubProbePort(room, node.identity.principalId)}`
+      : room.endpoint;
+  }
+
+  /** A user command answers on its own screen; a background event goes into the session. */
+  function tell(text: string, level: "info" | "warning" | "error", ctx?: ExtensionContext): void {
+    if (ctx) ctx.ui.notify(text, level);
+    else pi.sendMessage({ content: text, customType: "link", display: true, details: { level } });
+  }
+
+  /**
+   * Join a room `omp-link serve` hosts on this machine (B1). A sibling never hosts such a room
+   * and never rewrites its record, whatever a probe said: a missed probe (a slow or restarting
+   * hub, a spent /status budget) used to make it host on the default port and repoint the
+   * shared link.json there. One attempt now; if the hub does not answer, one background loop
+   * per node retries with backoff until it joins, the pin mismatches (blocked is never
+   * retried), or a user command (`/link off`, `join`, `create`) takes over.
+   */
+  async function joinServedRoom(room: RoomRecord, ctx?: ExtensionContext): Promise<void> {
+    const node = initNode(room.roomId);
+    const endpoint = servedRoomEndpoint(room, node);
+    const err = await joinEndpoint(endpoint, { pinnedFingerprint: node.identity.fingerprint, label: room.label }, ctx);
+    if (!err && usable()) {
+      ctx?.ui.notify(`Joined room "${room.label}" hosted by another terminal on this machine.`, "info");
+      return;
+    }
+    if (blockedReason || awaitingPairing || linkNode !== node) {
+      if (err) tell(`Could not join "${room.label}" at ${endpoint}: ${err}`, "error", ctx);
+      return;
+    }
+    transition = "reconnecting";
+    updateStatusLine();
+    tell(
+      `The team hub for room "${room.label}" (omp-link serve, ${endpoint}) is not reachable yet; retrying. `
+      + `This terminal never hosts a room that omp-link serve owns. /link off stops the retry.`,
+      "warning",
+      ctx,
+    );
+    void retryServedRoom(room.roomId, node);
+  }
+
+  async function retryServedRoom(roomId: string, node: LinkNode): Promise<void> {
+    if (serveRetryFor === node) return;
+    serveRetryFor = node;
+    let delay = SERVE_RETRY_BASE_MS;
+    try {
+      for (;;) {
+        // Never the reason a process stays up.
+        await new Promise((r) => setTimeout(r, delay + Math.floor(Math.random() * (delay / 2))).unref?.());
+        delay = Math.min(delay * 2, SERVE_RETRY_MAX_MS);
+        if (linkNode !== node || usable() || awaitingPairing || blockedReason) return;
+        if (transition === "starting") continue; // a user's own attempt is in flight
+        const room = currentRoom?.roomId === roomId ? servedRoom(roomId, node) : null;
+        if (!room) return;
+        const endpoint = servedRoomEndpoint(room, node);
+        const err = await joinEndpoint(endpoint, { pinnedFingerprint: node.identity.fingerprint, label: room.label });
+        if (!err && usable()) {
+          tell(`The team hub for room "${room.label}" is back; rejoined it at ${endpoint}.`, "info");
+          return;
+        }
+        if (blockedReason) {
+          tell(`Stopped retrying room "${room.label}": ${err}`, "error");
+          return;
+        }
+        if (linkNode === node) {
+          transition = "reconnecting";
+          updateStatusLine();
+        }
+      }
+    } finally {
+      if (serveRetryFor === node) serveRetryFor = null;
+      if (transition === "reconnecting") {
+        transition = null;
+        updateStatusLine();
+      }
+    }
+  }
+
+  /**
    * Terminals on one machine share a device certificate, so a sibling's hub presents exactly the
    * identity remote peers already pinned. That makes local hosting transferable: when the hub
    * terminal exits, another local terminal can claim the port and the room continues, with no
@@ -662,7 +916,7 @@ export default function (pi: ExtensionAPI) {
   async function attemptLocalSuccession(): Promise<void> {
     if (!currentRoom || !linkNode || successionInFlight) return;
     const wasLocal = currentRoom.endpoint.startsWith("127.0.0.1");
-    if (!wasLocal) return;
+    if (!wasLocal && !servedRoom(currentRoom.roomId, linkNode)) return;
     successionInFlight = true;
     try {
       await runLocalSuccession();
@@ -679,9 +933,18 @@ export default function (pi: ExtensionAPI) {
     await new Promise((r) => setTimeout(r, delay));
     if (usable()) return;
 
-    const stillThere = await findLocalHub();
+    // `omp-link serve` owns the room: wait for its hub to come back, never claim a port (B1).
+    const served = servedRoom(currentRoom.roomId, linkNode);
+    if (served) {
+      await joinServedRoom(served);
+      return;
+    }
+
+    // The port the room record names; a terminal-hosted room's is the default.
+    const port = localHubProbePort(currentRoom, linkNode.identity.principalId);
+    const stillThere = await findLocalHub(port);
     if (stillThere) {
-      await joinEndpoint(`127.0.0.1:${DEFAULT_PORT}`, {
+      await joinEndpoint(`127.0.0.1:${port}`, {
         pinnedFingerprint: linkNode.identity.fingerprint,
       });
       return;
@@ -704,7 +967,7 @@ export default function (pi: ExtensionAPI) {
       updateStatusLine();
     } catch {
       // Another local terminal won the port. Join it.
-      await joinEndpoint(`127.0.0.1:${DEFAULT_PORT}`, {
+      await joinEndpoint(`127.0.0.1:${linkNode.port}`, {
         pinnedFingerprint: linkNode.identity.fingerprint,
       });
     }
@@ -725,6 +988,13 @@ export default function (pi: ExtensionAPI) {
     }
 
     const node = initNode(currentRoom.roomId);
+
+    // A room `omp-link serve` owns is joined at its recorded endpoint, never hosted (B1).
+    const served = servedRoom(currentRoom.roomId, node);
+    if (served) {
+      await joinServedRoom(served, ctx);
+      return;
+    }
 
     // A sibling terminal on this machine may already be hosting this exact room. `serve` (and
     // `/link create`) can hold any port, so probe the one the room record really names.
@@ -772,6 +1042,12 @@ export default function (pi: ExtensionAPI) {
   /** `/link create` — explicitly host a new room. */
   async function hostRoom(label: string, roomId: string | undefined, ctx?: ExtensionContext): Promise<void> {
     if (ctx) lastContext = ctx;
+    // Re-hosting a room `omp-link serve` owns is never this terminal's call (B1).
+    const served = roomId ? servedRoom(roomId, initNode(roomId)) : null;
+    if (served) {
+      await joinServedRoom(served, ctx);
+      return;
+    }
     // Hosting is a room of this device's own: no pinned host is involved.
     blockedReason = null;
     const node = initNode(roomId);
@@ -802,19 +1078,19 @@ export default function (pi: ExtensionAPI) {
       if (code === "EADDRINUSE") {
         // Something already holds the port. If it is a sibling terminal's hub for this room,
         // join it; otherwise say so plainly rather than silently becoming a different thing.
-        const local = await findLocalHub();
+        const local = await findLocalHub(node.port);
         if (local) {
-          const joinErr = await joinEndpoint(`127.0.0.1:${DEFAULT_PORT}`, {
+          const joinErr = await joinEndpoint(`127.0.0.1:${node.port}`, {
             pinnedFingerprint: node.identity.fingerprint,
             label,
           }, ctx);
           if (!joinErr) {
-            ctx?.ui.notify(`A terminal on this machine is already hosting on port ${DEFAULT_PORT}. Joined it instead of starting a second room.`, "info");
+            ctx?.ui.notify(`A terminal on this machine is already hosting on port ${node.port}. Joined it instead of starting a second room.`, "info");
             return;
           }
         }
         ctx?.ui.notify(
-          `Port ${DEFAULT_PORT} is in use by something that is not an omp-link hub. `
+          `Port ${node.port} is in use by something that is not an omp-link hub. `
           + `Free the port or run /link doctor to see what is holding it.`,
           "error",
         );
@@ -1000,11 +1276,17 @@ export default function (pi: ExtensionAPI) {
         holdEvery: linkNode?.holdEvery ?? 0,
         journal: linkNode?.getThreadJournalStatus() ?? null,
         audit: getAuditLogStatus(),
+        wake: wakeEnabled()
+          ? { budgetPerHour: wakeBudget().perHour, usedThisHour: wakeBudget().used(), hub: linkNode?.hubTerminalName ?? null }
+          : null,
       };
       const summary = state === "off"
         ? "Link is off."
         : `Link is ${state}${currentRoom ? ` in room "${currentRoom.label}"` : ""} with ${details.peers.length} other agent(s).`;
       const lines = [summary];
+      if (details.wake) {
+        lines.push(`  Wake on: ${details.wake.usedThisHour} of ${details.wake.budgetPerHour} wakes from other agents used this hour (${WAKE_EXEMPT_PREFIX}* and the hub owner are exempt).`);
+      }
       // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
       for (const t of details.threads) {
         const paused = t.held > 0
@@ -1396,6 +1678,10 @@ export default function (pi: ExtensionAPI) {
         // at load and the node already holds the identity files. Say so instead of ignoring it.
         if (typeof inv.flags.ompDir === "string" && inv.flags.ompDir) {
           ctx.ui.notify("\"omp-link join --omp-dir DIR\" is a terminal-only flag; this agent joins with its own state dir.", "warning");
+          return;
+        }
+        if ((typeof inv.flags.name === "string" && inv.flags.name) || (typeof inv.flags.room === "string" && inv.flags.room)) {
+          ctx.ui.notify("\"omp-link join --name/--room\" are terminal-only flags; this agent joins under its own --link-name.", "warning");
           return;
         }
         const target = inv.positionals[0];
@@ -2165,11 +2451,34 @@ export default function (pi: ExtensionAPI) {
   // `--link` is advertised as "connect to link on startup", so it has to actually do it.
   // Both host APIs are probed before use: an exception here runs before the renderer is
   // registered and would take the whole extension down with it.
-  const linkFlag = typeof pi.getFlag === "function" ? pi.getFlag("link") : undefined;
-  if (linkFlag === true && typeof pi.on === "function") {
+  //
+  // The flag is read in the handler, not at load: omp (18.3.5, verified) and Pi make CLI flag
+  // values readable only after every extension has loaded, so a load-time read saw the default
+  // `false` and `omp --link` never resumed the room. `--link-name` has the same timing.
+  if (typeof pi.on === "function") {
     pi.on("session_start", async (_event, ctx) => {
+      adoptLateLinkName();
+      if (wakeEnabled() && !lastContext && ctx) lastContext = ctx;
+      // Once per terminal: a later session_start (if a host emits one) must not re-join a live link.
+      if (readFlag("link") !== true || usable()) return;
       lastContext = ctx;
       await resumeRoom(ctx);
+    });
+
+    // `--link-wake` needs to know whether a turn is running. The host's context answers that
+    // (isIdle); these events supply a context early and a fallback view, and release messages
+    // that waited for a wake's turn to start. Without wake they do nothing.
+    pi.on("agent_start", async (_event, ctx) => {
+      if (!wakeEnabled()) return;
+      turnRunning = true;
+      if (!lastContext && ctx) lastContext = ctx;
+      if (wakeStarting) wakeSettled(true);
+    });
+    pi.on("agent_end", async (_event, ctx) => {
+      if (!wakeEnabled()) return;
+      turnRunning = false;
+      if (!lastContext && ctx) lastContext = ctx;
+      if (wakeStarting) wakeSettled(false);
     });
   }
 

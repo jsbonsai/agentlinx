@@ -9,7 +9,8 @@
  *
  * The served room is remembered in `link.json` exactly like `/link create` (rooms +
  * `currentRoomId`), so its id is stable across restarts and a sibling terminal's `/link on` or
- * the MCP attach resume it — a hub a room nobody can find again is no hub at all. It does NOT
+ * the MCP attach resume it — a hub a room nobody can find again is no hub at all. The record
+ * carries `hostedBy: "serve"`, so a sibling joins it and never hosts or rewrites it (B1). It does NOT
  * surface its pid in `status`/`doctor`, and ships no service unit. It approves, denies and
  * invites nothing (invariant 31): a pairing request prints its code and expires unanswered, so
  * nothing in this file calls `approvePairing`, `denyPairing` or `createInvite`.
@@ -76,6 +77,21 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * The pid in `<ompDir>/serve.pid` when that process is alive, else null (no file, garbage, or a
+ * stale pid). Sibling terminals read it too: a live serve owns its room (`isServeHostedRoom`).
+ */
+export function runningServePid(ompDir: string): number | null {
+  try {
+    const contents = fs.readFileSync(path.join(ompDir, "serve.pid"), "utf8").trim();
+    if (contents === "") return null;
+    const pid = Number(contents);
+    return Number.isInteger(pid) && pid > 0 && pidAlive(pid) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Mirror of `plainLine` (bin/omp-link.mjs): peer text is data, bounded to printable ASCII. */
 function bound(value: string, maxLength: number): string {
   const stripped = String(value).replace(/[^\x20-\x7E]/g, "");
@@ -107,14 +123,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   // The pid file is for operators (and a later `status`/`doctor`), not the real mutex: the port
   // is that. A live pid means a sibling serve of this machine is running; a dead one is stale
   // and overwritten. Never signal it — `cleanup` owns killing.
-  let existingPid: number | null = null;
-  try {
-    const contents = fs.readFileSync(pidFile, "utf8").trim();
-    if (contents !== "") {
-      const pid = Number(contents);
-      if (Number.isInteger(pid) && pid > 0 && pidAlive(pid)) existingPid = pid;
-    }
-  } catch {}
+  const existingPid = runningServePid(ompDir);
   if (existingPid !== null) {
     throw new ServeStartError(EXIT.REFUSED, `already serving from ${ompDir} (pid ${existingPid}); stop it first`);
   }
@@ -285,9 +294,14 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     const message = err instanceof Error ? err.message : String(err);
     const errno = (err as { code?: string })?.code;
     if (errno === "EADDRINUSE" || /Address already in use/.test(message)) {
+      // A LAN or tailnet hub also listens on 127.0.0.1 at the same port; name that socket when
+      // it is the one that clashed, or the operator looks for a LAN listener that is not there.
+      const where = (err as { loopbackTwin?: boolean })?.loopbackTwin === true
+        ? ` on 127.0.0.1 (a ${node.networkMode} hub also listens on loopback so this machine's own tools reach it)`
+        : "";
       throw new ServeStartError(
         EXIT.UNAVAILABLE,
-        `port ${port} is already in use; run "omp-link doctor" for diagnostics.`,
+        `port ${port} is already in use${where}; run "omp-link doctor" for diagnostics.`,
       );
     }
     if (message.includes("Tailscale")) {
@@ -321,6 +335,8 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
         hubFingerprint: node.identity.fingerprint,
         endpoint: `${hostIp}:${node.port}`,
         lastJoinedAt: Date.now(),
+        // Siblings read this mark and never host or rewrite the room themselves (B1).
+        hostedBy: "serve",
       });
       return { rooms, currentRoomId: node.roomId };
     }, options.customOmpDir);
@@ -416,6 +432,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       fingerprint: node.identity.fingerprint,
       endpoint: `${hostIp}:${node.port}`,
       holdEvery,
+      discovery: node.udpDiscoveryStatus(),
     });
   } else {
     try {
@@ -427,7 +444,9 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
           bannerLine("bound", node.bindHost),
           bannerLine("name", node.terminalName),
           bannerLine("identity", node.identity.principalId),
-          bannerLine("hold every", `${holdEvery}  (the 50th message since the owner spoke stops the thread)`),
+          bannerLine("hold every", holdEvery === 0
+            ? "off  (nothing is held and no thread stops)"
+            : `${holdEvery}  (the 50th message since the owner spoke stops the thread)`),
           bannerLine("pid file", pidFile),
           "",
         ].join("\n"),
