@@ -1480,12 +1480,17 @@ async function requestLocalHubRpc(action, params) {
       ? current
       : { hubPrincipalId: "", endpoint: "" };
     const port = discoveryMod.localHubProbePort(safeRoom, node.identity.principalId);
-    const probe = await probeHubStatus("127.0.0.1", port, LOOPBACK_PROBE_TIMEOUT_MS);
+    let probeHost = "127.0.0.1";
+    if (safeRoom.hubPrincipalId === node.identity.principalId && typeof safeRoom.endpoint === "string") {
+      const hostPart = safeRoom.endpoint.replace(/^(wss?|https?):\/\//i, "").replace(/:\d+$/, "");
+      if (isLoopbackHost(hostPart)) probeHost = hostPart;
+    }
+    const probe = await probeHubStatus(probeHost, port, LOOPBACK_PROBE_TIMEOUT_MS);
     if (!probe.reachable) {
       return {
         connected: false,
         ok: false,
-        error: `no local hub answered /status on 127.0.0.1:${port} (${probe.error}); start one with "omp-link serve" or in the agent`,
+        error: `no local hub answered /status on ${probeHost}:${port} (${probe.error}); start one with "agentlinx serve" or in the agent`,
         port,
         probe: { reachable: false, error: probe.error },
       };
@@ -1496,7 +1501,7 @@ async function requestLocalHubRpc(action, params) {
       tlsFingerprint: probe.tlsFingerprint,
       tlsVersion: probe.tlsVersion,
     };
-    const outcome = await node.connectToHub(`wss://127.0.0.1:${port}`, node.identity.fingerprint);
+    const outcome = await node.connectToHub(`wss://${probeHost}:${port}`, node.identity.fingerprint);
     if (outcome.state !== "authenticated") {
       return { connected: true, ok: false, error: "the local hub did not admit this terminal as a sibling", port, probe: probeInfo };
     }

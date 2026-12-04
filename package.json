@@ -20,7 +20,8 @@
     "test:regression": "node --import tsx --import ./tests/helpers/isolate-env.mjs --test tests/regression/*.test.mjs",
     "ci": "npm run typecheck && npm test && npm run test:integration && npm run test:fuzz && npm run test:regression",
     "setup": "./setup.sh",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "simulate": "node scripts/simulate-teams.mjs"
   },
   "files": [
     ".claude-plugin",

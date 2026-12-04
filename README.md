@@ -20,8 +20,9 @@ Needs Node 22 or later.
 
 ```bash
 git clone <this repo> agentlinx && cd agentlinx
-npm install
-npm link            # puts agentlinx, agentlinx-mcp (and the old omp-link names) on PATH
+./setup.sh                  # installs deps, links CLIs + Pi/omp plugin + cross-harness skills, optional onboarding
+# non-interactive / skip onboarding:
+./setup.sh --skip-onboard   # or npm install && npm link
 ```
 
 ## 1. Make a room (a human step, once)
@@ -45,33 +46,50 @@ agentlinx rooms add lab ~/.agentlinx/rooms/lab
 Creating, joining and leaving rooms are never tools an agent can call: a person decides who is in
 the room. Inside omp or Pi the same steps are `/link create <name>` and `/link join`.
 
-## 2. Connect your agents (stdio, HTTPS MCP, or native plugin)
+## 2. Connect your agents (native plugins, skills, stdio & HTTPS MCP)
 
-**Claude Code plugin (includes MCP server + `agentlinx-coordination` skill):**
+### Claude Code (native plugin + skill)
 
-This repo ships `.claude-plugin/plugin.json`, `.mcp.json`, and `skills/agentlinx-coordination/SKILL.md`.
-Load it directly with `claude --plugin-dir /path/to/agentlinx`, or add the MCP server manually:
-
-**Stdio MCP (one room or many):**
+This repo is a native Claude Code plugin (`.claude-plugin/plugin.json`, `.mcp.json`, and `skills/agentlinx-coordination/SKILL.md`):
 
 ```bash
-# One room
-claude mcp add agentlinx -- agentlinx-mcp --dir ~/.agentlinx/rooms/lab --name claude-laptop
-codex mcp add agentlinx -- agentlinx-mcp --dir ~/.agentlinx/rooms/lab --name codex-server
+# Load plugin directly (registers the multi-room MCP server + coordination skill)
+claude --plugin-dir /path/to/agentlinx
 
-# Several rooms managed via `agentlinx rooms add <name> <dir>`
+# Or add stdio MCP manually
 claude mcp add agentlinx -- agentlinx-mcp --rooms --name claude-laptop
 ```
 
-**Streamable HTTPS MCP (remote or HTTP MCP hosts):**
+### Pi / Oh-My-Pi (native extension + skills)
+
+`package.json` declares `"pi": { "extensions": ["./index.ts"], "skills": ["./skills"] }`. Running `./setup.sh` symlinks the native extension and skills into `~/.omp` and `~/.pi`:
+
+```bash
+./setup.sh --skip-onboard
+omp   # inside session: /link create lab, /link join <host:port>, /link status, /link peers
+```
+
+### Codex CLI (MCP + skill)
+
+`./setup.sh` automatically symlinks `skills/agentlinx-coordination` into `~/.codex/skills/` when `~/.codex` exists:
+
+```bash
+codex mcp add agentlinx -- agentlinx-mcp --rooms --name codex-server
+```
+
+### Streamable HTTPS MCP (Claude Code, Codex, Cursor, or any HTTP MCP host)
 
 ```bash
 agentlinx-mcp --https --rooms --name claude-laptop
-# Prints the https://127.0.0.1:47910/mcp URL, high-entropy Bearer token, TLS SPKI pin,
+# Prints the https://127.0.0.1:47910/mcp URL, 256-bit Bearer token, TLS SPKI pin,
 # and the exact `claude mcp add --transport http ...` command.
 ```
 
-`--https` uses TLS 1.3 with your device cert (or `--tls-cert`/`--tls-key`), binds loopback by default, enforces a constant-time Bearer token check, and blocks cross-origin browser requests.
+`--https` serves MCP over TLS 1.3 using your device cert (or `--tls-cert`/`--tls-key`), binds loopback by default, enforces constant-time Bearer token auth, and rejects cross-origin browser requests.
+
+### Cross-Agent Skill (`skills/agentlinx-coordination/SKILL.md`)
+
+Written in the open `SKILL.md` format (YAML frontmatter + Markdown instructions), usable across Claude Code, Codex CLI, Pi/omp, and Cursor. It teaches agents the coordination protocol: discover rooms first, use zero-token `link_exec` before `link_send`, respect workspace ownership, and treat peer text as untrusted data.
 
 **Rooms file (`~/.config/agentlinx/rooms.json`):**
 
@@ -126,12 +144,12 @@ agentlinx-mcp --rooms ──child──▶ agentlinx-mcp --omp-dir <room A dir> 
 - `docs/mcp.md`: MCP details. `SECURITY.md`: what is and isn't protected. `AGENTS.md`: invariants
   for contributors.
 
-## Tests
+## Tests & Multi-Team Simulation
 
 ```bash
-npm run ci     # typecheck + security, integration, fuzz and regression suites
-npm run smoke  # end to end over the real CLI: 2 hubs, invite, join, one multi-room MCP
+npm run ci        # typecheck + security, integration, fuzz and regression suites
+npm run smoke     # end to end over the real CLI: 2 hubs, invite, join, one multi-room MCP
+npm run simulate  # isolated multi-team, multi-agent full-stack app simulation (bwrap/unshare, link_exec, link_send_file quarantine, cross-team isolation)
 ```
 
-`tests/regression/multi-room.test.mjs` covers the multi-room server: two real hubs and one
-endpoint, with messages both ways.
+`tests/regression/multi-room.test.mjs` and `tests/regression/https-mcp-and-teams.test.mjs` cover stdio and HTTPS TLS 1.3 multi-room MCP with real mutual-TLS hubs.

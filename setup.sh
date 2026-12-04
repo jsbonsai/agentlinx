@@ -86,19 +86,27 @@ for (const lockPath of [
 # longer edits them. `omp-link cleanup` previews a stale entry and only clears
 # it with --apply.
 
-# 2. Check Node.js (>= 18: the code uses ESM, node: specifiers and fetch)
+# 2. Check Node.js (>= 22: matches package.json engines and built-in type stripping)
 if ! command -v node >/dev/null 2>&1; then
-  echo "Error: node is required. Please install Node.js (v18+) first."
+  echo "Error: node is required. Please install Node.js (v22+) first."
   exit 1
 fi
 
 NODE_VERSION="$(node -p 'process.versions.node' 2>/dev/null || echo "0.0.0")"
 NODE_MAJOR="${NODE_VERSION%%.*}"
-if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 18 )); then
-  echo "Error: omp-link needs Node.js 18 or newer. Found $NODE_VERSION at $(command -v node)."
+if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 22 )); then
+  echo "Error: AgentLinx needs Node.js 22 or newer. Found $NODE_VERSION at $(command -v node)."
   echo "       Install a newer Node (nvm install 22, brew install node, or your distro package) and re-run ./setup.sh."
   exit 1
 fi
+
+# Parse setup flags (--skip-onboard / --no-onboard / -y)
+SKIP_ONBOARD="${AGENTLINX_SKIP_ONBOARD:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --skip-onboard|--no-onboard|-y|--yes) SKIP_ONBOARD=1 ;;
+  esac
+done
 
 # 3. Install npm dependencies
 echo "📦 Installing npm dependencies..."
@@ -106,18 +114,19 @@ cd "$REPO_DIR"
 npm install --silent
 
 # 4. Ensure CLI launchers are executable
-chmod +x "$REPO_DIR/bin/omp-link.mjs" "$REPO_DIR/bin/pi-link.mjs"
-# The MCP stdio server is optional in an older checkout; link it when it is present.
+chmod +x "$REPO_DIR/bin/omp-link.mjs" "$REPO_DIR/bin/pi-link.mjs" "$REPO_DIR/bin/agentlinx-mcp.mjs"
 if [[ -f "$REPO_DIR/bin/omp-link-mcp.mjs" ]]; then
   chmod +x "$REPO_DIR/bin/omp-link-mcp.mjs"
 fi
 
 # 5. Link CLI binaries to ~/.local/bin
 mkdir -p "$HOME/.local/bin"
-link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/omp-link" "the omp-link CLI"
-link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/pi-link" "the pi-link alias"
+link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/agentlinx" "the AgentLinx CLI"
+link_into_place "$REPO_DIR/bin/agentlinx-mcp.mjs" "$HOME/.local/bin/agentlinx-mcp" "the AgentLinx MCP server"
+link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/omp-link" "the legacy omp-link CLI alias"
+link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/pi-link" "the legacy pi-link alias"
 if [[ -f "$REPO_DIR/bin/omp-link-mcp.mjs" ]]; then
-  link_into_place "$REPO_DIR/bin/omp-link-mcp.mjs" "$HOME/.local/bin/omp-link-mcp" "the MCP stdio server"
+  link_into_place "$REPO_DIR/bin/omp-link-mcp.mjs" "$HOME/.local/bin/omp-link-mcp" "the legacy single-room MCP alias"
 fi
 
 # Ensure ~/.local/bin is in PATH
@@ -136,50 +145,76 @@ if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
   fi
 fi
 
-# 6. Link extension into OMP and Pi agent extensions directories as omp-link
+# 6. Link native Pi / OMP extension and cross-harness skills
+mkdir -p "$HOME/.agentlinx"
 mkdir -p "$HOME/.omp/agent/extensions" "$HOME/.omp/extensions"
 mkdir -p "$HOME/.pi/agent/extensions" "$HOME/.pi/extensions"
 mkdir -p "$HOME/.omp/agent/skills" "$HOME/.omp/skills"
 mkdir -p "$HOME/.pi/agent/skills" "$HOME/.pi/skills"
 
-# These roots hold the device private key, the paired-device store and the audit log. Nothing
-# outside this user account has any business reading them.
-chmod 700 "$HOME/.omp" "$HOME/.pi" 2>/dev/null || true
+# State roots hold device private keys, paired-device stores, and audit logs (owner-only).
+chmod 700 "$HOME/.agentlinx" "$HOME/.omp" "$HOME/.pi" 2>/dev/null || true
 
 link_into_place "$REPO_DIR" "$HOME/.omp/agent/extensions/omp-link" "the omp extension"
 link_into_place "$REPO_DIR" "$HOME/.omp/extensions/omp-link" "the omp extension"
 link_into_place "$REPO_DIR" "$HOME/.pi/agent/extensions/omp-link" "the pi extension"
 link_into_place "$REPO_DIR" "$HOME/.pi/extensions/omp-link" "the pi extension"
 
-# Link skills
+# Link skills for omp/Pi, plus cross-harness agentlinx-coordination for Claude Code & Codex CLI
 if [[ -d "$REPO_DIR/skills" ]]; then
-  link_into_place "$REPO_DIR/skills" "$HOME/.omp/agent/skills/omp-link" "the coordination skills"
-  link_into_place "$REPO_DIR/skills" "$HOME/.pi/agent/skills/omp-link" "the coordination skills"
+  link_into_place "$REPO_DIR/skills" "$HOME/.omp/agent/skills/omp-link" "the omp coordination skills"
+  link_into_place "$REPO_DIR/skills" "$HOME/.pi/agent/skills/omp-link" "the pi coordination skills"
+fi
+if [[ -d "$REPO_DIR/skills/agentlinx-coordination" ]]; then
+  if [[ -d "$HOME/.codex" ]]; then
+    mkdir -p "$HOME/.codex/skills"
+    link_into_place "$REPO_DIR/skills/agentlinx-coordination" "$HOME/.codex/skills/agentlinx-coordination" "the Codex coordination skill"
+  fi
+  if [[ -d "$HOME/.claude" ]]; then
+    mkdir -p "$HOME/.claude/skills"
+    link_into_place "$REPO_DIR/skills/agentlinx-coordination" "$HOME/.claude/skills/agentlinx-coordination" "the Claude Code coordination skill"
+  fi
 fi
 
 echo ""
 echo "======================================================================="
-echo "  ✓ Setup complete! omp-link is ready (with pi-link alias)."
+echo "  ✓ AgentLinx installed (CLIs, Pi/omp native extension, skills)"
 echo "======================================================================="
 echo ""
-echo "  Just start your coding session normally:"
-echo "    omp"
-echo "    (or omp-link)"
+echo "  Claude Code (native plugin — MCP + skill):"
+echo "    claude --plugin-dir $REPO_DIR"
+echo "  Claude Code / Codex (stdio MCP):"
+echo "    claude mcp add agentlinx -- agentlinx-mcp --rooms"
+echo "    codex mcp add agentlinx -- agentlinx-mcp --rooms"
+echo "  Streamable HTTPS MCP (remote/HTTP hosts):"
+echo "    agentlinx-mcp --https --rooms"
+echo "  Pi / omp (native extension):"
+echo "    omp  # then /link create <room> or /link join <host:port>"
 echo ""
-echo "  Coordination happens inside OMP/Pi:"
-echo "    /link                   Status card (role, peers, authentication state)"
-echo "    /link on | off          Turn the mesh on, or leave from this terminal"
-echo "    /link create <name>     Host a new room"
-echo "    /link join [endpoint]   Join an existing room"
-echo "    /link scan              Look for reachable hubs (unverified until paired)"
-echo ""
-echo "  From a terminal:"
-echo "    omp-link doctor         Measured diagnostics"
-echo "    omp-link cleanup        Preview link-owned leftovers (--apply to act)"
-echo "    omp-link update         Pull the latest version and re-run setup"
-echo ""
-echo "  Full command reference (single source of truth): omp-link help"
-echo ""
-echo "  [AI ASSISTANTS / AGENTS]"
-echo "    See AGENT.md for automated agent coordination and tool reference."
+
+# 7. Optional, skippable interactive onboarding
+if [[ "$SKIP_ONBOARD" != "1" && -t 0 ]]; then
+  read -r -p "Run quick room onboarding now? [y/N] " REPLY || REPLY=""
+  if [[ "$REPLY" =~ ^[Yy]$ ]]; then
+    read -r -p "Room name [lab]: " ROOM_NAME || ROOM_NAME=""
+    ROOM_NAME="${ROOM_NAME:-lab}"
+    ROOM_DIR="$HOME/.agentlinx/rooms/$ROOM_NAME"
+    mkdir -p "$ROOM_DIR"
+    chmod 700 "$ROOM_DIR"
+    "$HOME/.local/bin/agentlinx" rooms add "$ROOM_NAME" "$ROOM_DIR" || true
+    echo ""
+    echo "  Room directory ready: $ROOM_DIR"
+    echo "  1) Host this room:"
+    echo "       agentlinx serve --omp-dir $ROOM_DIR --room $ROOM_NAME --network loopback"
+    echo "       # (use --network tailscale or --network lan for other machines)"
+    echo "  2) Mint a one-time invite for another machine:"
+    echo "       AGENTLINX_DIR=$ROOM_DIR agentlinx invite"
+    echo "  3) Connect any MCP host:"
+    echo "       agentlinx-mcp --rooms          # stdio"
+    echo "       agentlinx-mcp --https --rooms  # Streamable HTTPS (TLS 1.3)"
+    echo ""
+  else
+    echo "  Skipped onboarding. Run 'agentlinx help' or re-run ./setup.sh anytime."
+  fi
+fi
 echo "======================================================================="

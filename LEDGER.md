@@ -54,3 +54,25 @@
   - `npm run test:fuzz`: 6/6 pass
   - `npm run test:regression`: 538/538 pass (3 host-gated skips), including new `tests/regression/https-mcp-and-teams.test.mjs` (4/4 pass: multi-team dir isolation, HTTPS TLS 1.3 MCP, fail-closed auth/origin/non-loopback, `agentlinx rooms` CLI)
   - `npm run smoke`: pass
+
+## 2026-12-04 — First-Class Plugins, Onboarding & Multi-Team Sandboxed Simulation
+
+### Completed
+- **First-class plugin & skill installer (`setup.sh`) + `README.md`:**
+  - Bumped `setup.sh` Node requirement to `>= 22`, symlinked `agentlinx` and `agentlinx-mcp` (plus legacy aliases) into `~/.local/bin`, installed the native Pi/omp extension + skills, and auto-linked `skills/agentlinx-coordination` into `~/.codex/skills/` and `~/.claude/skills/` when present.
+  - Added optional, skippable interactive room onboarding (`--skip-onboard` / `--no-onboard` / `-y` / `AGENTLINX_SKIP_ONBOARD=1`, skipped automatically when non-TTY).
+  - Updated `README.md` with dedicated sections for Claude Code native plugin, Pi/omp native extension, Codex CLI, Streamable HTTPS MCP, cross-agent `SKILL.md`, and `npm run simulate`.
+- **Real bug found & fixed during multi-subnet simulation (`bin/omp-link.mjs`):**
+  - `requestLocalHubSnapshot()` previously hardcoded `127.0.0.1` even when the hub was bound to another loopback IP (e.g. `127.0.10.1` / `127.0.20.1`), causing `agentlinx invite`/`status` to fail on multi-subnet loopback hubs. Fixed to probe the recorded loopback host from `link.json` when it belongs to this device.
+- **Multi-team, multi-agent sandboxed full-stack simulation (`scripts/simulate-teams.mjs`, `scripts/sim-agent-worker.mjs`, `npm run simulate`):**
+  - Spins up 2 isolated teams on distinct loopback subnets (`127.0.10.1` vs `127.0.20.1`) and 5 isolated mTLS identities.
+  - Proves network-namespace isolation via `unshare -Urn` (isolated netns cannot reach host hub).
+  - Runs 3 real worker processes inside `bwrap` PID + read-only-root sandboxes (`backend-dev`, `frontend-dev`, `data-dev`) with write access strictly confined to each agent's own state dir & workspace.
+  - Drives collaborative full-stack app build over Streamable HTTPS MCP (TLS 1.3 + Bearer auth + `Mcp-Session-Id`): `architect` dispatches task -> `backend-dev` writes & commits `server.mjs` + `api-contract.json` + `.env` canary and streams contract via `link_send_file` -> `frontend-dev` verifies quarantine inbox path & SHA-256, runs `link_exec` (`git_status`, `read_file`), confirms `.env` is blocked, builds & commits `index.html` + `app.mjs` -> orchestrator boots the generated app and calls `loadTasks()` live against `GET /api/tasks` -> verifies zero cross-team leakage into Team Beta.
+
+### Verification (after last edit)
+- `bash -n setup.sh`: pass
+- `npm run typecheck`: pass
+- Targeted regressions (`https-mcp-and-teams`, `multi-room`, `s5a-cli-read-verbs`, `s5b-cli-write-verbs`, `skills-parity`): 34/34 pass
+- `npm run smoke`: pass
+- `npm run simulate`: pass (with real `bwrap=true` and `unshare=true`)
