@@ -87,6 +87,7 @@
     }
     button:hover { border-color: var(--blue); }
     button:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.38; cursor: not-allowed; }
     button.primary {
       background: linear-gradient(135deg, #0284c7, #4f46e5);
       border-color: transparent;
@@ -122,6 +123,17 @@
       align-items: center;
       gap: 12px;
       font-size: 14px;
+    }
+    .step-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .nav-btn {
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 7px;
     }
     .badge {
       font-family: var(--mono);
@@ -251,27 +263,59 @@
     }
     .bridge-stats strong { color: var(--fg); }
 
-    /* 3-Step Quickstart */
+    /* Quickstart + Multi-Harness Tabs */
     .quickstart {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 18px;
     }
+    .quickstart-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
     .quickstart h2 {
-      margin: 0 0 4px;
+      margin: 0 0 3px;
       font-size: 16px;
     }
     .quickstart .sub {
-      margin: 0 0 14px;
+      margin: 0;
       font-size: 13px;
       color: var(--muted);
     }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tab-btn {
+      font-size: 12.5px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      background: #0b0f17;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: var(--blue);
+      color: var(--fg);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
     .steps {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 12px;
     }
+    .steps.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .step-card {
       background: #0b0f17;
       border: 1px solid var(--border);
@@ -287,17 +331,19 @@
       align-items: center;
       font-size: 12.5px;
       font-weight: 650;
+      gap: 8px;
     }
-    .step-card code {
+    .step-card code, .step-card pre {
+      margin: 0;
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 11.4px;
       color: var(--blue);
       background: #070a0f;
       border: 1px solid #1e293d;
       border-radius: 6px;
       padding: 8px 9px;
       overflow-x: auto;
-      white-space: nowrap;
+      white-space: pre;
     }
     .step-card p {
       margin: 0;
@@ -308,10 +354,24 @@
       font-size: 11px;
       padding: 4px 8px;
       border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .deeplink {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      width: fit-content;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 650;
+      padding: 7px 12px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #0284c7, #4f46e5);
+      color: #fff;
     }
 
     @media (max-width: 900px) {
-      .stage, .steps { grid-template-columns: 1fr; }
+      .stage, .steps, .steps.two { grid-template-columns: 1fr; }
       .bridge { flex-direction: row; }
       .bridge svg { width: 120px; height: 60px; }
     }
@@ -338,7 +398,11 @@
         <span class="badge" id="step-badge">READY</span>
         <span id="step-text">Watch Claude Code (Backend) and Codex (Frontend) build a feature together without you copy-pasting a single line.</span>
       </div>
-      <span style="font-family:var(--mono); font-size:12px; color:var(--muted);" id="step-num">0 / 5</span>
+      <div class="step-nav">
+        <button id="btn-prev" class="nav-btn" title="Previous step">←</button>
+        <span style="font-family:var(--mono); font-size:12px; color:var(--muted); min-width:44px; text-align:center;" id="step-num">0 / 5</span>
+        <button id="btn-next" class="nav-btn" title="Next step">→</button>
+      </div>
     </div>
 
     <section class="stage">
@@ -386,23 +450,125 @@
     </section>
 
     <section class="quickstart">
-      <h2>Try it yourself in 30 seconds</h2>
-      <p class="sub">Start a room on one machine, then paste the snippet it prints into any agent (Claude Code, Codex, Cursor, or Pi/omp).</p>
-      <div class="steps">
-        <div class="step-card">
-          <div class="step-top"><span>1. Start a room</span><button class="copy" data-copy="npx -y agentlinx up --room lab">Copy</button></div>
-          <code>npx -y agentlinx up --room lab</code>
-          <p>Starts your post-quantum TLS 1.3 hub + HTTPS MCP endpoint and prints your join snippets.</p>
+      <div class="quickstart-head">
+        <div>
+          <h2>Try it yourself in 30 seconds</h2>
+          <p class="sub">Start a room once on your host, then pick your harness below.</p>
         </div>
-        <div class="step-card">
-          <div class="step-top"><span>2. Connect this machine</span><button class="copy" data-copy="claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms">Copy</button></div>
-          <code>claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms</code>
-          <p>Works with Claude Code, Codex CLI, Cursor, or load natively via <code>claude --plugin-dir</code>.</p>
+        <button class="copy" data-copy="npx -y agentlinx up --room lab">Copy: npx -y agentlinx up --room lab</button>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="claude">Claude Code</button>
+        <button class="tab-btn" data-tab="cursor">Cursor IDE</button>
+        <button class="tab-btn" data-tab="codex">Codex CLI</button>
+        <button class="tab-btn" data-tab="pi">Pi / Oh-My-Pi</button>
+        <button class="tab-btn" data-tab="skill">⚡ Use the Skill (Orchestrator + Workers)</button>
+      </div>
+
+      <!-- Claude Code -->
+      <div class="tab-panel active" id="tab-claude">
+        <div class="steps">
+          <div class="step-card">
+            <div class="step-top"><span>Option A · Native Plugin (MCP + Skill)</span><button class="copy" data-copy="claude --plugin-dir /path/to/agentlinx">Copy</button></div>
+            <code>claude --plugin-dir /path/to/agentlinx</code>
+            <p>Loads <code>.claude-plugin/plugin.json</code>, the multi-room MCP server, and <code>agentlinx-coordination</code> skill automatically.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>Option B · Local Stdio MCP</span><button class="copy" data-copy="claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms">Copy</button></div>
+            <code>claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms</code>
+            <p>Zero background daemon. Supports full local <code>link_exec</code> repo peeks and quarantined file transfers.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>Option C · Remote HTTPS MCP</span><button class="copy" data-copy='claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=agent-2" --header "Authorization: Bearer <token>"'>Copy</button></div>
+            <code>claude mcp add --transport http agentlinx "https://&lt;host&gt;:47910/mcp?as=agent-2" --header "Authorization: Bearer &lt;token&gt;"</code>
+            <p>Zero install on Machine B. Least-privilege guest identity per <code>?as=&lt;name&gt;</code>.</p>
+          </div>
         </div>
-        <div class="step-card">
-          <div class="step-top"><span>3. Add another machine</span><button class="copy" data-copy='claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=frontend" --header "Authorization: Bearer <token>"'>Copy</button></div>
-          <code>claude mcp add --transport http agentlinx "https://&lt;host&gt;:47910/mcp?as=frontend"</code>
-          <p>Zero install for quick chat, or run the printed <code>agentlinx join</code> line for full repo inspection &amp; file transfer.</p>
+      </div>
+
+      <!-- Cursor -->
+      <div class="tab-panel" id="tab-cursor">
+        <div class="steps two">
+          <div class="step-card">
+            <div class="step-top"><span>1-Click Cursor Install (Stdio MCP)</span><button class="copy" data-copy='{"mcpServers":{"agentlinx":{"command":"npx","args":["-y","agentlinx-mcp","--rooms"]}}}'>Copy JSON</button></div>
+            <a class="deeplink" id="cursor-deeplink" href="#">⚡ Add AgentLinx to Cursor</a>
+            <p>Opens Cursor's native MCP installer directly, or paste into <code>~/.cursor/mcp.json</code>:</p>
+            <pre>{
+  "mcpServers": {
+    "agentlinx": {
+      "command": "npx",
+      "args": ["-y", "agentlinx-mcp", "--rooms"]
+    }
+  }
+}</pre>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>Remote Cursor via Streamable HTTPS</span><button class="copy" data-copy='{"mcpServers":{"agentlinx":{"url":"https://<host>:47910/mcp?as=cursor-web","headers":{"Authorization":"Bearer <token>"}}}}'>Copy JSON</button></div>
+            <pre>{
+  "mcpServers": {
+    "agentlinx": {
+      "url": "https://&lt;host&gt;:47910/mcp?as=cursor-web",
+      "headers": {
+        "Authorization": "Bearer &lt;token&gt;"
+      }
+    }
+  }
+}</pre>
+            <p>Connect Cursor on a second laptop straight to your host's <code>agentlinx up</code> HTTPS endpoint.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Codex CLI -->
+      <div class="tab-panel" id="tab-codex">
+        <div class="steps two">
+          <div class="step-card">
+            <div class="step-top"><span>1. Add AgentLinx MCP to Codex</span><button class="copy" data-copy="codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms">Copy</button></div>
+            <code>codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms</code>
+            <p>Works on your laptop or remote Linux/GPU box over Tailscale or LAN.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>2. Install Cross-Agent Skill</span><button class="copy" data-copy="./setup.sh --skip-onboard">Copy</button></div>
+            <code>./setup.sh --skip-onboard</code>
+            <p>Auto-symlinks <code>skills/agentlinx-coordination/SKILL.md</code> into <code>~/.codex/skills/</code>.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pi / Oh-My-Pi -->
+      <div class="tab-panel" id="tab-pi">
+        <div class="steps two">
+          <div class="step-card">
+            <div class="step-top"><span>1. Install Native Pi / omp Extension</span><button class="copy" data-copy="./setup.sh --skip-onboard">Copy</button></div>
+            <code>./setup.sh --skip-onboard</code>
+            <p>Links <code>index.ts</code> and <code>skills/</code> directly into <code>~/.omp</code> and <code>~/.pi</code> (no MCP overhead).</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>2. Use /link Inside Your Session</span><button class="copy" data-copy="/link create lab">Copy</button></div>
+            <code>/link create lab   # or /link join &lt;host:port&gt;</code>
+            <p>Includes native <code>link_compact</code>, <code>/link peers</code>, <code>/link grant</code>, and status cards.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Use the Skill: Orchestrator + Workers -->
+      <div class="tab-panel" id="tab-skill">
+        <div class="steps two">
+          <div class="step-card">
+            <div class="step-top"><span>Turn Any Agent into an Orchestrator</span><button class="copy" data-copy="Use the agentlinx-coordination skill. Call link_list to find online worker agents, inspect their repos with link_exec first (0 tokens), delegate each repo's changes via self-contained link_send tasks, wait for [FINAL ANSWER], and verify the result.">Copy Prompt</button></div>
+            <pre>Use the agentlinx-coordination skill.
+1. Call link_list to discover online workers (backend, frontend).
+2. Inspect repos via 0-token link_exec before delegating.
+3. Send self-contained TASK messages via link_send.
+4. Wait with link_wait until workers reply [FINAL ANSWER].</pre>
+            <p>The bundled <code>skills/agentlinx-coordination/SKILL.md</code> teaches Claude, Codex, Cursor, and Pi how to run an Orchestrator + Workers loop without endless ping-pong or leaking secrets.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>Standard Skill Path (Works Everywhere)</span><button class="copy" data-copy="skills/agentlinx-coordination/SKILL.md">Copy Path</button></div>
+            <code>skills/agentlinx-coordination/SKILL.md</code>
+            <p>Auto-loaded by Claude Code plugin &amp; Pi/omp, symlinked to <code>~/.codex/skills/</code> and <code>~/.claude/skills/</code> by <code>./setup.sh</code>, or drop into Cursor rules. Zero vendor lock-in.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -503,6 +669,8 @@
     }
 
     let timer = null;
+    let currentStep = -1;
+
     const FLOW = [
       () => {
         setBanner("STEP 1 · START", "You run one command: `npx -y agentlinx up --room lab`. Both agents join over Post-Quantum TLS 1.3.", "1 / 5");
@@ -557,20 +725,44 @@
       },
     ];
 
+    function updateNavButtons() {
+      document.getElementById("btn-prev").disabled = currentStep <= 0;
+      document.getElementById("btn-next").disabled = currentStep >= FLOW.length - 1;
+    }
+
+    function goToStep(targetIdx) {
+      if (timer) clearTimeout(timer);
+      const clamped = Math.max(0, Math.min(FLOW.length - 1, targetIdx));
+      resetDemo();
+      for (let k = 0; k <= clamped; k++) {
+        FLOW[k]();
+      }
+      currentStep = clamped;
+      renderStats();
+      updateNavButtons();
+    }
+
     function playFlow() {
       if (timer) clearTimeout(timer);
       resetDemo();
+      currentStep = -1;
+      updateNavButtons();
       let i = 0;
       const next = () => {
         if (i >= FLOW.length) return;
-        FLOW[i++]();
+        FLOW[i]();
+        currentStep = i;
+        i++;
         renderStats();
+        updateNavButtons();
         timer = setTimeout(next, 1450);
       };
       next();
     }
 
     document.getElementById("btn-play").addEventListener("click", playFlow);
+    document.getElementById("btn-prev").addEventListener("click", () => goToStep(currentStep - 1));
+    document.getElementById("btn-next").addEventListener("click", () => goToStep(currentStep + 1));
 
     document.getElementById("btn-attack").addEventListener("click", () => {
       if (timer) clearTimeout(timer);
@@ -626,6 +818,25 @@
       };
     });
 
+    // Harness tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        const panel = document.getElementById(`tab-${btn.dataset.tab}`);
+        if (panel) panel.classList.add("active");
+      });
+    });
+
+    // Cursor 1-click MCP deep link
+    const cursorCfg = btoa(JSON.stringify({ command: "npx", args: ["-y", "agentlinx-mcp", "--rooms"] }));
+    const cursorLink = document.getElementById("cursor-deeplink");
+    if (cursorLink) {
+      cursorLink.href = `cursor://anysphere.cursor-deeplink/mcp/install?name=agentlinx&config=${encodeURIComponent(cursorCfg)}`;
+    }
+
+    // Copy buttons
     document.querySelectorAll(".copy").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {

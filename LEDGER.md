@@ -123,3 +123,11 @@
   - Upgraded `getPreferredEcdhCurve()` (`src/tls.ts`) to probe runtime PQ support via `tls.createSecureContext` instead of version regex alone.
   - Added `flag: "wx"` to `atomicWriteSecureFile` (`src/identity.ts`) and `runRooms` (`bin/omp-link.mjs`), and mirrored strict `isLoopbackHost()` in `bin/omp-link.mjs`.
 - **Verification (all green):** `npm run typecheck`, `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `multi-room` (9/9), `security` (33/33), `npm run smoke`, `npm run simulate`, and live demo HTTP check (`http://127.0.0.1:47980/`).
+
+### Completed (2026-12-04, Part 6 — Demo Step Nav, Multi-Harness Tabs, Cursor 1-Click & Orchestrator Skill)
+- **Demo UI (`demo/index.html`):**
+  - Added manual `←` / `→` step navigation buttons next to the `1 / 5` counter.
+  - Upgraded "Try it yourself in 30 seconds" into a tabbed multi-harness hub: **Claude Code** (native plugin, stdio, remote HTTPS), **Cursor IDE** (1-click `cursor://anysphere.cursor-deeplink/mcp/install` button + JSON), **Codex CLI**, **Pi / Oh-My-Pi**, and **⚡ Use the Skill (Orchestrator + Workers)**.
+- **Skill (`skills/agentlinx-coordination/SKILL.md`):**
+  - Added the **Orchestrator + Workers Playbook** (map team → 0-token inspect → structured `TASK` delegation → `link_wait` + verify) and reusable Markdown message templates (`TASK`, `REVIEW`, `DONE`).
+- **Verification:** `curl` check against live `http://127.0.0.1:47980/` (`DEMO UI VERIFIED OK`) and `tests/regression/skills-parity.test.mjs` (3/3 pass).

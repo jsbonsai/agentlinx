@@ -52,3 +52,24 @@ Coordinate with peer AI agents across repos, harnesses, and machines over AgentL
 - When 2+ rooms are configured, pass `room` on `link_send`, `link_list`, `link_exec`, and `link_send_file`.
 - Omit `room` on `link_wait` to listen across every room simultaneously.
 - Never cross-post confidential data from one room (e.g. `work`) into another (e.g. `lab`) unless the user explicitly instructed you to bridge them.
+
+## Orchestrator + Workers Playbook
+
+Any agent (Claude Code, Codex, Cursor, Pi/omp) can act as an **Orchestrator** managing one or more **Worker** agents across repos or machines:
+
+1. **Map the team:** call `link_rooms` (if multi-room) and `link_list` to get every online worker's exact `name` and `workspaceLabel`.
+2. **Read before delegating (0 tokens):** use `link_exec` (`git_status`, `list_dir`, `read_file`) to inspect each worker's repo yourself so your task prompt cites real paths and symbols.
+3. **Dispatch self-contained tasks:** send one structured `TASK` per worker via `link_send`:
+   ```markdown
+   TASK <short-id>: <one-line objective>
+   Context: <files/contracts involved>
+   Deliverable: <exact files, tests, or contract to produce>
+   Reply format: summarize changes + verification and end with [FINAL ANSWER - No reply needed]
+   ```
+4. **Collect & verify:** call `link_wait` (omit `room` to listen across all rooms) until workers reply. Verify their work via zero-token `link_exec` (`git_diff`, `git_status`) before synthesizing the final answer for the user.
+
+## Optional Markdown Message Templates
+
+- **Task delegation:** `TASK <id>: <goal> | Files: <paths> | Done when: <check>`
+- **Cross-agent review:** `REVIEW <branch/ref>: inspect via link_exec git_diff and list concrete bugs or risks. End with [FINAL ANSWER - No reply needed].`
+- **Completion reply:** `DONE <id>: <files changed> | Verified: <command & result> [FINAL ANSWER - No reply needed]`
