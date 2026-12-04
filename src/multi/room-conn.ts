@@ -38,17 +38,36 @@ export function num(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
-const SECRET_ENV = /(API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|^CLAUDE|^ANTHROPIC)/i;
+const SAFE_CHILD_ENV_EXACT = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "TERM",
+  "TZ",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "OMP_LINK_MCP_RESTRIPPED",
+  "PI_LINK_IGNORE_VERSION_CHECK",
+]);
+const SAFE_CHILD_ENV_PREFIX = /^(LC_|XDG_)/;
 
-/** The environment for a room's child: this one minus anything named like a secret. */
+/**
+ * Strict allowlist environment for room child processes.
+ * Prevents leaking API keys, cloud creds, invite codes, LD_PRELOAD, NODE_OPTIONS,
+ * or ambient OMP_DIR/AGENTLINX_* overrides into child processes.
+ */
 export function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined || SECRET_ENV.test(k)) continue;
-    env[k] = v;
+    if (v === undefined) continue;
+    if (SAFE_CHILD_ENV_EXACT.has(k) || SAFE_CHILD_ENV_PREFIX.test(k)) {
+      env[k] = v;
+    }
   }
-  delete env.OMP_DIR;
-  delete env.AGENTLINX_DIR;
   return env;
 }
 
@@ -159,9 +178,14 @@ export class LinkConn {
     try {
       fs.mkdirSync(this.runtime.logDir, { recursive: true, mode: 0o700 });
       const file = path.join(this.runtime.logDir, `${this.room.name.replace(/[^A-Za-z0-9._-]/g, "_")}.log`);
-      let flags = "a";
+      const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+      let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | noFollow;
       try {
-        if (fs.statSync(file).size > LOG_CAP_BYTES) flags = "w";
+        const st = fs.lstatSync(file);
+        if (st.isSymbolicLink()) return "ignore";
+        if (st.size > LOG_CAP_BYTES) {
+          flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollow;
+        }
       } catch {}
       return fs.openSync(file, flags, 0o600);
     } catch {
@@ -177,11 +201,16 @@ export class LinkConn {
       this.onExit();
       return;
     }
+    // Isolate child cwd in an empty workspace subdir so LinkNode never registers the private state dir itself.
+    const childWorkspace = path.join(this.room.dir, "mcp-workspace");
+    try {
+      fs.mkdirSync(childWorkspace, { recursive: true, mode: 0o700 });
+    } catch {}
     const logFd = this.openLog();
     const child = spawn(
       this.runtime.command,
       [...this.runtime.preArgs, this.runtime.mcpScript, "--omp-dir", this.room.dir, "--name", this.name],
-      { stdio: ["pipe", "pipe", logFd], env: childEnv(), cwd: this.room.dir },
+      { stdio: ["pipe", "pipe", logFd], env: childEnv(), cwd: childWorkspace },
     );
     this.proc = child;
     if (typeof logFd === "number") {

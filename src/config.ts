@@ -115,10 +115,13 @@ export function normalizeNetworkMode(value: unknown): NetworkMode | null {
   return NETWORK_MODES.find((mode) => mode === lowered) ?? null;
 }
 
-/** Loopback in any spelling a host can bind: `127.0.0.1`, `::1`, `localhost`, all of 127/8. */
+/** Loopback in any spelling a host can bind: `127.0.0.1`, `::1`, `[::1]`, `localhost`, or a valid IPv4 in 127.0.0.0/8. */
 export function isLoopbackBind(host: string): boolean {
   const value = (host || "").trim().toLowerCase();
-  return value === "localhost" || value === "::1" || value.startsWith("127.");
+  if (value === "localhost" || value === "::1" || value === "[::1]") return true;
+  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (!m) return false;
+  return Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255;
 }
 
 /** A bind that covers every interface: `0.0.0.0` (IPv4) or `::` (IPv6). */

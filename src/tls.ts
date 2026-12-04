@@ -19,16 +19,57 @@ export interface PeerCertificateInfo {
   keyType: string;
 }
 
+/**
+ * Hybrid post-quantum key exchange preference list for TLS 1.3.
+ * OpenSSL 3.5+ (Node 24+) negotiates `X25519MLKEM768` (NIST FIPS 203 ML-KEM-768 + X25519 hybrid),
+ * protecting mesh traffic against Harvest-Now-Decrypt-Later quantum attacks while gracefully
+ * falling back to `X25519` / `P-256` on older OpenSSL 3.0 (Node 22) or Bun/BoringSSL peers.
+ */
+export const HYBRID_PQ_ECDH_CURVES = "X25519MLKEM768:X25519:P-256";
+export const CLASSICAL_ECDH_CURVES = "X25519:P-256";
+
+let cachedEcdhCurve: string | null = null;
+
+/** Probe once whether this OpenSSL/runtime accepts `X25519MLKEM768` in `ecdhCurve`. */
+export function getPreferredEcdhCurve(): string {
+  if (cachedEcdhCurve !== null) return cachedEcdhCurve;
+  try {
+    // OpenSSL 3.5+ supports X25519MLKEM768 natively; earlier runtimes throw on setECDHCurve.
+    const openssl = process.versions.openssl || "";
+    const m = /^(\d+)\.(\d+)/.exec(openssl);
+    const major = m ? Number(m[1]) : 0;
+    const minor = m ? Number(m[2]) : 0;
+    cachedEcdhCurve = major > 3 || (major === 3 && minor >= 5) ? HYBRID_PQ_ECDH_CURVES : CLASSICAL_ECDH_CURVES;
+  } catch {
+    cachedEcdhCurve = CLASSICAL_ECDH_CURVES;
+  }
+  return cachedEcdhCurve;
+}
+
+/** Report the negotiated TLS key-exchange group (e.g. `X25519MLKEM768` or `X25519`) when exposed by the socket. */
+export function getNegotiatedKeyExchange(socket: TLSSocket | null | undefined): string | null {
+  try {
+    const info = socket?.getEphemeralKeyInfo?.() as { type?: string; name?: string } | null | undefined;
+    return info && typeof info.name === "string" && info.name.length > 0 ? info.name : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isPostQuantumKeyExchange(group: string | null | undefined): boolean {
+  return typeof group === "string" && /MLKEM|KYBER/i.test(group);
+}
+
 export function getServerTlsOptions(identity: DeviceIdentity): HttpsServerOptions {
   return {
     key: identity.keyPem,
     cert: identity.certPem,
     minVersion: "TLSv1.3",
+    ecdhCurve: getPreferredEcdhCurve(),
     requestCert: true,
     rejectUnauthorized: false,
   };
 }
-
 export function getClientTlsOptions(
   identity: DeviceIdentity,
   options: {
@@ -112,10 +153,10 @@ export function getClientTlsOptions(
     key: identity.keyPem,
     cert: identity.certPem,
     minVersion: "TLSv1.3",
+    ecdhCurve: getPreferredEcdhCurve(),
     rejectUnauthorized: isPairedPinned,
     checkServerIdentity: checkServerIdentity as unknown as WsClientOptions["checkServerIdentity"],
   };
-
   if (options.caCertPem) {
     opts.ca = [options.caCertPem];
   }

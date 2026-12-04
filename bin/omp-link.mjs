@@ -2165,12 +2165,16 @@ function runRooms(flags, positionals) {
       console.error(`--name "${plainLine(termName, 80)}" must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$.`);
       return EXIT.USAGE;
     }
-    const resolvedDir = resolve(dir);
+    const expandedDir = dir === "~" ? homedir() : (dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir);
+    const resolvedDir = resolve(expandedDir);
     const entry = termName ? { name, dir: resolvedDir, terminalName: termName } : { name, dir: resolvedDir };
     doc.rooms = doc.rooms.filter((r) => r.name !== name);
     doc.rooms.push(entry);
     mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
-    writeFileSync(roomsFile, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    const tmpAdd = `${roomsFile}.tmp.${randomBytes(6).toString("hex")}`;
+    writeFileSync(tmpAdd, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    try { chmodSync(tmpAdd, 0o600); } catch {}
+    renameSync(tmpAdd, roomsFile);
     if (flags.json === true) emitJson({ ok: true, file: roomsFile, added: entry, rooms: doc.rooms });
     else emit(`Saved room "${name}" -> ${resolvedDir} in ${roomsFile}.`);
     return EXIT.OK;
@@ -2190,7 +2194,10 @@ function runRooms(flags, positionals) {
       return EXIT.REFUSED;
     }
     mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
-    writeFileSync(roomsFile, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    const tmpRm = `${roomsFile}.tmp.${randomBytes(6).toString("hex")}`;
+    writeFileSync(tmpRm, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    try { chmodSync(tmpRm, 0o600); } catch {}
+    renameSync(tmpRm, roomsFile);
     if (flags.json === true) emitJson({ ok: true, file: roomsFile, removed: name, rooms: doc.rooms });
     else emit(`Removed room "${name}" from ${roomsFile}.`);
     return EXIT.OK;
@@ -2201,6 +2208,11 @@ function runRooms(flags, positionals) {
 }
 
 async function runUp(flags) {
+  const roomName = flags.room === undefined ? undefined : String(flags.room).trim();
+  if (roomName !== undefined && !SAFE_NAME.test(roomName)) {
+    console.error(`--room "${plainLine(roomName, 80)}" must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$.`);
+    return EXIT.USAGE;
+  }
   const networkMode = flags.network === undefined ? undefined : String(flags.network).trim().toLowerCase();
   if (networkMode !== undefined && !NETWORK_MODES.includes(networkMode)) {
     console.error(`--network must be one of ${NETWORK_MODES.join(", ")}, got "${flags.network}"`);
@@ -2248,7 +2260,7 @@ async function runUp(flags) {
       holdEvery,
       allowAnyInterface: flags.allowAnyInterface === true,
       customOmpDir,
-      token: typeof flags.token === "string" ? flags.token : undefined,
+      token: typeof flags.token === "string" ? flags.token : process.env.AGENTLINX_MCP_TOKEN,
       json: flags.json === true,
       childScript: fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)),
     });

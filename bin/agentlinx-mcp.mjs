@@ -42,7 +42,9 @@ Options:
   --http              Serve Streamable HTTP MCP without TLS (loopback only)
   --host <addr>       Bind address for --https/--http (default 127.0.0.1)
   --port <n>          Port for --https/--http (default 47910; 0 for ephemeral)
-  --token <secret>    Bearer token for --https/--http (or AGENTLINX_MCP_TOKEN; random if omitted)
+  --token <secret>    Bearer token for --https/--http (prefer AGENTLINX_MCP_TOKEN or --token-file)
+  --token-file <file> Read Bearer token from a file (keeps secrets off argv / ps)
+  --allow-any-interface Permit wildcard 0.0.0.0/:: bind for --https
   --tls-cert <file>   Custom TLS certificate PEM for --https (default: device cert)
   --tls-key <file>    Custom TLS private key PEM for --https (default: device key)
   --json              Emit startup connection info as JSON (for --https/--http)
@@ -61,11 +63,13 @@ let httpMode = null; // "https" | "http" | null
 let httpHost = "127.0.0.1";
 let httpPort;
 let httpToken = process.env.AGENTLINX_MCP_TOKEN;
+let allowAnyInterface = false;
 let tlsCertPath;
 let tlsKeyPath;
 let jsonOutput = false;
 const pairs = [];
 const single = [];
+const unknownFlags = [];
 let name;
 let singleDir;
 for (let i = 0; i < argv.length; i++) {
@@ -90,16 +94,27 @@ for (let i = 0; i < argv.length; i++) {
     jsonOutput = true;
     continue;
   }
-  if (arg === "--host" || arg === "--port" || arg === "--token" || arg === "--tls-cert" || arg === "--tls-key") {
+  if (arg === "--allow-any-interface") {
+    allowAnyInterface = true;
+    continue;
+  }
+  if (arg === "--host" || arg === "--port" || arg === "--token" || arg === "--token-file" || arg === "--tls-cert" || arg === "--tls-key") {
     const next = argv[i + 1];
-    if (next === undefined || next.startsWith("-")) fail(`${arg} needs a value`);
+    if (next === undefined || (arg !== "--token" && next.startsWith("-"))) fail(`${arg} needs a value`);
     if (arg === "--host") httpHost = next;
     else if (arg === "--port") {
       const p = Number(next);
       if (!Number.isInteger(p) || p < 0 || p > 65535) fail(`--port must be 0..65535, got "${next}"`);
       httpPort = p;
     } else if (arg === "--token") httpToken = next;
-    else if (arg === "--tls-cert") tlsCertPath = next;
+    else if (arg === "--token-file") {
+      const { readFileSync } = await import("node:fs");
+      try {
+        httpToken = readFileSync(next, "utf8").trim();
+      } catch (err) {
+        fail(`cannot read --token-file "${next}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (arg === "--tls-cert") tlsCertPath = next;
     else if (arg === "--tls-key") tlsKeyPath = next;
     i++;
     continue;
@@ -139,6 +154,7 @@ for (let i = 0; i < argv.length; i++) {
     i++;
     continue;
   }
+  unknownFlags.push(arg);
   single.push(arg);
 }
 
@@ -147,6 +163,7 @@ if (!multi && !httpMode) {
   process.argv = [process.argv[0], fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)), ...single];
   await import("./omp-link-mcp.mjs");
 } else {
+  if (unknownFlags.length > 0) fail(`unknown option "${unknownFlags[0]}". Run agentlinx-mcp --help.`);
   if (multi && singleDir) fail("--omp-dir/--dir is for one room; with several, give each room its dir");
   const { loadRooms, startMultiServer } = await loadTypeScript(
     new URL("../src/multi/server.ts", import.meta.url).href,
@@ -181,6 +198,7 @@ if (!multi && !httpMode) {
         host: httpHost,
         port: httpPort,
         tls: httpMode === "https",
+        allowAnyInterface,
         tlsCertPath,
         tlsKeyPath,
         token: httpToken,

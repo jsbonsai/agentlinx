@@ -27,12 +27,14 @@ const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
 
-const QUEUE_CAP = 1000;
+const PER_ROOM_QUEUE_CAP = 250;
+const MAX_WAITERS = 8;
 const MIN_WAIT_SEC = 1;
 const MAX_WAIT_SEC = 50;
 const DEFAULT_WAIT_SEC = 30;
 const RESTART_MIN_MS = 5_000;
 const RESTART_MAX_MS = 60_000;
+const BACKOFF_RESET_UPTIME_MS = 60_000;
 const ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 
 /** Tools passed straight through to a room's child. */
@@ -130,6 +132,8 @@ export interface MultiServerOptions {
   childScript: string;
   /** Where each room child's stderr goes. */
   logDir: string;
+  /** Optional allowlist of pass-through tools (e.g. least-privilege HTTP guests restrict to chat/list). */
+  allowedPassThroughTools?: readonly string[];
 }
 
 export interface MultiMcpRuntime {
@@ -166,8 +170,18 @@ export function createMultiRuntime(
 
   const hooks = {
     onMessages(room: Room, msgs: LinkMessage[]) {
-      for (const m of msgs) queue.push({ ...m, room: room.name });
-      while (queue.length > QUEUE_CAP) queue.shift();
+      for (const m of msgs) {
+        queue.push({ ...m, room: room.name });
+        // Enforce per-room queue cap so a noisy untrusted room cannot evict unread messages from another room.
+        let count = 0;
+        for (const q of queue) if (q.room === room.name) count++;
+        while (count > PER_ROOM_QUEUE_CAP) {
+          const idx = queue.findIndex((q) => q.room === room.name);
+          if (idx === -1) break;
+          queue.splice(idx, 1);
+          count--;
+        }
+      }
       for (const w of [...waiters]) {
         const taken = take(w.match);
         if (taken.length > 0) {
@@ -196,7 +210,9 @@ export function createMultiRuntime(
     for (const slot of slots) {
       const conn = slot.conn;
       if (!conn || conn.phase !== "dead") {
-        if (conn?.attached) slot.backoffMs = RESTART_MIN_MS;
+        if (conn?.attached && now - conn.startedAt >= BACKOFF_RESET_UPTIME_MS) {
+          slot.backoffMs = RESTART_MIN_MS;
+        }
         continue;
       }
       if (slot.restartAt === 0) {
@@ -327,7 +343,9 @@ export function createMultiRuntime(
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       },
     ];
+    const allowedSet = options.allowedPassThroughTools ? new Set(options.allowedPassThroughTools) : null;
     for (const name of PASS_THROUGH) {
+      if (allowedSet && !allowedSet.has(name)) continue;
       const t = childTool(name);
       list.push({
         name,
@@ -373,6 +391,9 @@ export function createMultiRuntime(
         const match = (m: Queued) => (!slot || m.room === slot.room.name) && (from === undefined || m.from === from);
         let msgs = take(match);
         if (msgs.length === 0 && !stopping) {
+          if (waiters.size >= MAX_WAITERS) {
+            return text(`Too many concurrent link_wait calls (max ${MAX_WAITERS}). Let an existing wait finish first.`, undefined, true);
+          }
           msgs = await new Promise<Queued[]>((resolve) => {
             const w: Waiter = {
               match,
@@ -393,7 +414,10 @@ export function createMultiRuntime(
         return text([head, ...frame(msgs)].join("\n"), { messages: msgs, timedOut, timeoutSec, room: slot?.room.name ?? null });
       }
       default: {
-        if (!(PASS_THROUGH as readonly string[]).includes(name)) throw new InvalidArguments(`Unknown tool: ${name}`);
+        const allowedSet = options.allowedPassThroughTools ? new Set(options.allowedPassThroughTools) : null;
+        if (!(PASS_THROUGH as readonly string[]).includes(name) || (allowedSet && !allowedSet.has(name))) {
+          throw new InvalidArguments(`Unknown or disabled tool: ${name}`);
+        }
         const slot = slotFor(args, false)!;
         const conn = slot.conn;
         if (!conn || conn.phase === "dead") {
@@ -403,7 +427,8 @@ export function createMultiRuntime(
         const { room: _room, ...rest } = args;
         const r = await conn.callTool(name, rest, name === "link_send_file" ? 120_000 : 30_000);
         if (r.failure) return text(`Room ${slot.room.name}: ${r.failure}`, roomView(slot), true);
-        const cleaned = cleanChildText(r.text);
+        // Never regex-strip arbitrary file/git content returned by link_exec.
+        const cleaned = name === "link_exec" ? r.text : cleanChildText(r.text);
         const data = r.data ? { ...r.data } : undefined;
         if (data && "pendingMessages" in data) {
           data.pendingMessages = queue.filter((m) => m.room === slot.room.name).length;

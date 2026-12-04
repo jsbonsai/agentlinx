@@ -10,22 +10,28 @@
 //   so multiple agents on a LAN or tailnet can hook up to one HTTPS MCP server without colliding.
 //
 // Security invariants:
-// - Binds 127.0.0.1 by default (loopback). Non-loopback binds require explicit `--host` + TLS (`https`).
+// - Binds 127.0.0.1 by default (loopback). Non-loopback binds require HTTPS; wildcard binds (0.0.0.0/::)
+//   require explicit `allowAnyInterface: true` (Invariant 30).
+// - TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768:X25519:P-256` on OpenSSL 3.5+).
 // - Requires a high-entropy Bearer token on every `/mcp` request, compared with `crypto.timingSafeEqual`.
 // - Validates `Origin` header (rejects cross-origin browser requests to prevent DNS rebinding / CSRF).
-// - Uses the existing device X.509 certificate + key for HTTPS by default, or operator-supplied `--tls-cert`/`--tls-key`.
+// - Bounded sessions (MAX_SESSIONS = 256) and idle TTL sweep that evicts inactive runtimes.
 // - Never creates or joins rooms; delegates tool execution to `createMultiRuntime`.
 
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
-import { isLoopbackBind } from "../config.js";
+import { isLoopbackBind, isWildcardBind } from "../config.js";
 import { getOrCreateDeviceIdentity } from "../identity.js";
+import { getPreferredEcdhCurve } from "../tls.js";
 import { createMultiRuntime, MAX_FRAME_BYTES, type MultiMcpRuntime, type MultiServerOptions } from "./server.js";
 
 const AGENT_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const MAX_HTTP_IDENTITIES = 16;
+const MAX_SESSIONS = 256;
+const SESSION_IDLE_MS = 30 * 60_000;
+const SWEEP_INTERVAL_MS = 60_000;
 
 export interface HttpMcpOptions extends MultiServerOptions {
   /** Bind address. Defaults to 127.0.0.1. */
@@ -34,11 +40,15 @@ export interface HttpMcpOptions extends MultiServerOptions {
   port?: number;
   /** Use HTTPS (default true). Plain HTTP is only permitted on loopback. */
   tls?: boolean;
-  /** Optional custom TLS certificate PEM path (defaults to the first room's device cert, or a fresh self-signed cert). */
+  /** Permit wildcard 0.0.0.0 / :: bind (Invariant 30). */
+  allowAnyInterface?: boolean;
+  /** Optional custom TLS certificate PEM path (defaults to the first room's device cert). */
   tlsCertPath?: string;
   /** Optional custom TLS private key PEM path. */
   tlsKeyPath?: string;
   /** Bearer token required on Authorization header. If omitted, a random 32-byte hex token is generated. */
+  /** Optional hook to provision an isolated per-agent state dir & least-privilege identity for `?as=<name>`. */
+  provisionAgentRooms?: (agentName: string) => MultiServerOptions["rooms"];
   token?: string;
   /** State dir to load TLS identity from when tlsCertPath/tlsKeyPath are not provided. */
   tlsIdentityDir?: string;
@@ -58,6 +68,16 @@ export interface HttpMcpHandle {
 
 export const DEFAULT_HTTP_MCP_PORT = 47910;
 
+interface SessionEntry {
+  runtimeKey: string;
+  lastSeenAt: number;
+}
+
+interface RuntimeEntry {
+  runtime: MultiMcpRuntime;
+  lastSeenAt: number;
+}
+
 function timingSafeTokenEqual(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
@@ -69,7 +89,7 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true; // Non-browser MCP clients omit Origin.
   try {
     const parsed = new URL(origin);
-    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1";
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]";
   } catch {
     return false;
   }
@@ -99,6 +119,7 @@ function writeJson(res: http.ServerResponse, status: number, body: unknown, extr
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'",
     "X-Content-Type-Options": "nosniff",
     "Content-Length": Buffer.byteLength(payload, "utf8"),
     ...extraHeaders,
@@ -119,34 +140,82 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   if (!useTls && !isLoopbackBind(host)) {
     throw new Error(`Refusing plain HTTP on non-loopback host "${host}". Use HTTPS (default) for non-loopback binds.`);
   }
+  if (isWildcardBind(host) && options.allowAnyInterface !== true) {
+    throw new Error(`Refusing wildcard bind "${host}" without --allow-any-interface.`);
+  }
+  if (Boolean(options.tlsCertPath) !== Boolean(options.tlsKeyPath)) {
+    throw new Error("Both --tls-cert and --tls-key must be provided together.");
+  }
 
   const token = options.token?.trim() || crypto.randomBytes(32).toString("hex");
-  const defaultCore = createMultiRuntime(options, log);
-  const runtimes = new Map<string, MultiMcpRuntime>([["__default__", defaultCore]]);
-  const sessions = new Map<string, string>();
+  const runtimes = new Map<string, RuntimeEntry>();
+  const sessions = new Map<string, SessionEntry>();
+
+  let defaultCore: MultiMcpRuntime | null = null;
+
+  function ensureDefaultRuntime(): MultiMcpRuntime {
+    if (!defaultCore) {
+      defaultCore = createMultiRuntime(options, log);
+      runtimes.set("__default__", { runtime: defaultCore, lastSeenAt: Date.now() });
+    }
+    return defaultCore;
+  }
 
   function getRuntimeForAgent(agentName: string | null): { key: string; runtime: MultiMcpRuntime } | { error: string; status: number } {
-    if (!agentName) return { key: "__default__", runtime: defaultCore };
+    const now = Date.now();
+    if (!agentName) {
+      const rt = ensureDefaultRuntime();
+      runtimes.get("__default__")!.lastSeenAt = now;
+      return { key: "__default__", runtime: rt };
+    }
     if (!AGENT_NAME_RE.test(agentName)) {
       return { status: 400, error: `Invalid agent name "${agentName}"; must match ${AGENT_NAME_RE}` };
     }
     const existing = runtimes.get(agentName);
-    if (existing) return { key: agentName, runtime: existing };
+    if (existing) {
+      existing.lastSeenAt = now;
+      return { key: agentName, runtime: existing.runtime };
+    }
     if (runtimes.size >= MAX_HTTP_IDENTITIES) {
       return { status: 429, error: `Maximum concurrent HTTP MCP identities (${MAX_HTTP_IDENTITIES}) reached` };
     }
-    const clonedRooms = options.rooms.map((r) => ({ ...r, terminalName: agentName }));
-    const rt = createMultiRuntime({ ...options, rooms: clonedRooms }, (m) => log(`[as=${agentName}] ${m}`));
-    runtimes.set(agentName, rt);
+    const agentRooms = options.provisionAgentRooms
+      ? options.provisionAgentRooms(agentName)
+      : options.rooms.map((r) => ({ ...r, terminalName: agentName }));
+    const rt = createMultiRuntime({ ...options, rooms: agentRooms }, (m) => log(`[as=${agentName}] ${m}`));
+    runtimes.set(agentName, { runtime: rt, lastSeenAt: now });
     return { key: agentName, runtime: rt };
   }
 
+  function maybeEvictRuntime(key: string): void {
+    if (key === "__default__") return;
+    for (const s of sessions.values()) {
+      if (s.runtimeKey === key) return;
+    }
+    const entry = runtimes.get(key);
+    if (entry) {
+      runtimes.delete(key);
+      void entry.runtime.stop().catch(() => {});
+    }
+  }
+
   const requestListener = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-    const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const rawUrl = req.url || "/";
+    if (!rawUrl.startsWith("/") || rawUrl.startsWith("//")) {
+      writeJson(res, 400, { error: "Malformed request target" });
+      return;
+    }
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(rawUrl, "http://127.0.0.1");
+    } catch {
+      writeJson(res, 400, { error: "Malformed request URL" });
+      return;
+    }
 
     // Minimal unauthenticated health check (no room names, no secrets).
     if (req.method === "GET" && reqUrl.pathname === "/health") {
-      writeJson(res, 200, { ok: true, service: "agentlinx-mcp", version: defaultCore.version });
+      writeJson(res, 200, { ok: true, service: "agentlinx-mcp", version: ensureDefaultRuntime().version });
       return;
     }
 
@@ -168,8 +237,12 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     }
 
     if (req.method === "DELETE") {
-      const sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
-      if (sid) sessions.delete(sid);
+      const sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].trim() : "";
+      if (sid) {
+        const sess = sessions.get(sid);
+        sessions.delete(sid);
+        if (sess) maybeEvictRuntime(sess.runtimeKey);
+      }
       res.writeHead(204, { "Cache-Control": "no-store" });
       res.end();
       return;
@@ -203,22 +276,30 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
 
     const isInit = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && (parsed as Record<string, unknown>).method === "initialize";
     const incomingSid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].trim() : "";
+    const queryAs = reqUrl.searchParams.get("as")?.trim() || null;
+    const headerAs = typeof req.headers["x-agentlinx-name"] === "string" ? req.headers["x-agentlinx-name"].trim() || null : null;
+    const requestedAs = queryAs ?? headerAs;
 
-    let runtimeKey = "__default__";
-    let runtime: MultiMcpRuntime = defaultCore;
+    let runtimeKey: string;
+    let runtime: MultiMcpRuntime;
 
     if (!isInit && incomingSid) {
-      const boundKey = sessions.get(incomingSid);
-      if (!boundKey || !runtimes.has(boundKey)) {
+      const sess = sessions.get(incomingSid);
+      if (!sess || !runtimes.has(sess.runtimeKey)) {
         writeJson(res, 404, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unknown or expired MCP session" } });
         return;
       }
-      runtimeKey = boundKey;
-      runtime = runtimes.get(boundKey)!;
+      if (requestedAs && requestedAs !== sess.runtimeKey) {
+        writeJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32602, message: "Session identity does not match requested agent name" } });
+        return;
+      }
+      sess.lastSeenAt = Date.now();
+      const rtEntry = runtimes.get(sess.runtimeKey)!;
+      rtEntry.lastSeenAt = sess.lastSeenAt;
+      runtimeKey = sess.runtimeKey;
+      runtime = rtEntry.runtime;
     } else {
-      const queryAs = reqUrl.searchParams.get("as")?.trim() || null;
-      const headerAs = typeof req.headers["x-agentlinx-name"] === "string" ? req.headers["x-agentlinx-name"].trim() || null : null;
-      const resolved = getRuntimeForAgent(queryAs ?? headerAs);
+      const resolved = getRuntimeForAgent(requestedAs);
       if ("error" in resolved) {
         writeJson(res, resolved.status, { jsonrpc: "2.0", id: null, error: { code: -32602, message: resolved.error } });
         return;
@@ -236,8 +317,25 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
 
     const headers: Record<string, string> = {};
     if (isInit && !("error" in reply)) {
+      if (incomingSid) sessions.delete(incomingSid);
+      // Evict oldest session if at cap.
+      if (sessions.size >= MAX_SESSIONS) {
+        let oldestSid: string | null = null;
+        let oldestAt = Infinity;
+        for (const [k, v] of sessions) {
+          if (v.lastSeenAt < oldestAt) {
+            oldestAt = v.lastSeenAt;
+            oldestSid = k;
+          }
+        }
+        if (oldestSid) {
+          const evicted = sessions.get(oldestSid);
+          sessions.delete(oldestSid);
+          if (evicted) maybeEvictRuntime(evicted.runtimeKey);
+        }
+      }
       const sid = crypto.randomUUID();
-      sessions.set(sid, runtimeKey);
+      sessions.set(sid, { runtimeKey, lastSeenAt: Date.now() });
       headers["Mcp-Session-Id"] = sid;
     } else if (incomingSid) {
       headers["Mcp-Session-Id"] = incomingSid;
@@ -260,12 +358,15 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
       keyPem = identity.keyPem;
       fingerprint = identity.fingerprint;
     }
-    server = https.createServer({ cert: certPem, key: keyPem, minVersion: "TLSv1.3" }, (req, res) => {
-      void requestListener(req, res).catch((err: unknown) => {
-        log(`request error: ${err instanceof Error ? err.message : String(err)}`);
-        if (!res.headersSent) writeJson(res, 500, { error: "Internal server error" });
-      });
-    });
+    server = https.createServer(
+      { cert: certPem, key: keyPem, minVersion: "TLSv1.3", ecdhCurve: getPreferredEcdhCurve() },
+      (req, res) => {
+        void requestListener(req, res).catch((err: unknown) => {
+          log(`request error: ${err instanceof Error ? err.message : String(err)}`);
+          if (!res.headersSent) writeJson(res, 500, { error: "Internal server error" });
+        });
+      },
+    );
   } else {
     server = http.createServer((req, res) => {
       void requestListener(req, res).catch((err: unknown) => {
@@ -275,6 +376,11 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     });
   }
 
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 120_000;
+  server.keepAliveTimeout = 10_000;
+
+  // Bind the listener BEFORE spawning room child processes so a port conflict never leaks children.
   await new Promise<void>((resolve, reject) => {
     const onErr = (err: Error) => {
       server.off("listening", onListen);
@@ -289,23 +395,55 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     server.listen(port, host);
   });
 
+  // Invariant 21: keep an ongoing error listener attached after startup.
+  server.on("error", (err) => {
+    log(`server error: ${err.message}`);
+  });
+
+  // Start default runtime now that the port is bound.
+  const core = ensureDefaultRuntime();
+
+  const sweeper = setInterval(() => {
+    const cutoff = Date.now() - SESSION_IDLE_MS;
+    const touchedKeys = new Set<string>();
+    for (const [sid, sess] of sessions) {
+      if (sess.lastSeenAt < cutoff) {
+        sessions.delete(sid);
+        touchedKeys.add(sess.runtimeKey);
+      }
+    }
+    for (const key of touchedKeys) maybeEvictRuntime(key);
+    for (const [key, entry] of runtimes) {
+      if (key !== "__default__" && entry.lastSeenAt < cutoff) {
+        maybeEvictRuntime(key);
+      }
+    }
+  }, SWEEP_INTERVAL_MS);
+  sweeper.unref?.();
+
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
   const protocol: "https" | "http" = useTls ? "https" : "http";
   const displayHost = host.includes(":") ? `[${host}]` : host;
   const url = `${protocol}://${displayHost}:${actualPort}/mcp`;
-  log(`listening on ${url} (${options.rooms.length} room(s): ${defaultCore.roomNames()})`);
+  log(`listening on ${url} (${options.rooms.length} room(s): ${core.roomNames()})`);
 
   let stopped = false;
   async function stop(): Promise<void> {
     if (stopped) return;
     stopped = true;
+    clearInterval(sweeper);
     sessions.clear();
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
-    await Promise.all([...runtimes.values()].map((rt) => rt.stop()));
+    // Stop runtimes first to unblock any in-flight `link_wait` POSTs before closing the HTTP server.
+    await Promise.all([...runtimes.values()].map((e) => e.runtime.stop().catch(() => {})));
     runtimes.clear();
+    server.closeAllConnections?.();
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+    ]);
   }
 
   return { url, host, port: actualPort, protocol, token, fingerprint, stop };

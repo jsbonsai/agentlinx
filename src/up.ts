@@ -1,25 +1,33 @@
 /**
  * `agentlinx up` — one-command room launch for the 30-second onboarding experience.
  *
- * Starts:
- *   1. The mutual-TLS room hub (`startServe` with loopback default, or `--network lan|tailscale`)
- *   2. The Streamable HTTPS MCP server (`startHttpMcpServer`, TLS 1.3 + 256-bit Bearer token + multi-client `?as=<name>`)
- *   3. Registers the room in `~/.config/agentlinx/rooms.json`
- *   4. Mints a one-time invite and prints 3 copy-paste snippets:
- *        - Local agent (Claude Code / Codex / Pi)
- *        - Quick remote agent over HTTPS MCP (zero install, chat + coordination)
- *        - Full remote peer over mTLS (adds zero-token `link_exec` + `link_send_file`)
+ * Security model:
+ * - Room name is strictly validated against SAFE_ROOM_NAME (no path traversal or shell injection).
+ * - Remote HTTPS MCP guests run under a SEPARATE least-privilege device identity (`<stateDir>/http-guest`)
+ *   paired with the hub using `DEFAULT_PERMISSIONS` (`observe + message` ONLY) and restricted to
+ *   `link_send` + `link_list` (plus parent `link_rooms`/`link_status`/`link_wait`). They NEVER inherit
+ *   the hub's own device key or sibling `FULL_PERMISSIONS`.
+ * - `rooms.json` is written atomically with 0600 permissions via `atomicWriteSecureFile`.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getVersion } from "./command-registry.mjs";
-import { type NetworkMode } from "./config.js";
+import { saveConfig, type NetworkMode } from "./config.js";
 import { DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
-import { createInvite } from "./identity.js";
+import {
+  atomicWriteSecureFile,
+  createInvite,
+  DEFAULT_PERMISSIONS,
+  getOrCreateDeviceIdentity,
+  savePairedDevice,
+} from "./identity.js";
 import { DEFAULT_HTTP_MCP_PORT, startHttpMcpServer, type HttpMcpHandle } from "./multi/http.js";
 import { startServe, type ServeHandle } from "./serve.js";
+
+const SAFE_ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
+const HTTP_GUEST_PASS_THROUGH = ["link_send", "link_list"] as const;
 
 export interface UpOptions {
   room?: string;
@@ -58,15 +66,72 @@ function registerRoomInFile(roomsFile: string, roomName: string, stateDir: strin
     const resolvedDir = path.resolve(stateDir);
     doc.rooms = doc.rooms.filter((r) => r.name !== roomName);
     doc.rooms.push({ name: roomName, dir: resolvedDir });
-    fs.mkdirSync(path.dirname(roomsFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(roomsFile, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+    atomicWriteSecureFile(roomsFile, `${JSON.stringify(doc, null, 2)}\n`);
   } catch {
     // Non-fatal: rooms.json registration is convenience for `--rooms`.
   }
 }
 
+/**
+ * Provision an isolated, least-privilege device identity for a remote HTTPS MCP guest (`?as=<name>`)
+ * so it is NEVER admitted as a local sibling with FULL_PERMISSIONS, and gets its own authoritative
+ * hub-stored display name (Invariant 22).
+ */
+function provisionHttpGuestState(hubDir: string, room: string, hub: ServeHandle["node"], guestName: string): string {
+  const guestDir = path.join(hubDir, "http-guests", guestName);
+  fs.mkdirSync(guestDir, { recursive: true, mode: 0o700 });
+  const guestId = getOrCreateDeviceIdentity(guestDir);
+  const now = Date.now();
+  // Hub trusts the HTTP guest with DEFAULT_PERMISSIONS (observe + message only — no readContent/readDiff/fileTransfer/exec).
+  savePairedDevice(
+    {
+      deviceName: guestName,
+      principalId: guestId.principalId,
+      fingerprint: guestId.fingerprint,
+      certPem: guestId.certPem,
+      pairedAt: now,
+      permissions: DEFAULT_PERMISSIONS,
+    },
+    hubDir,
+  );
+  // Guest trusts the hub (pinned SPKI + cert) with DEFAULT_PERMISSIONS.
+  savePairedDevice(
+    {
+      deviceName: hub.terminalName,
+      principalId: hub.identity.principalId,
+      fingerprint: hub.identity.fingerprint,
+      certPem: hub.identity.certPem,
+      pairedAt: now,
+      permissions: DEFAULT_PERMISSIONS,
+    },
+    guestDir,
+  );
+  // Point guest at the hub's local loopback address so it always reaches the co-located hub.
+  const localHost = hub.listenAddresses().includes("127.0.0.1") ? "127.0.0.1" : hub.bindHost;
+  saveConfig(
+    {
+      currentRoomId: hub.roomId,
+      rooms: [
+        {
+          roomId: hub.roomId,
+          label: room,
+          hubPrincipalId: hub.identity.principalId,
+          hubFingerprint: hub.identity.fingerprint,
+          endpoint: `${localHost}:${hub.port}`,
+          lastJoinedAt: now,
+        },
+      ],
+    },
+    guestDir,
+  );
+  return guestDir;
+}
+
 export async function startUp(options: UpOptions): Promise<UpHandle> {
   const room = options.room && options.room.trim() !== "" ? options.room.trim() : "lab";
+  if (!SAFE_ROOM_NAME.test(room)) {
+    throw new Error(`Invalid room name "${room}"; must match ${SAFE_ROOM_NAME}`);
+  }
   const stateDir = options.customOmpDir
     ? path.resolve(options.customOmpDir)
     : path.join(os.homedir(), ".agentlinx", "rooms", room);
@@ -88,17 +153,23 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const mcpHost = serve.node.bindHost === "0.0.0.0" || serve.node.bindHost === "::" ? hostIp : serve.node.bindHost;
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   const logDir = path.join(stateHome, "agentlinx", "logs");
+  const defaultGuestDir = provisionHttpGuestState(stateDir, room, serve.node, "orchestrator");
 
   let httpMcp: HttpMcpHandle;
   try {
     httpMcp = await startHttpMcpServer({
-      rooms: [{ name: room, dir: stateDir, terminalName: "orchestrator" }],
+      rooms: [{ name: room, dir: defaultGuestDir, terminalName: "orchestrator" }],
+      provisionAgentRooms: (agentName) => [
+        { name: room, dir: provisionHttpGuestState(stateDir, room, serve.node, agentName), terminalName: agentName },
+      ],
+      allowedPassThroughTools: HTTP_GUEST_PASS_THROUGH,
       childScript: options.childScript,
       logDir,
       host: mcpHost,
       port: options.mcpPort ?? DEFAULT_HTTP_MCP_PORT,
       tls: true,
-      token: options.token,
+      allowAnyInterface: options.allowAnyInterface,
+      token: options.token || process.env.AGENTLINX_MCP_TOKEN,
       tlsIdentityDir: stateDir,
     });
   } catch (err) {
@@ -116,6 +187,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const localStdioSnippet = `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`;
   const remoteHttpsSnippet =
     `claude mcp add --transport http agentlinx "${httpMcp.url}?as=agent-2" --header "Authorization: Bearer ${httpMcp.token}"`;
+
   if (options.json === true) {
     process.stdout.write(
       `${JSON.stringify({
@@ -140,6 +212,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
           protocol: httpMcp.protocol,
           token: httpMcp.token,
           fingerprint: httpMcp.fingerprint,
+          leastPrivilegeTools: [...HTTP_GUEST_PASS_THROUGH],
         },
         invite: {
           code: invite.secret,
@@ -160,8 +233,8 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     process.stdout.write(
       [
         `AgentLinx v${getVersion()} — room "${room}" is UP`,
-        `  Hub (mTLS) : wss://${endpoint}  [${reachNote}]`,
-        `  MCP (HTTPS): ${httpMcp.url}  [TLS 1.3 + Bearer auth]`,
+        `  Hub (mTLS) : wss://${endpoint}  [${reachNote}, TLS 1.3 + hybrid PQ]`,
+        `  MCP (HTTPS): ${httpMcp.url}  [TLS 1.3 + Bearer auth, chat-only guest identity]`,
         `  State dir  : ${stateDir}`,
         "",
         "1) Connect an agent on THIS machine (Claude Code / Codex):",
@@ -189,7 +262,6 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     await serve.stop(reason);
   }
 
-  // Ensure httpMcp shuts down when serve stops via signal or watchdog.
   const done = serve.done.then(async (code) => {
     if (!stopped) {
       stopped = true;

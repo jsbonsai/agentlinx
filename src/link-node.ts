@@ -81,6 +81,7 @@ import {
   willVerifyServerIdentity,
   anchoredPinFailureCode,
   type PeerCertificateInfo,
+  getNegotiatedKeyExchange,
 } from "./tls.js";
 
 import {
@@ -403,6 +404,15 @@ export class LinkNode {
   public getNegotiatedProtocol(): string | null {
     const socket = extractTlsSocket(this.clientWs);
     return socket?.getProtocol?.() ?? null;
+  }
+
+  /**
+   * The TLS 1.3 key-exchange group actually negotiated on the live socket (e.g. `X25519MLKEM768`
+   * for hybrid post-quantum ML-KEM-768 + X25519, or `X25519` on older OpenSSL 3.0 peers).
+   */
+  public getNegotiatedKeyExchange(): string | null {
+    const socket = extractTlsSocket(this.clientWs);
+    return getNegotiatedKeyExchange(socket);
   }
   public currentSessionId: string;
   public terminalName: string;

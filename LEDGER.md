@@ -94,3 +94,18 @@
 - Added `demo/index.html` (xterm.js + built-in offline ANSI fallback, animated SVG mesh topology & packet flow, 4 terminals covering `npx agentlinx up`, Architect HTTPS MCP, Team Alpha `bwrap` workers, and Team Beta + `audit.log`, copy-paste 3-snippet bar, Play/Step/Speed controls, and Live Mode button).
 - Added `demo/server.mjs` and `npm run demo` (`http://127.0.0.1:47980/`): serves `demo/index.html` and streams real `scripts/simulate-teams.mjs` runs over `GET /api/run-live` (SSE).
 - Verified HTML serve + real live SSE simulation end-to-end (`code: 0`).
+
+### Completed (2026-12-04, Part 4 — Hybrid Post-Quantum TLS 1.3 & Adversarial Hardening)
+- **Hybrid Post-Quantum TLS 1.3 (`src/tls.ts`, `src/link-node.ts`, `src/multi/http.ts`):**
+  - Enabled `X25519MLKEM768:X25519:P-256` (NIST FIPS 203 ML-KEM-768 + X25519 hybrid key exchange) by default on OpenSSL 3.5+ (Node 24+), with automatic graceful fallback to `X25519:P-256` on older OpenSSL 3.0 / Bun runtimes.
+  - Added `getPreferredEcdhCurve()`, `getNegotiatedKeyExchange()`, `isPostQuantumKeyExchange()`, and `LinkNode.getNegotiatedKeyExchange()`.
+- **Closed all Critical, High, and Medium findings from `AdversarialAudit`:**
+  - **Critical #1:** `agentlinx up` now provisions an isolated, least-privilege device identity (`<stateDir>/http-guests/<name>`, `DEFAULT_PERMISSIONS` = observe+message only) per `?as=<name>` HTTP MCP guest and restricts HTTP MCP pass-through tools to `link_send` + `link_list` — HTTP guests never inherit the hub's own device key or `FULL_PERMISSIONS` sibling privilege.
+  - **Critical #2:** Validated `--room` against `SAFE_NAME` in both `bin/omp-link.mjs` (`runUp`) and `src/up.ts` (`startUp`) before any FS or snippet work.
+  - **High #3:** Added same-origin CSRF check + single-flight concurrency lock to `demo/server.mjs` and switched demo to loopback HTTP (`http://127.0.0.1:47980/`) for browser compatibility.
+  - **High #4/#5/#6/#7:** Hardened `src/multi/http.ts` (bind listener before starting runtimes, ongoing `server.on("error")`, `MAX_SESSIONS=256`, idle TTL sweeper + runtime eviction on `DELETE`, strict `isLoopbackBind` IPv4/IPv6 check, `"[::1]"` Origin fix, wildcard `--allow-any-interface` gate, `Content-Security-Policy: default-src 'none'`, malformed URL/Host `400`, conflicting `?as=` `400`, clean `stop()` with `closeAllConnections()`); added `--token-file` and `AGENTLINX_MCP_TOKEN` support.
+  - **Medium #8–#15:** Atomic 0600 `rooms.json` writes + `~/` expansion (`src/up.ts`, `bin/omp-link.mjs`), strict allowlist `childEnv()`, `O_NOFOLLOW` log open, isolated `mcp-workspace` cwd (`src/multi/room-conn.ts`), per-room `PER_ROOM_QUEUE_CAP=250` + `MAX_WAITERS=8` + 60s stability window before backoff reset (`src/multi/server.ts`), and unknown-flag rejection in `bin/agentlinx-mcp.mjs`.
+- **Verification (all green):**
+  - `npm run typecheck`: pass
+  - `tests/regression/pq-and-hardening.test.mjs` (7/7, incl. live `X25519MLKEM768` handshake), `https-mcp-and-teams.test.mjs` (5/5), `multi-room.test.mjs` (9/9), `tests/security.test.mjs` (33/33): 54/54 pass
+  - `npm run smoke` & `npm run simulate`: pass

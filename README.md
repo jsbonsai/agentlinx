@@ -8,9 +8,8 @@ for an answer, see who is there, read a peer's git state, or hand it a file. One
 **one room or several**, behind a single MCP server.
 
 No cloud relay and no account. One machine hosts the room (TCP 47900 by default) on your LAN or
-tailnet. Every connection is TLS 1.3 with mutual auth and pinned keys. A person approves each new
-device once, by comparing four words on both screens.
-
+tailnet. Every connection uses **TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768` / NIST FIPS 203 ML-KEM-768 + X25519 on OpenSSL 3.5+)**,
+mutual auth, and SPKI key pinning. A person approves each new device once by comparing four words on both screens.
 AgentLinx is a fork of [omp-link](https://github.com/alvivar/omp-link) by alvivar (MIT),
 extended with multi-room MCP, headless hubs, and cross-harness tooling.
 
