@@ -3,6 +3,12 @@
 // Lets any MCP host that supports remote/HTTP MCP servers (Claude Code `claude mcp add --transport http`,
 // Codex CLI, Cursor, etc.) talk to one or many AgentLinx rooms over HTTPS (or localhost HTTP).
 //
+// Multi-client support:
+// - Clients connecting to `/mcp` with no identity query/header share the default terminal name.
+// - Clients connecting to `/mcp?as=<agentName>` (or `X-AgentLinx-Name: <agentName>`) each get an
+//   isolated MultiMcpRuntime, their own hub connection/name, and their own message/wait queue,
+//   so multiple agents on a LAN or tailnet can hook up to one HTTPS MCP server without colliding.
+//
 // Security invariants:
 // - Binds 127.0.0.1 by default (loopback). Non-loopback binds require explicit `--host` + TLS (`https`).
 // - Requires a high-entropy Bearer token on every `/mcp` request, compared with `crypto.timingSafeEqual`.
@@ -16,7 +22,10 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { isLoopbackBind } from "../config.js";
 import { getOrCreateDeviceIdentity } from "../identity.js";
-import { createMultiRuntime, MAX_FRAME_BYTES, type MultiServerOptions } from "./server.js";
+import { createMultiRuntime, MAX_FRAME_BYTES, type MultiMcpRuntime, type MultiServerOptions } from "./server.js";
+
+const AGENT_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
+const MAX_HTTP_IDENTITIES = 16;
 
 export interface HttpMcpOptions extends MultiServerOptions {
   /** Bind address. Defaults to 127.0.0.1. */
@@ -112,15 +121,32 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   }
 
   const token = options.token?.trim() || crypto.randomBytes(32).toString("hex");
-  const core = createMultiRuntime(options, log);
-  const sessions = new Set<string>();
+  const defaultCore = createMultiRuntime(options, log);
+  const runtimes = new Map<string, MultiMcpRuntime>([["__default__", defaultCore]]);
+  const sessions = new Map<string, string>();
+
+  function getRuntimeForAgent(agentName: string | null): { key: string; runtime: MultiMcpRuntime } | { error: string; status: number } {
+    if (!agentName) return { key: "__default__", runtime: defaultCore };
+    if (!AGENT_NAME_RE.test(agentName)) {
+      return { status: 400, error: `Invalid agent name "${agentName}"; must match ${AGENT_NAME_RE}` };
+    }
+    const existing = runtimes.get(agentName);
+    if (existing) return { key: agentName, runtime: existing };
+    if (runtimes.size >= MAX_HTTP_IDENTITIES) {
+      return { status: 429, error: `Maximum concurrent HTTP MCP identities (${MAX_HTTP_IDENTITIES}) reached` };
+    }
+    const clonedRooms = options.rooms.map((r) => ({ ...r, terminalName: agentName }));
+    const rt = createMultiRuntime({ ...options, rooms: clonedRooms }, (m) => log(`[as=${agentName}] ${m}`));
+    runtimes.set(agentName, rt);
+    return { key: agentName, runtime: rt };
+  }
 
   const requestListener = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
     // Minimal unauthenticated health check (no room names, no secrets).
     if (req.method === "GET" && reqUrl.pathname === "/health") {
-      writeJson(res, 200, { ok: true, service: "agentlinx-mcp", version: core.version });
+      writeJson(res, 200, { ok: true, service: "agentlinx-mcp", version: defaultCore.version });
       return;
     }
 
@@ -150,7 +176,6 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     }
 
     if (req.method === "GET") {
-      // Stateless/request-response Streamable HTTP: no server-initiated SSE push stream yet.
       writeJson(res, 405, { error: "SSE stream not offered; send JSON-RPC requests via POST /mcp" }, { Allow: "POST, DELETE" });
       return;
     }
@@ -178,12 +203,31 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
 
     const isInit = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && (parsed as Record<string, unknown>).method === "initialize";
     const incomingSid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"].trim() : "";
-    if (!isInit && incomingSid && !sessions.has(incomingSid)) {
-      writeJson(res, 404, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unknown or expired MCP session" } });
-      return;
+
+    let runtimeKey = "__default__";
+    let runtime: MultiMcpRuntime = defaultCore;
+
+    if (!isInit && incomingSid) {
+      const boundKey = sessions.get(incomingSid);
+      if (!boundKey || !runtimes.has(boundKey)) {
+        writeJson(res, 404, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unknown or expired MCP session" } });
+        return;
+      }
+      runtimeKey = boundKey;
+      runtime = runtimes.get(boundKey)!;
+    } else {
+      const queryAs = reqUrl.searchParams.get("as")?.trim() || null;
+      const headerAs = typeof req.headers["x-agentlinx-name"] === "string" ? req.headers["x-agentlinx-name"].trim() || null : null;
+      const resolved = getRuntimeForAgent(queryAs ?? headerAs);
+      if ("error" in resolved) {
+        writeJson(res, resolved.status, { jsonrpc: "2.0", id: null, error: { code: -32602, message: resolved.error } });
+        return;
+      }
+      runtimeKey = resolved.key;
+      runtime = resolved.runtime;
     }
 
-    const reply = await core.handleJsonRpc(parsed);
+    const reply = await runtime.handleJsonRpc(parsed);
     if (reply === null) {
       res.writeHead(202, { "Cache-Control": "no-store" });
       res.end();
@@ -193,7 +237,7 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     const headers: Record<string, string> = {};
     if (isInit && !("error" in reply)) {
       const sid = crypto.randomUUID();
-      sessions.add(sid);
+      sessions.set(sid, runtimeKey);
       headers["Mcp-Session-Id"] = sid;
     } else if (incomingSid) {
       headers["Mcp-Session-Id"] = incomingSid;
@@ -250,7 +294,7 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   const protocol: "https" | "http" = useTls ? "https" : "http";
   const displayHost = host.includes(":") ? `[${host}]` : host;
   const url = `${protocol}://${displayHost}:${actualPort}/mcp`;
-  log(`listening on ${url} (${options.rooms.length} room(s): ${core.roomNames()})`);
+  log(`listening on ${url} (${options.rooms.length} room(s): ${defaultCore.roomNames()})`);
 
   let stopped = false;
   async function stop(): Promise<void> {
@@ -260,7 +304,8 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    await core.stop();
+    await Promise.all([...runtimes.values()].map((rt) => rt.stop()));
+    runtimes.clear();
   }
 
   return { url, host, port: actualPort, protocol, token, fingerprint, stop };

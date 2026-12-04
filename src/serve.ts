@@ -45,6 +45,8 @@ export interface ServeOptions {
   allowAnyInterface?: boolean;
   /** One JSON object per line on stdout instead of the human banner. */
   json?: boolean;
+  /** Suppress stdout banner/events (used when embedded inside `agentlinx up`). */
+  silent?: boolean;
   /** State root override, threaded exactly like `identity.ts`. */
   customOmpDir?: string;
 }
@@ -414,7 +416,9 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       ? `${listen[0]}:${node.port}`
       : `${listen.join(", ")} (port ${node.port})`;
 
-  if (json) {
+  if (options.silent === true) {
+    // Embedded caller (e.g. `agentlinx up`) owns stdout formatting.
+  } else if (json) {
     emitJson({
       event: "listening",
       version: getVersion(),
@@ -439,7 +443,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     try {
       process.stdout.write(
         [
-          `omp-link serve v${getVersion()}`,
+          `agentlinx serve v${getVersion()}`,
           bannerLine("room", `"${room}"  ${node.roomId}`),
           bannerLine("listening", `${listenPhrase}  (${node.networkMode}, ${modePhrase})`),
           bannerLine("bound", node.bindHost),
@@ -454,7 +458,6 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       );
     } catch {}
   }
-
   started = true;
   for (const pending of pendingNotices.splice(0, pendingNotices.length)) {
     if (json) {

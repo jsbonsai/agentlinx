@@ -2200,6 +2200,69 @@ function runRooms(flags, positionals) {
   return EXIT.USAGE;
 }
 
+async function runUp(flags) {
+  const networkMode = flags.network === undefined ? undefined : String(flags.network).trim().toLowerCase();
+  if (networkMode !== undefined && !NETWORK_MODES.includes(networkMode)) {
+    console.error(`--network must be one of ${NETWORK_MODES.join(", ")}, got "${flags.network}"`);
+    return EXIT.USAGE;
+  }
+  let port;
+  if (flags.port !== undefined) {
+    port = Number(flags.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      console.error(`--port must be an integer 0-65535, got "${flags.port}"`);
+      return EXIT.USAGE;
+    }
+  }
+  let mcpPort;
+  if (flags.mcpPort !== undefined) {
+    mcpPort = Number(flags.mcpPort);
+    if (!Number.isInteger(mcpPort) || mcpPort < 0 || mcpPort > 65535) {
+      console.error(`--mcp-port must be an integer 0-65535, got "${flags.mcpPort}"`);
+      return EXIT.USAGE;
+    }
+  }
+  let holdEvery;
+  if (flags.holdEvery !== undefined) {
+    holdEvery = Number(flags.holdEvery);
+    if (!Number.isInteger(holdEvery) || holdEvery < 0 || holdEvery > 49) {
+      console.error(`--hold-every must be an integer 0-49, got "${flags.holdEvery}"`);
+      return EXIT.USAGE;
+    }
+  }
+  const customOmpDir = typeof flags.dir === "string" && flags.dir.trim()
+    ? flags.dir.trim()
+    : (typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : undefined);
+
+  const { loadTypeScript } = await import("./ts-loader.mjs");
+  const { startUp } = await loadTypeScript(new URL("../src/up.ts", import.meta.url).href, "agentlinx up");
+  const { ServeStartError } = await loadTypeScript(new URL("../src/serve.ts", import.meta.url).href, "agentlinx up");
+  let handle;
+  try {
+    handle = await startUp({
+      room: typeof flags.room === "string" ? flags.room : undefined,
+      networkMode,
+      port,
+      mcpPort,
+      name: typeof flags.name === "string" ? flags.name : undefined,
+      holdEvery,
+      allowAnyInterface: flags.allowAnyInterface === true,
+      customOmpDir,
+      token: typeof flags.token === "string" ? flags.token : undefined,
+      json: flags.json === true,
+      childScript: fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)),
+    });
+  } catch (err) {
+    if (err instanceof ServeStartError) {
+      console.error(`agentlinx up: ${err.message}`);
+      return err.exitCode;
+    }
+    console.error(`agentlinx up: ${err instanceof Error ? err.message : String(err)}`);
+    return EXIT.ERROR;
+  }
+  return await handle.done;
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const argv = process.argv.slice(2);
@@ -2305,6 +2368,9 @@ if (!known && !removed) {
       break;
     case "rooms":
       code = runRooms(flags, positionals);
+      break;
+    case "up":
+      code = await runUp(flags);
       break;
     case "update":
       code = await runUpdate(flags);

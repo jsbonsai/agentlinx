@@ -289,4 +289,79 @@ describe("AgentLinx HTTPS Streamable MCP + Multi-Team Isolation + Rooms CLI", ()
       ["beta"],
     );
   });
+
+  test("multi-client HTTPS MCP (?as=<name>) gives each remote agent its own identity and inbox, and `agentlinx up --json` boots end-to-end", async () => {
+    const upDir = path.join(root, "up-room");
+    const upRoomsFile = path.join(root, "up-rooms.json");
+    fs.mkdirSync(upDir, { recursive: true, mode: 0o700 });
+
+    const { startUp } = await import("../../src/up.js");
+    const up = await startUp({
+      room: "demo",
+      port: 0,
+      mcpPort: 0,
+      customOmpDir: upDir,
+      roomsFile: upRoomsFile,
+      holdEvery: 0,
+      json: false,
+      childScript: MCP_CHILD,
+    });
+
+    try {
+      const auth = { Authorization: `Bearer ${up.httpMcp.token}`, "Content-Type": "application/json" };
+
+      // Two distinct remote HTTPS MCP clients connect to the SAME server with ?as=alice and ?as=bob.
+      const initAlice = await httpsRequest(`${up.httpMcp.url}?as=alice`, {
+        headers: auth,
+        body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "alice", version: "1.0" } } },
+      });
+      const initBob = await httpsRequest(`${up.httpMcp.url}?as=bob`, {
+        headers: auth,
+        body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bob", version: "1.0" } } },
+      });
+      assert.strictEqual(initAlice.status, 200);
+      assert.strictEqual(initBob.status, 200);
+      const aliceHeaders = { ...auth, "Mcp-Session-Id": initAlice.headers["mcp-session-id"] };
+      const bobHeaders = { ...auth, "Mcp-Session-Id": initBob.headers["mcp-session-id"] };
+
+      // Wait for both alice and bob to attach and see each other in the room roster.
+      const bothReady = await pollUntil(async () => {
+        const rA = await httpsRequest(up.httpMcp.url, {
+          headers: aliceHeaders,
+          body: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "link_rooms", arguments: {} } },
+        });
+        const rB = await httpsRequest(up.httpMcp.url, {
+          headers: bobHeaders,
+          body: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "link_rooms", arguments: {} } },
+        });
+        const roomA = rA.json?.result?.structuredContent?.rooms?.[0];
+        const roomB = rB.json?.result?.structuredContent?.rooms?.[0];
+        return roomA?.phase === "attached" && roomB?.phase === "attached" && roomA.peers.includes("bob") && roomB.peers.includes("alice");
+      }, 15_000, 150);
+      assert.ok(bothReady, "alice and bob should both attach to `agentlinx up` with distinct identities");
+
+      // Alice sends a direct message to Bob -> Bob receives it on Bob's own isolated link_wait!
+      const bobWait = httpsRequest(up.httpMcp.url, {
+        headers: bobHeaders,
+        body: { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "link_wait", arguments: { timeoutSec: 10 } } },
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const aliceSend = await httpsRequest(up.httpMcp.url, {
+        headers: aliceHeaders,
+        body: { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "link_send", arguments: { to: "bob", message: "hello-from-alice-over-https" } } },
+      });
+      assert.strictEqual(aliceSend.status, 200);
+      assert.notStrictEqual(aliceSend.json?.result?.isError, true);
+
+      const bobReply = await bobWait;
+      assert.strictEqual(bobReply.status, 200);
+      assert.match(bobReply.json?.result?.content?.[0]?.text || "", /hello-from-alice-over-https/);
+
+      // Verify rooms.json was auto-registered by `agentlinx up`.
+      const roomsDoc = JSON.parse(fs.readFileSync(upRoomsFile, "utf8"));
+      assert.ok(roomsDoc.rooms.some((r) => r.name === "demo" && r.dir === path.resolve(upDir)));
+    } finally {
+      await up.stop("test_done");
+    }
+  });
 });

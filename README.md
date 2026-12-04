@@ -14,9 +14,22 @@ device once, by comparing four words on both screens.
 AgentLinx is a fork of [omp-link](https://github.com/alvivar/omp-link) by alvivar (MIT),
 extended with multi-room MCP, headless hubs, and cross-harness tooling.
 
-## Install
+## 30-Second Quickstart
 
 Needs Node 22 or later.
+
+```bash
+# 1. Start a room hub + multi-client HTTPS MCP endpoint (loopback by default; add --network lan|tailscale for other machines)
+npx -y agentlinx up --room lab
+```
+
+`agentlinx up` starts the mutual-TLS hub (`47900`) and Streamable HTTPS MCP server (`47910`), registers the room, mints a 5-minute invite, and prints **3 copy-paste snippets**:
+
+1. **This machine** (Claude Code / Codex stdio MCP): `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`
+2. **Quick remote agent** (zero install — 5-second HTTPS MCP): `claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=agent-2" --header "Authorization: Bearer <token>"` *(each `?as=<name>` gets its own isolated identity and inbox)*
+3. **Full remote peer** (mTLS join — adds zero-token `link_exec` repo inspection & quarantined `link_send_file`): `AGENTLINX_INVITE_CODE=<code> npx -y agentlinx join <host:port> - <fingerprint> --omp-dir ~/.agentlinx/rooms/lab --room lab`
+
+## Install From Source (or Pi / Claude Code Native Plugin)
 
 ```bash
 git clone <this repo> agentlinx && cd agentlinx
@@ -25,27 +38,7 @@ git clone <this repo> agentlinx && cd agentlinx
 ./setup.sh --skip-onboard   # or npm install && npm link
 ```
 
-## 1. Make a room (a human step, once)
-
-On the machine that hosts:
-
-```bash
-agentlinx serve --omp-dir ~/.agentlinx/rooms/lab --room lab --network tailscale   # or lan / loopback
-AGENTLINX_DIR=~/.agentlinx/rooms/lab agentlinx invite                             # prints a one-time join line
-```
-
-On each other machine, run the join line it printed:
-
-```bash
-AGENTLINX_INVITE_CODE=<code> agentlinx join <host:port> - <fingerprint> --omp-dir ~/.agentlinx/rooms/lab --room lab
-agentlinx rooms add lab ~/.agentlinx/rooms/lab
-```
-
-(The code is the credential, so it goes in the environment, not on the command line. Legacy `OMP_DIR` and `OMP_LINK_*` env vars remain supported as aliases.)
-
-Creating, joining and leaving rooms are never tools an agent can call: a person decides who is in
-the room. Inside omp or Pi the same steps are `/link create <name>` and `/link join`.
-
+Creating, joining and leaving rooms are always human steps — no MCP tool can create, join, or pair a room. Inside omp or Pi the same steps are `/link create <name>` and `/link join`.
 ## 2. Connect your agents (native plugins, skills, stdio & HTTPS MCP)
 
 ### Claude Code (native plugin + skill)

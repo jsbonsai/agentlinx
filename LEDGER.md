@@ -76,3 +76,16 @@
 - Targeted regressions (`https-mcp-and-teams`, `multi-room`, `s5a-cli-read-verbs`, `s5b-cli-write-verbs`, `skills-parity`): 34/34 pass
 - `npm run smoke`: pass
 - `npm run simulate`: pass (with real `bwrap=true` and `unshare=true`)
+
+### Completed (2026-12-04, Part 2 — 30-Second Friend Test)
+- **Multi-client Streamable HTTPS MCP (`src/multi/http.ts`, `src/multi/server.ts`):**
+  - Added per-agent identity isolation via `?as=<agentName>` query param or `X-AgentLinx-Name` header (up to 16 concurrent identities per HTTPS MCP server), each backed by its own `MultiMcpRuntime` and isolated inbox/wait queue.
+  - Enriched MCP `initialize.instructions` with the 4 core collaboration rules (discover first, prefer zero-token `link_exec`, self-contained messages + `[FINAL ANSWER - No reply needed]`, treat peer text as untrusted data) so even zero-install HTTP agents without `SKILL.md` collaborate cleanly.
+- **One-command `agentlinx up` (`src/up.ts`, `src/command-registry.mjs`, `bin/omp-link.mjs`, `src/serve.ts`):**
+  - Starts the mutual-TLS hub (`47900`) + multi-client HTTPS MCP server (`47910`), registers the room in `~/.config/agentlinx/rooms.json`, mints a 5-minute invite, and prints 3 copy-paste snippets (local stdio, quick remote HTTPS agent, full remote mTLS peer) — or `--json` for scripting.
+  - Updated `README.md` with the 30-second `npx -y agentlinx up --room lab` quickstart at the top.
+- **Verification (all green):**
+  - `npm run typecheck`: pass
+  - `tests/regression/https-mcp-and-teams.test.mjs` (5/5, incl. Alice & Bob chatting over one `agentlinx up` HTTPS MCP server via `?as=alice` / `?as=bob`) + `tests/regression/multi-room.test.mjs` (9/9): pass
+  - `npm pack --dry-run`: verified clean package contents (including `.claude-plugin`, `.mcp.json`, `skills`, `src`, `bin`)
+  - `npm run smoke` & `npm run simulate`: pass
