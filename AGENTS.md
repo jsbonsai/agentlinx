@@ -6,6 +6,24 @@
 > binding. A few counts are stale: the MCP server now has **7** tools (`link_wait` added), the
 > multi-room server adds `link_rooms`, test totals have grown, and `engines` is Node ≥ 22. Where
 > this file says "omp-link", read "AgentLinx (formerly omp-link)".
+>
+> **2026-12-04 additions (quickstart truth pass; details in `LEDGER.md`, last section):**
+>
+> - The user-facing command is `agentlinx` (`bin/agentlinx.mjs`); `agentlinx mcp ...` is the MCP
+>   server. **No printed snippet may run `npx agentlinx-mcp`**: that is an npm package name this
+>   project does not own. Always `npx -y agentlinx <verb>`.
+> - A `--rooms` agent's workspace is the project it was launched in, decided only by
+>   `resolveLaunchWorkspace()` in `src/multi/server.ts`. Never widen it to `$HOME` or `/`, and
+>   never give a remote HTTP guest a workspace.
+> - Room children push to the multi-room parent; the hub publishes to `EventBus`
+>   (`src/events.ts`). **Do not add a polling loop where an event exists.** A timer is acceptable
+>   only as a reconnect attempt, a heartbeat for a wedged process, or a transport keepalive, and
+>   the comment beside it must say which.
+> - `.agentlinx.json` is written by whoever committed it. Its text may appear only in labelled
+>   tool output (`link_rooms`), **never in `initialize.instructions`**, and stays behind the
+>   bounds in `loadRepoPreconfig()`.
+> - The dashboard page needs the per-launch key and its API the session token. Do not add an
+>   unauthenticated route, and do not embed a credential the page does not need.
 
 ## Project Overview
 

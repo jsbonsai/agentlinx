@@ -49,6 +49,11 @@ export interface HttpMcpOptions extends MultiServerOptions {
   /** Bearer token required on Authorization header. If omitted, a random 32-byte hex token is generated. */
   /** Optional hook to provision an isolated per-agent state dir & least-privilege identity for `?as=<name>`. */
   provisionAgentRooms?: (agentName: string) => MultiServerOptions["rooms"];
+  /**
+   * Every client must name itself (`?as=<name>`); there is no shared default identity. Used by
+   * `agentlinx up`, so the room never holds a peer that nobody is behind.
+   */
+  requireAgentName?: boolean;
   token?: string;
   /** State dir to load TLS identity from when tlsCertPath/tlsKeyPath are not provided. */
   tlsIdentityDir?: string;
@@ -164,6 +169,9 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   function getRuntimeForAgent(agentName: string | null): { key: string; runtime: MultiMcpRuntime } | { error: string; status: number } {
     const now = Date.now();
     if (!agentName) {
+      if (options.requireAgentName) {
+        return { status: 400, error: "Name this agent: add ?as=<name> to the MCP URL (or send X-AgentLinx-Name)" };
+      }
       const rt = ensureDefaultRuntime();
       runtimes.get("__default__")!.lastSeenAt = now;
       return { key: "__default__", runtime: rt };
@@ -407,7 +415,8 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   });
 
   // Start default runtime now that the port is bound.
-  const core = ensureDefaultRuntime();
+  const roomList = options.rooms.map((r) => r.name).join(", ");
+  if (!options.requireAgentName) ensureDefaultRuntime();
 
   const sweeper = setInterval(() => {
     const cutoff = Date.now() - SESSION_IDLE_MS;
@@ -432,7 +441,7 @@ export async function startHttpMcpServer(options: HttpMcpOptions): Promise<HttpM
   const protocol: "https" | "http" = useTls ? "https" : "http";
   const displayHost = host.includes(":") ? `[${host}]` : host;
   const url = `${protocol}://${displayHost}:${actualPort}/mcp`;
-  log(`listening on ${url} (${options.rooms.length} room(s): ${core.roomNames()})`);
+  log(`listening on ${url} (${options.rooms.length} room(s): ${roomList})`);
 
   let stopped = false;
   async function stop(): Promise<void> {

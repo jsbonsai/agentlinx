@@ -14,6 +14,9 @@ export declare const EXIT: ExitCodes;
 
 export declare function getVersion(): string;
 
+export declare function setProgramName(name: string): void;
+export declare function getProgramName(): string;
+
 export type FlagKind = "boolean" | "value";
 
 export type CommandSurface = "agent" | "cli" | "both";

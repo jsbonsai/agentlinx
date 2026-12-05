@@ -8,7 +8,7 @@
 // codes all come from src/command-registry.mjs — this file never invents a
 // verb or a help line of its own.
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
@@ -27,7 +27,11 @@ import {
   getVersion,
   parseInvocation,
   renderHelp,
+  setProgramName,
 } from "../src/command-registry.mjs";
+
+// `bin/agentlinx.mjs` names the program before it imports this file; the legacy bins do not.
+if (typeof globalThis.__agentlinx_program === "string") setProgramName(globalThis.__agentlinx_program);
 
 const REPO_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const VERSION = getVersion();
@@ -1853,6 +1857,20 @@ async function runInvite(flags) {
     const endpoint = plainLine(String(invite.endpoint || ""), 128);
     emit(`  omp-link join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
   }
+  // The same invite as one line: it joins, registers the room and (with --connect) wires the
+  // other machine's harnesses. Offered only when every part of a ticket is known and well formed.
+  const ticketRoom = typeof invite.room === "string" && SAFE_NAME.test(invite.room) ? invite.room : "";
+  if (ticketRoom && typeof invite.endpoint === "string" && typeof invite.fingerprint === "string" && /^[0-9a-f]{16,128}$/.test(String(invite.code || ""))) {
+    try {
+      const { loadTypeScript } = await import("./ts-loader.mjs");
+      const mod = await loadTypeScript(new URL("../src/ticket.ts", import.meta.url).href, "agentlinx");
+      const ticket = mod.encodeJoinTicket({ endpoint: invite.endpoint, fingerprint: invite.fingerprint, code: invite.code, room: ticketRoom });
+      if (mod.decodeJoinTicket(ticket)) {
+        emit(`\n  Or the same invite as one line (also registers the room and wires that machine's agents):\n`);
+        emit(`  AGENTLINX_TICKET=${ticket} ${existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx"} join --connect`);
+      }
+    } catch {}
+  }
   return EXIT.OK;
 }
 
@@ -1981,12 +1999,44 @@ async function runSend(flags, positionals) {
  * verb that is not a sibling ask — it connects as the future member, exactly like `/link join`.
  */
 async function runJoin(flags, positionals) {
-  const endpoint = String(positionals[0] || "").trim();
+  let endpoint = String(positionals[0] || "").trim();
   let secret = String(positionals[1] || "").trim();
-  const fingerprint = String(positionals[2] || "").trim();
+  let fingerprint = String(positionals[2] || "").trim();
+  let ticketRoom = "";
+  // The one-line form: `AGENTLINX_TICKET=... agentlinx join`. The ticket carries the endpoint, the
+  // host's fingerprint, the single-use code and the room name, in the environment like the code
+  // always was, so nothing secret reaches argv.
+  const viaTicket = positionals.length === 0;
+  if (viaTicket) {
+    const raw = String(process.env.AGENTLINX_TICKET || "").trim();
+    if (!raw) {
+      console.error("Paste the whole line `agentlinx up` printed: it sets AGENTLINX_TICKET for this one command.");
+      console.error("Or: agentlinx join <endpoint> <invite-secret|-> <fingerprint> --omp-dir DIR [--name NAME] [--room LABEL]");
+      return EXIT.USAGE;
+    }
+    let ticket = null;
+    try {
+      const { loadTypeScript } = await import("./ts-loader.mjs");
+      const mod = await loadTypeScript(new URL("../src/ticket.ts", import.meta.url).href, "agentlinx");
+      ticket = mod.decodeJoinTicket(raw);
+    } catch {}
+    if (!ticket) {
+      console.error("AGENTLINX_TICKET is not a valid ticket. Copy the whole line again; a ticket starts with \"alx1.\".");
+      return EXIT.USAGE;
+    }
+    endpoint = ticket.endpoint;
+    secret = ticket.code;
+    fingerprint = ticket.fingerprint;
+    ticketRoom = ticket.room;
+  }
+  const roomFlag = typeof flags.room === "string" ? flags.room.trim() : "";
   // join always pairs a FRESH identity in its own directory (a job's, never this machine's own
-  // key): --omp-dir is required and a directory that already holds an identity is refused.
-  const ompDir = typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : "";
+  // key). A ticket names the room, so the directory defaults to that room's; without a ticket
+  // --omp-dir is required. A directory that already holds an identity is refused either way.
+  const explicitDir = typeof flags.ompDir === "string" && flags.ompDir.trim()
+    ? flags.ompDir.trim()
+    : (typeof flags.dir === "string" && flags.dir.trim() ? flags.dir.trim() : "");
+  const ompDir = explicitDir || (viaTicket ? join(homedir(), ".agentlinx", "rooms", roomFlag || ticketRoom) : "");
   if (!endpoint || !secret || !fingerprint || !ompDir) {
     console.error("Usage: omp-link join <endpoint> <invite-secret|-> <fingerprint> --omp-dir DIR [--name NAME] [--room LABEL]");
     return EXIT.USAGE;
@@ -2006,7 +2056,7 @@ async function runJoin(flags, positionals) {
     console.error(`--name "${plainLine(requestedName, 80)}" must be 1-64 characters of letters, digits, ".", "_" or "-", not starting with "-".`);
     return EXIT.USAGE;
   }
-  const roomLabel = typeof flags.room === "string" ? flags.room.trim() : "";
+  const roomLabel = roomFlag || ticketRoom;
   if (roomLabel && !SAFE_NAME.test(roomLabel)) {
     console.error(`--room "${plainLine(roomLabel, 80)}" must be 1-64 characters of letters, digits, ".", "_" or "-", not starting with "-".`);
     return EXIT.USAGE;
@@ -2022,6 +2072,14 @@ async function runJoin(flags, positionals) {
     return EXIT.USAGE;
   }
   if (existsSync(join(ompDir, "identity"))) {
+    if (viaTicket && !explicitDir) {
+      // The common way to get here: pasting the join line on the machine that hosts the room, or
+      // on one that already joined. Neither needs a join.
+      console.error(`This machine is already in room "${plainLine(roomLabel, 80)}" (${ompDir}).`);
+      console.error("Its agents only need wiring: agentlinx connect --apply");
+      console.error("To join again from scratch, move that directory aside first.");
+      return EXIT.REFUSED;
+    }
     console.error(`${ompDir} already holds an identity; join pairs a fresh one. Use an empty --omp-dir.`);
     return EXIT.USAGE;
   }
@@ -2082,13 +2140,44 @@ async function runJoin(flags, positionals) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     const storedName = node.getHubAssignedName() || node.terminalName;
+    const label = roomLabel || "link";
+    // The one-line path finishes the job: the room is registered for `mcp --rooms`, and with
+    // --connect the harnesses on this machine are wired. The explicit form keeps printing the
+    // commands instead, because a script that passed --omp-dir decides those steps itself.
+    const finish = viaTicket || flags.connect === true;
+    let registered = null;
+    let wiring = null;
+    if (finish) {
+      const roomsFile = typeof flags.file === "string" && flags.file.trim() ? flags.file.trim() : defaultRoomsFilePath();
+      try {
+        registerRoom(roomsFile, label, ompDir);
+        registered = roomsFile;
+      } catch (err) {
+        console.error(`Joined, but could not register the room in ${roomsFile}: ${err?.message || String(err)}`);
+      }
+      if (flags.connect === true) wiring = connectHarnesses({ apply: true, only: null });
+    }
     if (flags.json === true) {
-      emitJson({ ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: roomLabel || "link" });
+      emitJson({
+        ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: label,
+        ...(finish ? { roomsFile: registered, connect: wiring } : {}),
+      });
     } else {
-      const label = roomLabel || "link";
       emit(`Joined ${plainLine(target, 128)} as "${plainLine(storedName, 80)}". State and pinned host recorded in ${ompDir}.`);
-      emit(`  Add to multi-room MCP: agentlinx rooms add ${label} ${ompDir}`);
-      emit(`  Or run directly      : agentlinx-mcp --room ${label}=${ompDir} --name ${plainLine(storedName, 80)}`);
+      if (!finish) {
+        emit(`  Add to multi-room MCP: agentlinx rooms add ${label} ${ompDir}`);
+        emit(`  Or run directly      : agentlinx mcp --room ${label}=${ompDir} --name ${plainLine(storedName, 80)}`);
+      } else {
+        if (registered) emit(`Room "${label}" registered in ${registered}.`);
+        // Say what an invite grants, so the first refused link_exec is not a surprise.
+        emit("This device can message the room. Reading repos across machines (link_exec) and file transfer need");
+        emit("a grant from each side's owner; a joined device starts message-only.");
+        if (wiring) {
+          for (const line of renderConnect(wiring)) emit(line);
+        } else {
+          emit("Wire this machine's agents (Claude Code, Codex, Cursor): agentlinx connect --apply");
+        }
+      }
     }
     return EXIT.OK;
   } catch (err) {
@@ -2112,6 +2201,27 @@ function defaultJoinName() {
 
 function defaultRoomsFilePath() {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx", "rooms.json");
+}
+
+/** Add or replace one room in the rooms file, atomically and 0600. Throws on an unreadable file. */
+function registerRoom(roomsFile, name, dir) {
+  let doc = { rooms: [] };
+  if (existsSync(roomsFile)) {
+    const parsed = JSON.parse(readFileSync(roomsFile, "utf8"));
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rooms)) {
+      throw new Error(`expected {"rooms": [...]}`);
+    }
+    doc = parsed;
+  }
+  const entry = { name, dir: resolve(dir) };
+  doc.rooms = doc.rooms.filter((r) => r.name !== name);
+  doc.rooms.push(entry);
+  mkdirSync(dirname(roomsFile), { recursive: true, mode: 0o700 });
+  const tmp = `${roomsFile}.tmp.${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  try { chmodSync(tmp, 0o600); } catch {}
+  renameSync(tmp, roomsFile);
+  return entry;
 }
 
 function runRooms(flags, positionals) {
@@ -2248,12 +2358,22 @@ async function runUp(flags) {
     ? flags.dir.trim()
     : (typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : undefined);
 
+  const roomsFile = typeof flags.file === "string" && flags.file.trim() ? flags.file.trim() : undefined;
+  const room = roomName || "lab";
+  const stateDir = customOmpDir ? resolve(customOmpDir) : join(homedir(), ".agentlinx", "rooms", room);
+
   const { loadTypeScript } = await import("./ts-loader.mjs");
-  const { startUp } = await loadTypeScript(new URL("../src/up.ts", import.meta.url).href, "agentlinx up");
+  const upMod = await loadTypeScript(new URL("../src/up.ts", import.meta.url).href, "agentlinx up");
+
+  if (flags.detach === true) return await runUpDetached({ room, stateDir, json: flags.json === true, renderUpText: upMod.renderUpText });
+
   const { ServeStartError } = await loadTypeScript(new URL("../src/serve.ts", import.meta.url).href, "agentlinx up");
+  // Launched by `up --detach`: the parent is waiting on the IPC channel for the room's details
+  // (or for this process to exit). Nothing is printed here; the parent renders.
+  const detachedChild = process.env.AGENTLINX_UP_CHILD === "1" && typeof process.send === "function";
   let handle;
   try {
-    handle = await startUp({
+    handle = await upMod.startUp({
       room: typeof flags.room === "string" ? flags.room : undefined,
       networkMode,
       port,
@@ -2262,10 +2382,12 @@ async function runUp(flags) {
       holdEvery,
       allowAnyInterface: flags.allowAnyInterface === true,
       customOmpDir,
+      roomsFile,
       token: typeof flags.token === "string" ? flags.token : process.env.AGENTLINX_MCP_TOKEN,
       ui: flags.ui === true,
       uiPort: flags.uiPort !== undefined ? Number(flags.uiPort) : undefined,
       json: flags.json === true,
+      quiet: detachedChild,
       childScript: fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)),
     });
   } catch (err) {
@@ -2276,7 +2398,111 @@ async function runUp(flags) {
     console.error(`agentlinx up: ${err instanceof Error ? err.message : String(err)}`);
     return EXIT.ERROR;
   }
+  if (detachedChild) {
+    try {
+      process.send(handle.info, () => {
+        try { process.disconnect(); } catch {}
+      });
+    } catch {}
+  }
   return await handle.done;
+}
+
+/**
+ * `up --detach`: the same `up`, as a background process that outlives this terminal.
+ *
+ * Not a daemon and not a service: one detached child, its output in `<stateDir>/up.log`, its pid
+ * in the `serve.pid` every hub already writes, stopped by `down`. The parent learns the room is
+ * ready from one IPC message, or that it failed from the child's exit; it never polls for either.
+ */
+async function runUpDetached({ room, stateDir, json, renderUpText }) {
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const logFile = join(stateDir, "up.log");
+  let logFd;
+  try {
+    logFd = openSync(logFile, "a", 0o600);
+  } catch (err) {
+    console.error(`agentlinx up: cannot open ${logFile}: ${err?.message || String(err)}`);
+    return EXIT.ERROR;
+  }
+  const args = process.argv.slice(2).filter((a) => a !== "--detach" && a !== "--json");
+  const child = spawn(process.execPath, [process.argv[1], ...args], {
+    detached: true,
+    stdio: ["ignore", logFd, logFd, "ipc"],
+    env: { ...process.env, AGENTLINX_UP_CHILD: "1" },
+  });
+  try { closeSync(logFd); } catch {}
+
+  const outcome = await new Promise((resolveOutcome) => {
+    child.once("message", (info) => resolveOutcome({ info }));
+    child.once("exit", (code) => resolveOutcome({ code: code ?? EXIT.ERROR }));
+    child.once("error", (err) => resolveOutcome({ code: EXIT.ERROR, error: err }));
+  });
+  if (!outcome.info) {
+    let tail = "";
+    try {
+      tail = readFileSync(logFile, "utf8").trimEnd().split("\n").slice(-6).join("\n");
+    } catch {}
+    console.error(tail || `agentlinx up: the background process exited (code ${outcome.code}). See ${logFile}.`);
+    return outcome.code || EXIT.ERROR;
+  }
+  try { child.disconnect(); } catch {}
+  child.unref();
+  const info = outcome.info;
+  if (json) {
+    emitJson({ ...info, detached: true, logFile });
+  } else {
+    emit(renderUpText(info));
+    emit(`Running in the background (pid ${info.pid}). Log: ${logFile}`);
+    emit(`Stop it with: agentlinx down${room === "lab" ? "" : ` --room ${room}`}`);
+  }
+  return EXIT.OK;
+}
+
+async function runDown(flags) {
+  const roomName = flags.room === undefined ? "lab" : String(flags.room).trim();
+  if (!SAFE_NAME.test(roomName)) {
+    console.error(`--room "${plainLine(roomName, 80)}" must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$.`);
+    return EXIT.USAGE;
+  }
+  const custom = typeof flags.dir === "string" && flags.dir.trim()
+    ? flags.dir.trim()
+    : (typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : "");
+  const stateDir = custom ? resolve(custom) : join(homedir(), ".agentlinx", "rooms", roomName);
+  const pidFile = join(stateDir, "serve.pid");
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(pidFile, "utf8").trim());
+  } catch {}
+  if (!Number.isInteger(pid) || pid <= 1 || !pidAlive(pid)) {
+    if (flags.json === true) emitJson({ ok: false, room: roomName, error: "not running", reason: "no-hub" });
+    else console.error(`Room "${roomName}" is not running on this machine (${pidFile}).`);
+    return EXIT.UNAVAILABLE;
+  }
+  // A pid file can outlive its process and the number can be reused. Where the platform lets us
+  // look, only signal something that is recognisably a hub.
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    if (!/\0(up|serve)(\0|$)/.test(cmdline)) {
+      console.error(`${pidFile} names pid ${pid}, which is not an AgentLinx hub. Nothing was signalled; remove the stale pid file.`);
+      return EXIT.REFUSED;
+    }
+  } catch {}
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (err) {
+    console.error(`Could not signal pid ${pid}: ${err?.message || String(err)}`);
+    return EXIT.ERROR;
+  }
+  const deadline = Date.now() + 10_000;
+  while (pidAlive(pid) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const stopped = !pidAlive(pid);
+  if (flags.json === true) emitJson({ ok: stopped, room: roomName, pid });
+  else if (stopped) emit(`Room "${roomName}" stopped (pid ${pid}).`);
+  else console.error(`pid ${pid} did not exit within 10 s after SIGTERM.`);
+  return stopped ? EXIT.OK : EXIT.ERROR;
 }
 
 // ── Auto-detect & wire local harnesses (`agentlinx connect`) ─────────────────
@@ -2290,38 +2516,75 @@ function commandExists(bin) {
   }
 }
 
-function runConnect(flags) {
-  const only = typeof flags.harness === "string" ? flags.harness.trim().toLowerCase() : null;
-  if (only && !["claude", "cursor", "codex", "pi"].includes(only)) {
-    console.error(`--harness must be claude, cursor, codex, or pi, got "${only}"`);
-    return EXIT.USAGE;
+/**
+ * The command a harness runs to start this agent's MCP server.
+ *
+ * From an installed package that is `npx -y agentlinx mcp ...`: one package name, the one we
+ * publish. From a source checkout it is this checkout's own launcher under the exact node binary
+ * running now, because an editor's environment often has no `node` (or `npx`) on PATH at all.
+ */
+function mcpLauncher(harnessId) {
+  const tail = ["--rooms", "--harness", harnessId];
+  if (existsSync(join(REPO_DIR, ".git"))) {
+    return { command: process.execPath, args: [join(REPO_DIR, "bin", "agentlinx-mcp.mjs"), ...tail] };
   }
-  const apply = flags.apply === true;
+  return { command: "npx", args: ["-y", "agentlinx", "mcp", ...tail] };
+}
+
+const SKILL_NAMES = ["agentlinx-coordination", "agentlinx-setup"];
+
+/** Copy the AgentLinx skills into a harness's skills directory. Returns the names installed. */
+function installSkills(skillsDir) {
+  const installed = [];
+  for (const name of SKILL_NAMES) {
+    const src = join(REPO_DIR, "skills", name);
+    if (!existsSync(join(src, "SKILL.md"))) continue;
+    const dst = join(skillsDir, name);
+    try {
+      // A symlink there is a developer's own link to a checkout (setup.sh): leave it alone.
+      if (lstatSync(dst).isSymbolicLink()) {
+        installed.push(name);
+        continue;
+      }
+    } catch {}
+    mkdirSync(skillsDir, { recursive: true });
+    cpSync(src, dst, { recursive: true, force: true });
+    installed.push(name);
+  }
+  return installed;
+}
+
+/**
+ * Detect harnesses and, with `apply`, wire them. Every result carries a `status`:
+ * "done" (this command did it), "manual" (the human must; `detail` is the command), "failed".
+ */
+function connectHarnesses({ apply, only }) {
   const home = homedir();
+  const show = (l) => [l.command, ...l.args].join(" ");
   const detected = [
     {
       id: "claude",
       label: "Claude Code",
       found: commandExists("claude") || existsSync(join(home, ".claude")),
-      action: "claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms",
+      action: `claude mcp add --scope user agentlinx -- ${show(mcpLauncher("claude"))}`,
     },
     {
       id: "cursor",
       label: "Cursor IDE",
       found: existsSync(join(home, ".cursor")) || commandExists("cursor"),
-      action: `write ${join(home, ".cursor", "mcp.json")} (agentlinx -> npx -y agentlinx-mcp --rooms)`,
+      action: `write ${join(home, ".cursor", "mcp.json")} (agentlinx -> ${show(mcpLauncher("cursor"))})`,
     },
     {
       id: "codex",
       label: "Codex CLI",
       found: commandExists("codex") || existsSync(join(home, ".codex")),
-      action: "codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms",
+      action: `codex mcp add agentlinx -- ${show(mcpLauncher("codex"))}`,
     },
     {
       id: "pi",
       label: "Pi / Oh-My-Pi",
       found: existsSync(join(home, ".omp")) || existsSync(join(home, ".pi")) || commandExists("omp") || commandExists("pi"),
-      action: "run ./setup.sh --skip-onboard (symlinks native extension + skills)",
+      action: "./setup.sh --skip-onboard   (from a clone of the AgentLinx repo: links the native extension)",
     },
   ].filter((h) => !only || h.id === only);
 
@@ -2329,60 +2592,101 @@ function runConnect(flags) {
   if (apply) {
     for (const h of detected) {
       if (!h.found) continue;
-      if (h.id === "cursor") {
-        const cursorDir = join(home, ".cursor");
-        const mcpFile = join(cursorDir, "mcp.json");
-        let doc = { mcpServers: {} };
-        if (existsSync(mcpFile)) {
-          try {
+      const launcher = mcpLauncher(h.id);
+      const result = { id: h.id, status: "done", ok: true, detail: "", skills: [] };
+      try {
+        if (h.id === "cursor") {
+          const cursorDir = join(home, ".cursor");
+          const mcpFile = join(cursorDir, "mcp.json");
+          let doc = { mcpServers: {} };
+          if (existsSync(mcpFile)) {
+            // An unreadable config is the user's file in a state we do not understand: stop
+            // rather than replace it with ours.
             const parsed = JSON.parse(readFileSync(mcpFile, "utf8"));
-            if (parsed && typeof parsed === "object") doc = parsed;
-          } catch {}
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${mcpFile} is not a JSON object; left untouched`);
+            doc = parsed;
+          }
+          if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
+          doc.mcpServers.agentlinx = { command: launcher.command, args: launcher.args };
+          mkdirSync(cursorDir, { recursive: true, mode: 0o700 });
+          const tmp = `${mcpFile}.tmp.${randomBytes(6).toString("hex")}`;
+          writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+          try { chmodSync(tmp, 0o600); } catch {}
+          renameSync(tmp, mcpFile);
+          result.detail = `updated ${mcpFile}`;
+        } else if (h.id === "claude" || h.id === "codex") {
+          if (!commandExists(h.id)) {
+            result.status = "manual";
+            result.detail = `the ${h.id} command is not on PATH; once it is, run: ${h.action}`;
+          } else {
+            // Replace our own earlier entry so re-running connect converges instead of failing
+            // on "already exists". A missing entry makes the remove fail, which is fine.
+            const scope = h.id === "claude" ? ["--scope", "user"] : [];
+            try { execFileSync(h.id, ["mcp", "remove", ...scope, "agentlinx"], { stdio: "ignore", timeout: 30_000 }); } catch {}
+            execFileSync(h.id, ["mcp", "add", ...scope, "agentlinx", "--", launcher.command, ...launcher.args], { stdio: "ignore", timeout: 30_000 });
+            result.detail = h.id === "claude" ? "registered for every directory (user scope)" : "registered";
+          }
+          if (existsSync(join(home, `.${h.id}`))) {
+            try {
+              result.skills = installSkills(join(home, `.${h.id}`, "skills"));
+            } catch (err) {
+              result.skillsError = err?.message || String(err);
+            }
+          }
+        } else {
+          result.status = "manual";
+          result.detail = h.action;
         }
-        if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
-        doc.mcpServers.agentlinx = { command: "npx", args: ["-y", "agentlinx-mcp", "--rooms"] };
-        mkdirSync(cursorDir, { recursive: true, mode: 0o700 });
-        const tmp = `${mcpFile}.tmp.${randomBytes(6).toString("hex")}`;
-        writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-        try { chmodSync(tmp, 0o600); } catch {}
-        renameSync(tmp, mcpFile);
-        applied.push({ id: h.id, ok: true, detail: `updated ${mcpFile}` });
-      } else if (h.id === "claude" && commandExists("claude")) {
-        try {
-          execFileSync("claude", ["mcp", "add", "agentlinx", "--", "npx", "-y", "agentlinx-mcp", "--rooms"], { stdio: "ignore" });
-          applied.push({ id: h.id, ok: true, detail: "registered via claude mcp add" });
-        } catch (err) {
-          applied.push({ id: h.id, ok: false, detail: err instanceof Error ? err.message : String(err) });
-        }
-      } else if (h.id === "codex" && commandExists("codex")) {
-        try {
-          execFileSync("codex", ["mcp", "add", "agentlinx", "--", "npx", "-y", "agentlinx-mcp", "--rooms"], { stdio: "ignore" });
-          applied.push({ id: h.id, ok: true, detail: "registered via codex mcp add" });
-        } catch (err) {
-          applied.push({ id: h.id, ok: false, detail: err instanceof Error ? err.message : String(err) });
-        }
-      } else {
-        applied.push({ id: h.id, ok: true, detail: `manual step: ${h.action}` });
+      } catch (err) {
+        result.status = "failed";
+        result.detail = err?.message || String(err);
       }
+      result.ok = result.status === "done";
+      applied.push(result);
     }
   }
+  return { ok: true, apply, detected, applied };
+}
 
+function renderConnect(report) {
+  const lines = [];
+  if (!report.apply) {
+    lines.push("AgentLinx can wire these harnesses (preview; add --apply to do it):");
+    for (const h of report.detected) {
+      lines.push(`  ${h.found ? "found  " : "absent "} ${h.label.padEnd(14)} ${h.found ? h.action : ""}`.trimEnd());
+    }
+    return lines;
+  }
+  if (report.applied.length === 0) {
+    lines.push("No supported harness was found on this machine (Claude Code, Cursor, Codex, Pi/omp).");
+    return lines;
+  }
+  const mark = { done: "done  ", manual: "manual", failed: "FAILED" };
+  for (const a of report.applied) {
+    const label = report.detected.find((h) => h.id === a.id)?.label ?? a.id;
+    lines.push(`  ${mark[a.status]} ${label.padEnd(14)} ${a.detail}`);
+    if (a.skills && a.skills.length > 0) lines.push(`         ${"".padEnd(14)} skills installed: ${a.skills.join(", ")}`);
+    if (a.skillsError) lines.push(`         ${"".padEnd(14)} skills not installed: ${a.skillsError}`);
+  }
+  if (report.applied.some((a) => a.status === "done")) {
+    lines.push("Restart the harness (or open a new session) so it loads the server. Each agent is named <harness>-<repo>.");
+  }
+  return lines;
+}
+
+function runConnect(flags) {
+  const only = typeof flags.harness === "string" ? flags.harness.trim().toLowerCase() : null;
+  if (only && !["claude", "cursor", "codex", "pi"].includes(only)) {
+    console.error(`--harness must be claude, cursor, codex, or pi, got "${only}"`);
+    return EXIT.USAGE;
+  }
+  const report = connectHarnesses({ apply: flags.apply === true, only });
   if (flags.json === true) {
-    emitJson({ ok: true, apply, detected, applied });
-    return EXIT.OK;
+    emitJson(report);
+  } else {
+    for (const line of renderConnect(report)) emit(line);
   }
-
-  emit(`AgentLinx harness detection (${apply ? "applied" : "preview — pass --apply to write"}):`);
-  for (const h of detected) {
-    emit(`  [${h.found ? "x" : " "}] ${h.label.padEnd(14)} ${h.found ? h.action : "not detected"}`);
-  }
-  if (apply && applied.length > 0) {
-    emit("");
-    for (const a of applied) {
-      emit(`  ${a.ok ? "✓" : "✗"} ${a.id}: ${a.detail}`);
-    }
-  }
-  return EXIT.OK;
+  return report.applied.some((a) => a.status === "failed") ? EXIT.ERROR : EXIT.OK;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
@@ -2394,7 +2698,11 @@ const head = argv.find((token) => !token.startsWith("-") || findCommand(token) !
 const known = head === undefined ? null : findCommand(head);
 const removed = head !== undefined && Object.prototype.hasOwnProperty.call(REMOVED_COMMANDS, head.trim().toLowerCase());
 
-if (!known && !removed) {
+if (head === "mcp" && argv[0] === "mcp") {
+  // `agentlinx mcp ...` is the MCP server. Hand over before anything can touch stdout.
+  process.argv = [process.argv[0], fileURLToPath(new URL("./agentlinx-mcp.mjs", import.meta.url)), ...argv.slice(1)];
+  await import("./agentlinx-mcp.mjs");
+} else if (!known && !removed) {
   // Not one of our verbs: this is a launcher invocation. Forward everything.
   const agentBin = resolveAgentBin();
   if (!agentBin) {
@@ -2496,6 +2804,9 @@ if (!known && !removed) {
       break;
     case "up":
       code = await runUp(flags);
+      break;
+    case "down":
+      code = await runDown(flags);
       break;
     case "update":
       code = await runUpdate(flags);

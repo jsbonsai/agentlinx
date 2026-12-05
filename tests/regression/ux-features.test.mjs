@@ -81,7 +81,7 @@ describe("AgentLinx UX Supercharge: .agentlinx.json, up --ui Mission Control, an
       customOmpDir: roomDir,
       roomsFile,
       holdEvery: 0,
-      json: false,
+      quiet: true,
       childScript: MCP_CHILD,
     });
 
@@ -97,26 +97,26 @@ describe("AgentLinx UX Supercharge: .agentlinx.json, up --ui Mission Control, an
       assert.ok(m, "dashboard must embed per-launch CSRF token");
       const csrf = m[1];
 
-      // GET /api/state returns live peers and PQ capability
-      const state = await httpReq(`${up.ui.url}api/state`);
+      // GET /api/state returns live peers and PQ capability (session token required)
+      const state = await httpReq(`${up.ui.origin}api/state`, { headers: { "X-AgentLinx-Ui-Token": csrf } });
       assert.strictEqual(state.status, 200);
       assert.strictEqual(state.json?.ok, true);
       assert.strictEqual(state.json?.room, "mission");
       assert.ok(Array.isArray(state.json?.peers));
 
       // POST /api/invite without CSRF token is rejected (403)
-      const unauthInv = await httpReq(`${up.ui.url}api/invite`, { method: "POST", body: "{}" });
+      const unauthInv = await httpReq(`${up.ui.origin}api/invite`, { method: "POST", body: "{}" });
       assert.strictEqual(unauthInv.status, 403);
 
       // POST /api/invite with CSRF token mints a fresh joinCommand
-      const okInv = await httpReq(`${up.ui.url}api/invite`, {
+      const okInv = await httpReq(`${up.ui.origin}api/invite`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-AgentLinx-Ui-Token": csrf },
         body: "{}",
       });
       assert.strictEqual(okInv.status, 200);
       assert.strictEqual(okInv.json?.ok, true);
-      assert.match(okInv.json?.joinCommand || "", /AGENTLINX_INVITE_CODE=/);
+      assert.match(okInv.json?.joinLine || "", /^AGENTLINX_TICKET=alx1\.\S+ (npx -y )?agentlinx join --connect$/);
     } finally {
       await up.stop("test_done");
       setCustomAuditLogPath(null);
@@ -149,10 +149,11 @@ describe("AgentLinx UX Supercharge: .agentlinx.json, up --ui Mission Control, an
       assert.strictEqual(applied.applied[0].ok, true);
 
       const mcpJson = JSON.parse(fs.readFileSync(path.join(fakeHome, ".cursor", "mcp.json"), "utf8"));
-      assert.deepStrictEqual(mcpJson.mcpServers.agentlinx, {
-        command: "npx",
-        args: ["-y", "agentlinx-mcp", "--rooms"],
-      });
+      // The launcher is this checkout under the running node (source) or `npx -y agentlinx mcp`
+      // (installed); either way it ends in the same arguments and never names `agentlinx-mcp`
+      // as an npm package.
+      assert.deepStrictEqual(mcpJson.mcpServers.agentlinx.args.slice(-3), ["--rooms", "--harness", "cursor"]);
+      assert.notDeepStrictEqual(mcpJson.mcpServers.agentlinx.args.slice(0, 2), ["-y", "agentlinx-mcp"]);
     } finally {
       fs.rmSync(fakeHome, { recursive: true, force: true });
     }

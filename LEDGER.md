@@ -155,3 +155,219 @@
 - **5. Repo Preconfig `.agentlinx.json` (`loadRepoPreconfig` / `applyRepoPreconfig` in `src/multi/server.ts`, `bin/agentlinx-mcp.mjs`):**
   - Non-secret repo file `{ "room": "lab", "name": "frontend" }` selects matching room names from the user's trusted `rooms.json` and sets default terminal name (CLI `--name` still overrides; repo file can never supply dirs/endpoints/secrets).
 - **Verification (all green):** `npm run typecheck`, `tests/regression/ux-features.test.mjs` (3/3), `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `multi-room` (9/9), `npm run smoke`, and `npm run simulate`.
+
+## 2026-12-04 — Takeover #2: Quickstart Truth Pass (plan + execution log)
+
+Context: an adversarial UX pass ran the real quickstart in a throwaway HOME (one `up`, two local
+stdio agents). The transport held; the product path on top of it did not. This section is the
+plan. Status is updated in place: `[ ]` todo, `[~]` in progress, `[x]` done and verified,
+`[-]` deferred with a reason.
+
+Target story (two commands, nothing else):
+
+    machine 1:  npx -y agentlinx up            # room is up, this machine's agents are wired
+    anywhere :  <one pasted line from `up`>    # joined, registered, wired, named after the repo
+
+### A. Quickstart correctness (blocks the story)
+
+- [x] **A1 Workspace = the repo the agent was launched in.** `--rooms` children ran in an empty
+  `<room dir>/mcp-workspace`, so `link_exec` against any quickstart agent saw nothing (measured:
+  `list_dir` empty, `git_status` "not a git repository"). Launch cwd becomes the workspace when
+  it is a project (has `.git` or `.agentlinx.json`) and is not `$HOME` or `/`; otherwise stay
+  isolated and say so in `link_rooms`. `--workspace <dir>` / `--no-workspace` override. HTTP
+  guests stay isolated (they run on the hub machine and have no repo).
+- [x] **A2 One package, one bin.** `npx -y agentlinx-mcp` resolves an npm package we do not own
+  (squattable). Add `agentlinx mcp ...` as a verb that hands off to the MCP launcher, and move
+  every printed snippet, `connect`, UI, README and plugin config to `npx -y agentlinx mcp`.
+- [~] **A3 Names that mean something.** Two local agents both became `<host>-mcp` and one got an
+  `@05F1AD` suffix. Default name becomes `<harness>-<repo>` (`--harness` hint written by
+  `connect`, repo = workspace basename); precedence `--name` > `.agentlinx.json` > rooms.json >
+  derived.
+- [x] **A4 No phantom peer.** `up` attached a permanent `orchestrator` guest nobody drives. Guest
+  runtimes are created on first use of `?as=<name>` only.
+- [x] **A5 Honest remote-guest snippet.** The HTTPS guest URL fails TLS verification with the
+  device cert (measured with `curl`). Print it only when the cert is publicly trusted
+  (Tailscale); otherwise print the join line only. Never print a loopback URL as "remote".
+- [x] **A6 One-line join.** `join` gets a single `AGENTLINX_TICKET` (endpoint + fingerprint +
+  code + room), defaults its dir to `~/.agentlinx/rooms/<room>`, registers the room in
+  `rooms.json`, refuses a dir that already hosts that room, and ends by wiring harnesses
+  (`--connect`) or naming the one command that does.
+- [x] **A7 `connect` tells the truth.** User scope for Claude Code (works in every directory),
+  installs the skill, reports manual steps as manual, and writes per-harness `--harness` hints.
+
+### B. Event-driven instead of polled
+
+Inventory of timers found: parent polls each child's `link_status` every 5 s; a 1 s supervisor
+tick scans for dead children; the UI polls `/api/state` every 2 s; pairing admission polls. The
+child `link_wait` long-poll and the socket backpressure poll are transport mechanics and stay.
+
+- [x] **B1 Child pushes, parent listens.** The single-room server emits JSON-RPC notifications
+  (message arrived, roster changed, phase changed) when the client opts in via
+  `capabilities.experimental.agentlinxEvents`. The parent's queue is fed by pushes; the status
+  poll drops to a 30 s heartbeat that only exists to detect a wedged child.
+- [x] **B2 Supervisor without a tick.** Restart is scheduled from the child's exit event with the
+  same 5 s→60 s backoff; no interval runs while every room is healthy.
+- [x] **B3 Hub event stream.** One in-process event bus on the hub (peers, held, pairing,
+  thread events) with a bounded replay ring, served to the UI as SSE. The UI stops polling.
+- [~] **B4 Holds are visible.** When the hold rule parks a message, the recipient is told a
+  message from X is waiting on the owner, and `up` prints the exact release command.
+
+### C. Operations and polish
+
+- [x] **C1 `up --detach` and `agentlinx down`.** Room survives the terminal without inventing a
+  daemon: detached child, log file, pid file reuse, clean stop.
+- [x] **C2 Branding.** Help, banners and stderr prefixes say `agentlinx` when invoked as
+  `agentlinx`; `up` help lists `--ui`, `--detach`.
+- [x] **C3 `link_exec` result hygiene.** The child's `0 messages waiting.` line leaks on
+  `link_exec`; carry the count in structured data and drop the text line at the source for
+  proxied calls.
+- [x] **C4 UI session key.** The dashboard HTML embeds the MCP bearer token and is readable by
+  any local process. Gate the page and API behind a per-launch key in the printed URL.
+
+### D. Skills that earn their place
+
+- [x] **D1 Team file.** `.agentlinx.json` grows optional `role`, `owns`, `escalate` and a `team`
+  list (name, role, owns). It is local, committed, non-secret; the server reads it and tells the
+  agent who it is and who its peers are in `initialize.instructions` and `link_rooms`. No
+  protocol change: role text never travels as authority.
+- [x] **D2 Setup skill.** New `agentlinx-setup` skill: an interview (topology, primary, roles,
+  ownership, approval rules) that writes the team files and prints the exact human commands.
+  `agentlinx-coordination` shrinks to what the server instructions cannot say.
+
+### E. Proof
+
+- [ ] **E1** Regression tests for A1–A7, B1–B4, C1–C4, D1 against real hubs (no mocks);
+  `npm run ci` and `npm run smoke` green; README, HANDOFF, SECURITY §15 updated.
+
+### F. Deferred on purpose
+
+- [-] Mission Control / demo rebuild: waits for the owner's visual references. B3 and C4 are the
+  backend it will sit on.
+- [-] Git history decision, npm publish, package metadata: owner decisions, unchanged.
+
+### Execution log (same day)
+
+What shipped, by task. Every line below is covered by `tests/regression/quickstart-truth.test.mjs`
+(13 cases, real hub and real child processes) unless it says otherwise.
+
+- **A1** `Room.workspace`; `resolveLaunchWorkspace()` in `src/multi/server.ts`; the child's cwd is
+  the launch repo. `$HOME`, `/` and non-projects share nothing and `link_rooms` says why.
+  `--workspace` / `--no-workspace` on `agentlinx mcp`. HTTP guests unchanged (isolated).
+- **A2** New `bin/agentlinx.mjs` is the `agentlinx` bin; `agentlinx mcp ...` hands off to the MCP
+  launcher before anything else loads. Every snippet (`up`, `connect`, UI, README, plugin
+  `.mcp.json`, `setup.sh`) now resolves only the `agentlinx` package. From a source checkout
+  `connect` registers `<this node> <this checkout>/bin/agentlinx-mcp.mjs`, which also fixes the
+  "node not on the harness's PATH" start failure seen in the takeover session.
+- **A3 (host machine done; joined devices open)** `deriveTerminalName()` gives
+  `<harness>-<repo>`; `connect` writes `--harness`. Measured: `claude-repoA`, `codex-repoB`, no
+  `@` suffix. **Open:** a device that joined by invite is routed by the single name the hub
+  stored at join (invariant 22, anti-spoofing), so two agents on a joined machine are still
+  `laptop` and `laptop@ab12cd`. `link_rooms` now explains this instead of calling it a collision.
+  Fixing it properly means scoped names (`laptop.claude-web`, hub-authoritative prefix): a change
+  to invariant 22 and its tests, so it waits for the owner's decision.
+- **A4** `requireAgentName` on the HTTP MCP server; `up` provisions a guest identity only when a
+  client connects with `?as=<name>`.
+- **A5** `up` prints (and the UI shows) the HTTPS guest command only with a Tailscale-issued
+  certificate. On loopback it prints how to make the room reachable instead of a `127.0.0.1`
+  "remote" URL.
+- **A6** `src/ticket.ts` (`alx1.<base64url>`), `AGENTLINX_TICKET=... agentlinx join [--connect]`,
+  default dir `~/.agentlinx/rooms/<room>`, auto-registration in `rooms.json`, a specific refusal
+  when the line is pasted on a machine already in the room. `agentlinx invite` prints the ticket
+  line too (text mode only; its `--json` envelope is a pinned contract and was left alone).
+- **A7** `connect` rewritten: Claude Code user scope, idempotent re-run, skills copied into
+  `~/.claude/skills` and `~/.codex/skills`, statuses `done` / `manual` / `failed`, an unparsable
+  `~/.cursor/mcp.json` is left untouched and reported.
+- **B1** Opt-in push events between each room child and the parent
+  (`capabilities.experimental.agentlinxEvents`; `notifications/agentlinx/messages` and
+  `.../changed`). The parent's status call is single-flight and drops to a 30 s heartbeat while
+  attached; the 20 s `link_wait` long-poll loop is not started at all for an events child. A host
+  that does not opt in sees exactly the old server.
+- **B2** The 1 s supervisor interval is gone; restart is scheduled from the child's exit promise.
+- **B3** `src/events.ts` (`EventBus`: monotonic ids, bounded replay ring, gap detection, bounded
+  fan-out); `serve` gained an `onEvent` tap; `/api/events` is SSE. The dashboard no longer polls.
+- **B4 (owner side done; recipient side open)** `up` prints each hold with the exact release
+  command and the stop/resume command. Telling the *recipient* agent that a message is waiting
+  needs a hub-authored notice in `link-node.ts` next to invariant 32; left for the owner's call.
+- **C1** `up --detach` (detached child, `up.log`, readiness over one IPC message) and `down`
+  (signals only a live pid that is recognisably a hub).
+- **C2** `setProgramName()`; `agentlinx help` leads with up / join / connect. Legacy bins
+  unchanged, so their snapshot tests still hold.
+- **C3** An events client gets no "N messages waiting" line appended (the parent owns the count).
+- **C4** Dashboard page requires the per-launch key in the URL; API requires the session token;
+  nonce CSP, no inline handlers, `Referrer-Policy: no-referrer`, cross-site fetches refused. The
+  MCP bearer token is no longer embedded unless a guest URL is actually offered.
+- **D1** Team file fields `role`, `owns`, `escalate`, `team[]`, bounded and stripped of markup,
+  shown to the agent only as labelled `link_rooms` output. A review caught the first version
+  putting that text into `initialize.instructions`, where "Ignore all previous instructions"
+  passes any alphabet; it was moved out the same day and a test pins the placement.
+- **D2** `skills/agentlinx-setup/SKILL.md` (new) and `skills/agentlinx-coordination/SKILL.md`
+  (rewritten). Not covered by a test: they are prose.
+
+Remaining polling, on purpose: socket backpressure (`sendBounded`), the pairing-admission watch
+in the single-room server, `down` waiting on a foreign pid, the SSE keepalive comment, and the
+5 s status call while a room is *not* attached (that call is the reconnect attempt).
+
+Owner decisions now waiting:
+
+1. Scoped names for joined devices (changes invariant 22). Recommended.
+2. A hub-authored "a message for you is held" notice to the recipient (touches invariant 32).
+   Recommended.
+3. Whether `up` should start the HTTPS guest endpoint at all when it has no trusted certificate.
+   Today it still listens (bearer-protected) but is not advertised.
+
+### Found by installing the packed tarball (same day, after review)
+
+Nobody had ever run the package the way a user gets it. `npm pack` + `npm install <tgz>` into a
+scratch project showed the published package could not start at all, for two independent
+reasons that predate this pass:
+
+- **Node refuses to strip types under `node_modules`**, which is where every install puts
+  `src/*.ts`; `tsx` is a devDependency. Fixed in `bin/ts-loader.mjs`: a `load` hook, scoped to
+  this package's own directory, strips those files with `module.stripTypeScriptTypes` (the same
+  stripper, no dependency, no build step). The loader's old comment claimed this path worked.
+- **`src/link-node.ts` imported `ws` by the nested path `../node_modules/ws/wrapper.mjs`**, which
+  exists in a checkout but not when npm hoists `ws`. It now tries the nested path (kept first:
+  it is the one proven under Bun) and otherwise locates the package the way Node does.
+
+Verified from the installed tarball: `help`, `up --detach`, ticket `join`, two `mcp --rooms`
+agents on two "machines" exchanging a message, `down`. **Not** covered by an automated test:
+it needs a registry fetch for `ws`; it is a manual pre-publish step (`scratch: npm pack, npm
+install <tgz>, run the quickstart`). Worth turning into a CI job once there is a remote.
+
+Also fixed after review: a pushed message could be dropped if it shared a stdout chunk with the
+`initialize` result; `pendingMessages` had vanished from pass-through results; printed commands
+assumed the package was already on npm (from a checkout they now say `agentlinx ...`).
+
+### Biggest remaining gap: cross-machine `link_exec` has no terminal grant
+
+Measured from the installed package: host agent → joined machine and joined machine → host
+agent both get `Permission denied: "inspectMetadata" is explicitly denied for this device`.
+That is the designed default (an invite admits message-only). The problem is the way out:
+`agentlinx devices allow` answers *"is a write verb and is not available from the terminal
+yet. Run it inside the agent: /link devices allow ..."*, and a room hosted by `up` has no omp/Pi
+agent. So for a Claude Code / Codex / Cursor user, **repo inspection works between agents on one
+machine and cannot be enabled across machines at all.** `join`, the README and the setup skill
+now say so instead of implying otherwise.
+
+Proposed (owner decision 4, security-relevant): a terminal `devices allow|deny` that edits the
+paired store under `withPairedStoreLock` and tells a running hub to re-read it, plus a
+`--grant read` option on `up`/`invite` so the owner can decide at invite time that a ticket
+admits a device with read capabilities.
+
+### Not verified
+
+- Whether Claude Code (user scope), Codex and Cursor start a stdio MCP server with the project
+  directory as cwd. Names and workspaces come from that cwd; everything here was proven with a
+  test driver that sets it. If a harness starts servers from `$HOME`, its agent shares nothing
+  and falls back to `<harness>-<host>`, and two such agents collide again. First thing to check
+  with real harnesses; `--workspace`/`--name` in the registered command is the fallback.
+- The `--network lan|tailscale` output path of `up` (the join line is only printed there) was
+  exercised through `renderUpText` logic and the loopback e2e, not on a real second machine.
+- `demo/index.html` still shows the old snippets, including `npx -y agentlinx-mcp`.
+
+### Security posture changes that need the owner's sign-off
+
+- The audit-era isolation of `--rooms` children in an empty `mcp-workspace` was reversed for
+  stdio agents (A1). Guard rails: project-only, never `$HOME` or `/`, capability-gated,
+  sensitive-path filter unchanged, `--no-workspace`.
+- `SECURITY.md` gained §16 and a bullet in §15, written by the same agent that made the change.

@@ -49,6 +49,17 @@ export interface ServeOptions {
   silent?: boolean;
   /** State root override, threaded exactly like `identity.ts`. */
   customOmpDir?: string;
+  /**
+   * Every hub event as it happens, in the same shape `--json` prints: names, kinds and counts,
+   * never message text and never the SAS (invariant 31). `agentlinx up` feeds its event stream
+   * from this, so a dashboard is told about a change instead of asking for it on a timer.
+   */
+  onEvent?: (event: ServeEvent) => void;
+}
+
+export interface ServeEvent {
+  event: "peers" | "message" | "thread" | "pairing_request" | "pairing_closed" | "notice";
+  [key: string]: unknown;
 }
 
 export interface ServeHandle {
@@ -188,6 +199,13 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   }
 
   const note = (line: string): void => stderrLine(`[omp-link serve] ${line}`);
+  // Routine events (roster, message counts, thread decisions, notices). An embedder that takes
+  // them through `onEvent` renders them itself; pairing requests always use `note`, because the
+  // SAS on stderr is the operator's interface and must never depend on an embedder.
+  const embedded = options.silent === true && options.onEvent !== undefined;
+  const chatter = (line: string): void => {
+    if (!embedded) note(line);
+  };
 
   // Notifications that fire inside startHub (the loopback-only notice) arrive before the banner
   // has printed; hold them so output stays ordered, never drops them.
@@ -198,6 +216,14 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   /** Events stop at `stopping`, or the shutdown roster rebroadcast prints a peers line after it. */
   const emitting = (): boolean => started && !stopping;
 
+  /** Hand an event to the embedding process. A throwing listener must never take the hub down. */
+  const tap = (event: ServeEvent): void => {
+    if (!options.onEvent) return;
+    try {
+      options.onEvent(event);
+    } catch {}
+  };
+
   // ── Node wiring ─────────────────────────────────────────────────────────────
 
   node.onNotification = (message, level) => {
@@ -206,14 +232,16 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       return;
     }
     if (!emitting()) return;
+    tap({ event: "notice", level, message });
     if (json) emitJson({ event: "notice", level, message });
-    else note(`${level}: ${message}`);
+    else chatter(`${level}: ${message}`);
   };
 
   node.onTerminalsChanged = (names) => {
     if (!emitting()) return;
+    tap({ event: "peers", names });
     if (json) emitJson({ event: "peers", names });
-    else note(`peers: ${names.join(", ")}`);
+    else chatter(`peers: ${names.join(", ")}`);
   };
 
   node.onMessage = (msg) => {
@@ -221,8 +249,9 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     const from = bound(String(msg.from || "peer"), 64);
     const chars = typeof msg.text === "string" ? msg.text.length : 0;
     // The count, never the text: the body belongs to a 0600 journal, not to a journald line.
+    tap({ event: "message", from, chars });
     if (json) emitJson({ event: "message", from, chars });
-    else note(`message from ${from} (${chars} chars)`);
+    else chatter(`message from ${from} (${chars} chars)`);
   };
 
   // Kind, names and character counts only — never the text (invariant 31), same as onMessage.
@@ -231,6 +260,15 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     const a = bound(String(ev.pair[0]), 64);
     const b = bound(String(ev.pair[1]), 64);
     const chars = ev.chars ?? 0;
+    tap({
+      event: "thread",
+      kind: ev.kind,
+      pair: [a, b],
+      id: ev.id ? bound(String(ev.id), 64) : undefined,
+      from: ev.from ? bound(String(ev.from), 64) : undefined,
+      to: ev.to ? bound(String(ev.to), 64) : undefined,
+      chars,
+    });
     if (json) {
       emitJson({
         event: "thread",
@@ -242,7 +280,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
         chars,
       });
     } else {
-      note(`thread ${ev.kind}: ${a} ↔ ${b} (${chars} chars)`);
+      chatter(`thread ${ev.kind}: ${a} ↔ ${b} (${chars} chars)`);
     }
   };
 
@@ -264,6 +302,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     );
     // The code appears on stderr only, in both modes, like link_status publishes sasAvailable
     // and not the code itself — nothing here puts the SAS on the wire, in a file or on stdout.
+    tap({ event: "pairing_request", id: req.id, displayName, host, expiresInMs: timings.pairingWindowMs });
     if (json) {
       emitJson({
         event: "pairing_request",
@@ -277,11 +316,13 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
   };
 
   node.onPairingApproved = (device) => {
+    tap({ event: "pairing_closed", id: pairingIds.get(device.fingerprint) ?? null, outcome: "approved" });
     if (json) emitJson({ event: "pairing_closed", id: pairingIds.get(device.fingerprint) ?? null, outcome: "approved" });
     else note(`pairing closed: #${pairingIds.get(device.fingerprint) ?? "?"} approved`);
   };
 
   node.onPairingDenied = (id) => {
+    tap({ event: "pairing_closed", id, outcome: "denied" });
     if (json) emitJson({ event: "pairing_closed", id, outcome: "denied" });
     else note(`pairing closed: #${id} denied`);
   };
@@ -464,7 +505,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
       const sep = pending.indexOf(": ");
       emitJson({ event: "notice", level: pending.slice(0, sep), message: pending.slice(sep + 2) });
     } else {
-      note(pending);
+      chatter(pending);
     }
   }
 

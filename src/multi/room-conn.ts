@@ -24,6 +24,11 @@ export interface Room {
   dir: string;
   /** The terminal name this server presents in that room. */
   terminalName: string;
+  /**
+   * The directory peers may inspect through `link_exec`: the repo the agent was launched in.
+   * Absent means an empty, isolated directory (remote HTTP guests, or a launch outside a project).
+   */
+  workspace?: string;
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
@@ -93,6 +98,8 @@ export interface LinkRuntime {
 export interface LinkHooks {
   onMessages(room: Room, msgs: LinkMessage[]): void;
   onRoster(room: Room, names: string[]): void;
+  /** Phase, detail or roster changed. Fired only on a real change, never per poll. */
+  onChange?(room: Room): void;
   log(message: string): void;
 }
 
@@ -114,7 +121,18 @@ const LOG_CAP_BYTES = 512 * 1024;
 const POLL_ATTACHED_MS = 1000;
 const POLL_WITH_WAIT_MS = 5000;
 const POLL_DETACHED_MS = 5000;
+/**
+ * With push events the child tells us when anything changes, so the status call is no longer how
+ * news arrives. It survives only as a heartbeat that notices a child which is alive but wedged.
+ */
+const HEARTBEAT_WITH_EVENTS_MS = 30_000;
 const WAIT_SEC = 20;
+
+// Mirrors the constants in `src/mcp-server.ts`. Kept as literals so this module never imports the
+// link core: the whole point of a child per room is that the parent holds none of its state.
+const EVENTS_CAPABILITY = "agentlinxEvents";
+const EVENT_MESSAGES = "notifications/agentlinx/messages";
+const EVENT_CHANGED = "notifications/agentlinx/changed";
 
 export type LinkPhase = "starting" | "attached" | "detached" | "dead";
 
@@ -124,7 +142,13 @@ export class LinkConn {
   phase: LinkPhase = "starting";
   detail = "Starting the link connection.";
   roster: string[] = [];
+  /** The name the hub actually routes this agent by (differs from `name` after a collision). */
+  routedAs = "";
   hasWait = false;
+  /** The child accepted the push-events capability: messages and changes arrive as notifications. */
+  hasEvents = false;
+  /** Was attached at least once in this child's life (decides whether backoff may reset). */
+  everAttached = false;
   /** The child's own tools/list, kept so the multi-room server can pass the other tools through. */
   tools: Record<string, unknown>[] = [];
   startedAt = Date.now();
@@ -138,6 +162,9 @@ export class LinkConn {
   private running = true;
   private ready: Promise<void>;
   private wake: (() => void) | null = null;
+  private statusInFlight: Promise<void> | null = null;
+  private statusQueued = false;
+  private lastSignature = "";
   private exited: Promise<void>;
   private markExited: () => void = () => {};
   private readonly runtime: LinkRuntime;
@@ -174,6 +201,16 @@ export class LinkConn {
     return this.phase === "attached";
   }
 
+  /** Resolves when this connection is dead for good (child exited, or it never started). */
+  whenExited(): Promise<void> {
+    return this.exited;
+  }
+
+  /** Where peers' `link_exec` lands for this connection: the launch repo, or an empty directory. */
+  get workspaceDir(): string {
+    return this.room.workspace ?? path.join(this.room.dir, "mcp-workspace");
+  }
+
   private openLog(): number | "ignore" {
     try {
       fs.mkdirSync(this.runtime.logDir, { recursive: true, mode: 0o700 });
@@ -201,11 +238,15 @@ export class LinkConn {
       this.onExit();
       return;
     }
-    // Isolate child cwd in an empty workspace subdir so LinkNode never registers the private state dir itself.
-    const childWorkspace = path.join(this.room.dir, "mcp-workspace");
-    try {
-      fs.mkdirSync(childWorkspace, { recursive: true, mode: 0o700 });
-    } catch {}
+    // The child's cwd is the workspace its LinkNode registers for `link_exec`. With a workspace
+    // that is the repo the agent was launched in; without one it is an empty directory, so the
+    // private state dir itself is never what a peer inspects.
+    const childWorkspace = this.workspaceDir;
+    if (this.room.workspace === undefined) {
+      try {
+        fs.mkdirSync(childWorkspace, { recursive: true, mode: 0o700 });
+      } catch {}
+    }
     const logFd = this.openLog();
     const child = spawn(
       this.runtime.command,
@@ -237,7 +278,7 @@ export class LinkConn {
       "initialize",
       {
         protocolVersion: "2025-06-18",
-        capabilities: {},
+        capabilities: { experimental: { [EVENTS_CAPABILITY]: {} } },
         clientInfo: { name: "agentlinx-multi", version: this.runtime.version },
       },
       20_000,
@@ -248,6 +289,8 @@ export class LinkConn {
       this.stop();
       return;
     }
+    const caps = isRecord(init.result.capabilities) ? init.result.capabilities : {};
+    this.hasEvents = isRecord(caps.experimental) && isRecord(caps.experimental[EVENTS_CAPABILITY]);
     this.notify("notifications/initialized");
     const list = await this.request("tools/list", {}, 10_000);
     const tools = isRecord(list.result) && Array.isArray(list.result.tools) ? list.result.tools : [];
@@ -255,7 +298,9 @@ export class LinkConn {
     this.hasWait = tools.some((t) => isRecord(t) && t.name === "link_wait");
     await this.pollStatus();
     void this.statusLoop();
-    if (this.hasWait) void this.waitLoop();
+    // With push events the child hands messages over as they arrive; the long-poll is the
+    // fallback for a child that predates them.
+    if (this.hasWait && !this.hasEvents) void this.waitLoop();
   }
 
   private onExit(): void {
@@ -269,6 +314,7 @@ export class LinkConn {
     }
     this.pending.clear();
     this.wake?.();
+    this.hooks.onChange?.(this.room);
     this.markExited();
   }
 
@@ -292,12 +338,27 @@ export class LinkConn {
       }
       if (!isRecord(frame)) continue;
       const id = num(frame.id);
-      if (id === undefined) continue;
+      if (id === undefined) {
+        this.onNotification(frame);
+        continue;
+      }
       const p = this.pending.get(id);
       if (!p) continue;
       this.pending.delete(id);
       clearTimeout(p.timer);
       p.resolve(frame);
+    }
+  }
+
+  /** A push from the child. Unknown methods are ignored, as JSON-RPC requires. */
+  private onNotification(frame: Record<string, unknown>): void {
+    // Not gated on `hasEvents`: a child sends these only if it agreed to, and its first push can
+    // share a stdout chunk with the `initialize` result that sets the flag.
+    if (this.phase === "dead") return;
+    if (frame.method === EVENT_MESSAGES) {
+      this.takeMessages(isRecord(frame.params) ? frame.params : undefined);
+    } else if (frame.method === EVENT_CHANGED) {
+      void this.pollStatus();
     }
   }
 
@@ -361,24 +422,49 @@ export class LinkConn {
     if (msgs.length > 0) this.hooks.onMessages(this.room, msgs);
   }
 
-  /** One `link_status`: phase, roster, and any messages waiting in the child. */
-  async pollStatus(): Promise<void> {
+  /**
+   * One `link_status`: phase, roster, and any messages waiting in the child.
+   *
+   * Single-flight: a burst of change events (five peers joining at once) costs one call in flight
+   * plus at most one more after it, never one call per event.
+   */
+  pollStatus(): Promise<void> {
+    if (this.statusInFlight) {
+      this.statusQueued = true;
+      return this.statusInFlight;
+    }
+    const run = async (): Promise<void> => {
+      do {
+        this.statusQueued = false;
+        await this.pollStatusOnce();
+      } while (this.statusQueued && this.phase !== "dead");
+    };
+    this.statusInFlight = run().finally(() => {
+      this.statusInFlight = null;
+    });
+    return this.statusInFlight;
+  }
+
+  private async pollStatusOnce(): Promise<void> {
     const r = await this.callTool("link_status", {}, 20_000);
     if (this.phase === "dead") return;
     this.lastStatusAt = Date.now();
     if (r.failure) {
       this.phase = "detached";
       this.detail = r.failure;
+      this.noteChange();
       return;
     }
     const d = r.data;
     if (!d) {
       this.phase = "detached";
       this.detail = r.text.slice(0, 400) || "link_status returned no data";
+      this.noteChange();
       return;
     }
     const usable = d.usable === true;
     this.phase = usable ? "attached" : "detached";
+    if (usable) this.everAttached = true;
     const attach = isRecord(d.attach) ? d.attach : {};
     this.detail = usable
       ? ""
@@ -386,8 +472,18 @@ export class LinkConn {
     const peers = Array.isArray(d.peers) ? d.peers : [];
     const names = peers.map((p) => (isRecord(p) ? (str(p.name) ?? "") : "")).filter((n) => n.length > 0);
     this.roster = names;
+    this.routedAs = str(d.routedAs) ?? str(d.terminalName) ?? this.name;
     this.hooks.onRoster(this.room, names);
     this.takeMessages(d);
+    this.noteChange();
+  }
+
+  /** Tell the owner something observable changed, once per change. */
+  private noteChange(): void {
+    const signature = `${this.phase}\u0000${this.detail}\u0000${this.routedAs}\u0000${this.roster.join("\u0001")}`;
+    if (signature === this.lastSignature) return;
+    this.lastSignature = signature;
+    this.hooks.onChange?.(this.room);
   }
 
   private async pause(ms: number): Promise<void> {
@@ -406,7 +502,12 @@ export class LinkConn {
 
   private async statusLoop(): Promise<void> {
     while (this.running) {
-      const ms = !this.attached ? POLL_DETACHED_MS : this.hasWait ? POLL_WITH_WAIT_MS : POLL_ATTACHED_MS;
+      // Not attached: this call is also what retries the attach, so it keeps its short period.
+      const ms = !this.attached
+        ? POLL_DETACHED_MS
+        : this.hasEvents
+          ? HEARTBEAT_WITH_EVENTS_MS
+          : this.hasWait ? POLL_WITH_WAIT_MS : POLL_ATTACHED_MS;
       await this.pause(ms);
       if (!this.running) break;
       await this.pollStatus();

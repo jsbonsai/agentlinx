@@ -32,12 +32,20 @@ Streamable HTTPS / HTTP MCP endpoint (for remote/HTTP MCP hosts):
   agentlinx-mcp --https [--port 47910] [--host 127.0.0.1] --room lab=~/.agentlinx/rooms/lab [--token <secret>]
   agentlinx-mcp --http  [--port 47910] --room lab=~/.agentlinx/rooms/lab   (loopback only)
 
+A stdio agent shares the directory it was launched in with peers that hold a read capability,
+when that directory is a project (.git or .agentlinx.json) and not your home directory. Its
+default name is <harness>-<repo>.
+
 Rooms file:
   {"terminalName": "claude-laptop",
    "rooms": [{"name": "lab", "dir": "~/.agentlinx/rooms/lab"},
              {"name": "work", "dir": "~/.agentlinx/rooms/work", "terminalName": "claude-work"}]}
 
 Options:
+  --name <name>       Name peers reach this agent by (default: <harness>-<repo>)
+  --harness <id>      Which host runs this agent (claude, codex, cursor...); used in the default name
+  --workspace <dir>   Share this directory with peers instead of the launch directory
+  --no-workspace      Share nothing: peers cannot inspect this agent's files
   --https             Serve Streamable HTTP MCP over TLS 1.3 (default port 47910, 127.0.0.1)
   --http              Serve Streamable HTTP MCP without TLS (loopback only)
   --host <addr>       Bind address for --https/--http (default 127.0.0.1)
@@ -72,6 +80,9 @@ const single = [];
 const unknownFlags = [];
 let name;
 let singleDir;
+let workspaceArg;
+let noWorkspace = false;
+let harness;
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
   if (arg === "-h" || arg === "--help") {
@@ -139,6 +150,18 @@ for (let i = 0; i < argv.length; i++) {
     i++;
     continue;
   }
+  if (arg === "--no-workspace") {
+    noWorkspace = true;
+    continue;
+  }
+  if (arg === "--workspace" || arg === "--harness") {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("-")) fail(`${arg} needs a value`);
+    if (arg === "--workspace") workspaceArg = next;
+    else harness = next.trim().toLowerCase();
+    i++;
+    continue;
+  }
   if (arg === "--name") {
     const next = argv[i + 1];
     if (next === undefined || next.startsWith("-")) fail("--name needs a value");
@@ -166,12 +189,23 @@ if (!multi && !httpMode) {
 } else {
   if (unknownFlags.length > 0) fail(`unknown option "${unknownFlags[0]}". Run agentlinx-mcp --help.`);
   if (multi && singleDir) fail("--omp-dir/--dir is for one room; with several, give each room its dir");
-  const { loadRooms, loadRepoPreconfig, applyRepoPreconfig, startMultiServer } = await loadTypeScript(
+  if (httpMode && (workspaceArg || noWorkspace || harness)) {
+    fail("--workspace, --no-workspace and --harness apply to a stdio agent, not to --https/--http");
+  }
+  const {
+    loadRooms, loadRepoPreconfig, applyRepoPreconfig, startMultiServer, resolveLaunchWorkspace, deriveTerminalName,
+  } = await loadTypeScript(
     new URL("../src/multi/server.ts", import.meta.url).href,
     "agentlinx-mcp",
   );
   const { hostname } = await import("node:os");
-  const fallback = name ?? `${hostname().split(".")[0].replace(/[^A-Za-z0-9._-]/g, "-") || "agent"}-mcp`;
+  // A stdio agent sits in a repo: that repo is what peers inspect, and what the agent is named
+  // after. An HTTP endpoint serves remote guests and has neither.
+  const launch = httpMode
+    ? { reason: "remote guests share no workspace" }
+    : resolveLaunchWorkspace(process.cwd(), workspaceArg, noWorkspace);
+  if (workspaceArg && !launch.dir) fail(launch.reason);
+  const fallback = name ?? deriveTerminalName(httpMode ? undefined : harness, launch.dir, hostname());
   const effectivePairs = (!multi && httpMode)
     ? [`default=${singleDir || process.env.AGENTLINX_DIR || process.env.OMP_DIR || join(homedir(), ".agentlinx")}`]
     : pairs;
@@ -181,10 +215,12 @@ if (!multi && !httpMode) {
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
+  const team = httpMode ? null : loadRepoPreconfig(launch.dir ?? process.cwd());
   if (roomsFile && pairs.length === 0) {
-    config = applyRepoPreconfig(config, loadRepoPreconfig(process.cwd()), Boolean(name));
+    config = applyRepoPreconfig(config, team, Boolean(name));
   }
   if (name) for (const room of config.rooms) room.terminalName = name;
+  if (launch.dir) for (const room of config.rooms) room.workspace = launch.dir;
   const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   const logDir = join(stateHome, "agentlinx", "logs");
   const childScript = fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url));
@@ -233,6 +269,6 @@ if (!multi && !httpMode) {
       fail(err instanceof Error ? err.message : String(err));
     }
   } else {
-    startMultiServer({ rooms: config.rooms, childScript, logDir });
+    startMultiServer({ rooms: config.rooms, childScript, logDir, team, workspaceNote: launch.reason });
   }
 }

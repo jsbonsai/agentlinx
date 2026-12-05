@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getVersion } from "./command-registry.mjs";
 import { saveConfig, type NetworkMode } from "./config.js";
 import { DEFAULT_PORT, hubAdvertisedHost } from "./discovery.js";
@@ -24,7 +25,9 @@ import {
   savePairedDevice,
 } from "./identity.js";
 import { DEFAULT_HTTP_MCP_PORT, startHttpMcpServer, type HttpMcpHandle } from "./multi/http.js";
-import { startServe, type ServeHandle } from "./serve.js";
+import { EventBus } from "./events.js";
+import { startServe, type ServeEvent, type ServeHandle } from "./serve.js";
+import { encodeJoinTicket } from "./ticket.js";
 import { tryTailscaleCert } from "./tls.js";
 import { startUpUi, type UpUiHandle } from "./up-ui.js";
 
@@ -48,18 +51,90 @@ export interface UpOptions {
   /** Port for the localhost Mission Control dashboard (default 47980; 0 for ephemeral). */
   uiPort?: number;
   json?: boolean;
+  /** Print nothing; the caller renders `handle.info` itself (a detached launch, a test). */
+  quiet?: boolean;
   childScript: string;
+}
+
+/** Everything a caller needs to tell a human (or a script) how to use the room that just came up. */
+export interface UpInfo {
+  ok: true;
+  event: "up";
+  version: string;
+  room: string;
+  roomId: string;
+  stateDir: string;
+  roomsFile: string;
+  pid: number;
+  hub: { endpoint: string; port: number; bindHost: string; networkMode: string; listen: string[]; fingerprint: string; loopbackOnly: boolean };
+  mcp: { url: string; port: number; protocol: string; token: string; fingerprint: string | null; tailscaleTrustedCert: boolean; leastPrivilegeTools: string[] };
+  ui: { url: string; port: number } | null;
+  invite: { code: string; expiresAt: number; joinCommand: string; ticket: string; joinLine: string };
+  snippets: { localConnect: string; localStdio: string; remoteHttps: string | null; remotePeer: string };
 }
 
 export interface UpHandle {
   serve: ServeHandle;
   httpMcp: HttpMcpHandle;
   ui: UpUiHandle | null;
+  /** Hub events as they happen (names, kinds, counts; never message text). */
+  events: EventBus<ServeEvent>;
+  info: UpInfo;
   room: string;
   stateDir: string;
   endpoint: string;
   stop(reason?: string): Promise<void>;
   done: Promise<number>;
+}
+
+/**
+ * How a printed command should invoke this CLI. From an installed package that is
+ * `npx -y agentlinx`. From a source checkout the package may not be on npm at all, so a printed
+ * `npx` line would fail on first paste; `./setup.sh` puts `agentlinx` on PATH, so name that.
+ */
+export function cliInvocation(): string {
+  const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  return fs.existsSync(path.join(root, ".git")) ? "agentlinx" : "npx -y agentlinx";
+}
+
+/** The human-facing text for a room that just came up. One place, so detached and attached launches read the same. */
+export function renderUpText(info: UpInfo): string {
+  const reach = info.hub.loopbackOnly
+    ? "this machine only"
+    : `${info.hub.networkMode} (${info.hub.listen.join(", ")})`;
+  const lines = [
+    `AgentLinx v${info.version} — room "${info.room}" is up`,
+    `  hub    ${info.hub.endpoint}   reach: ${reach}`,
+    ...(info.ui ? [`  ui     ${info.ui.url}`] : []),
+    "",
+    "Agents on this machine (Claude Code, Codex, Cursor) — run once, works in every repo:",
+    `  ${info.snippets.localConnect}`,
+    "",
+  ];
+  if (info.hub.loopbackOnly) {
+    lines.push(
+      "Other machines cannot reach this room yet. Restart with:",
+      "  agentlinx up --network tailscale     (or --network lan)",
+      "",
+    );
+  } else {
+    lines.push(
+      "Another machine — paste this one line there (single use, valid 5 minutes):",
+      `  ${info.invite.joinLine}`,
+      "",
+      ...(info.invite.joinLine.includes(" npx ")
+        ? []
+        : ["  (source checkout: that machine needs AgentLinx installed too: clone, ./setup.sh)", ""]),
+    );
+    if (info.snippets.remoteHttps) {
+      lines.push(
+        "Or a chat-only guest with nothing to install (cannot read repos or send files):",
+        `  ${info.snippets.remoteHttps}`,
+        "",
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 function registerRoomInFile(roomsFile: string, roomName: string, stateDir: string): void {
@@ -153,6 +228,19 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     : path.join(os.homedir(), ".agentlinx", "rooms", room);
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
+  const events = new EventBus<ServeEvent>();
+  const narrate = options.json !== true && options.quiet !== true;
+  const say = (line: string): void => {
+    if (!narrate) return;
+    try {
+      process.stderr.write(`[agentlinx] ${line}\n`);
+    } catch {}
+  };
+
+  // Declared before the hub starts: its first events can fire while `startServe` is still awaited.
+  let ui: UpUiHandle | null = null;
+  let hubName = "";
+
   const serve = await startServe({
     room,
     networkMode: options.networkMode,
@@ -162,20 +250,39 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     allowAnyInterface: options.allowAnyInterface,
     customOmpDir: stateDir,
     silent: true,
+    onEvent: (event) => {
+      events.publish(event);
+      // The owner's view of the room, in plain words. Names and counts only (invariant 31).
+      if (event.event === "peers" && Array.isArray(event.names)) {
+        const others = (event.names as unknown[]).filter((n) => n !== hubName);
+        say(others.length === 0 ? "no agents connected" : `online: ${others.join(", ")}`);
+      } else if (event.event === "thread" && event.kind === "held") {
+        say(
+          `held for you: ${String(event.from)} → ${String(event.to)} (${String(event.chars)} chars). `
+          + `Deliver it: AGENTLINX_DIR=${stateDir} agentlinx release ${String(event.id)}`
+          + (ui ? `  (or click Release in ${ui.url})` : ""),
+        );
+      } else if (event.event === "thread" && event.kind === "stopped") {
+        say(`thread stopped: ${(event.pair as string[]).join(" ↔ ")}. Resume: AGENTLINX_DIR=${stateDir} agentlinx resume ${(event.pair as string[]).join(" ")}`);
+      }
+    },
   });
 
+  hubName = serve.node.terminalName;
   const hostIp = hubAdvertisedHost(serve.node);
   const endpoint = `${hostIp}:${serve.node.port}`;
   const mcpHost = serve.node.bindHost === "0.0.0.0" || serve.node.bindHost === "::" ? hostIp : serve.node.bindHost;
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   const logDir = path.join(stateHome, "agentlinx", "logs");
-  const defaultGuestDir = provisionHttpGuestState(stateDir, room, serve.node, "orchestrator");
   const tsCert = serve.node.networkMode === "tailscale" ? tryTailscaleCert(stateDir) : null;
 
   let httpMcp: HttpMcpHandle;
   try {
     httpMcp = await startHttpMcpServer({
-      rooms: [{ name: room, dir: defaultGuestDir, terminalName: "orchestrator" }],
+      // No guest exists until a client names itself with ?as=<name>: the room never lists a peer
+      // nobody is behind. This entry only labels the endpoint; it is never attached.
+      rooms: [{ name: room, dir: path.join(stateDir, "http-guests", ".none"), terminalName: "guest" }],
+      requireAgentName: true,
       provisionAgentRooms: (agentName) => [
         { name: room, dir: provisionHttpGuestState(stateDir, room, serve.node, agentName), terminalName: agentName },
       ],
@@ -191,6 +298,9 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       tlsCertPath: tsCert?.certPath,
       tlsKeyPath: tsCert?.keyPath,
       tlsIdentityDir: stateDir,
+      log: (m) => {
+        if (/error/i.test(m)) say(m);
+      },
     });
   } catch (err) {
     await serve.stop("mcp_start_failed");
@@ -198,15 +308,21 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   }
 
   const publicMcpUrl = tsCert ? `https://${tsCert.dnsName}:${httpMcp.port}/mcp` : httpMcp.url;
-  let ui: UpUiHandle | null = null;
+  // A remote MCP host verifies the certificate like a browser does. The device certificate is
+  // pinned by AgentLinx peers but trusted by no CA, so the guest URL is only offered when the
+  // endpoint carries a certificate a stock client accepts.
+  const remoteHttpsSnippet = tsCert
+    ? `claude mcp add --transport http agentlinx "${publicMcpUrl}?as=guest-1" --header "Authorization: Bearer ${httpMcp.token}"`
+    : null;
   if (options.ui === true) {
     try {
       ui = await startUpUi({
         node: serve.node,
         room,
         endpoint,
-        mcpUrl: publicMcpUrl,
-        mcpToken: httpMcp.token,
+        events,
+        guestSnippet: remoteHttpsSnippet,
+        cli: cliInvocation(),
         port: options.uiPort,
       });
     } catch (err) {
@@ -220,78 +336,52 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agentlinx", "rooms.json");
   registerRoomInFile(roomsFile, room, stateDir);
   const invite = createInvite(serve.node.identity, { expiresInMs: 5 * 60_000, endpoint });
+  const fingerprint = serve.node.identity.fingerprint;
+  const ticket = encodeJoinTicket({ endpoint, fingerprint, code: invite.secret, room });
+  const cli = cliInvocation();
+  const joinLine = `AGENTLINX_TICKET=${ticket} ${cli} join --connect`;
   const joinCommand =
-    `AGENTLINX_INVITE_CODE=${invite.secret} npx -y agentlinx join ${endpoint} - ${serve.node.identity.fingerprint} --omp-dir ~/.agentlinx/rooms/${room} --room ${room}`;
-  const localStdioSnippet = `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`;
-  const remoteHttpsSnippet =
-    `claude mcp add --transport http agentlinx "${publicMcpUrl}?as=agent-2" --header "Authorization: Bearer ${httpMcp.token}"`;
-  if (options.json === true) {
-    process.stdout.write(
-      `${JSON.stringify({
-        ok: true,
-        event: "up",
-        version: getVersion(),
-        room,
-        roomId: serve.node.roomId,
-        stateDir,
-        roomsFile,
-        hub: {
-          endpoint,
-          port: serve.node.port,
-          bindHost: serve.node.bindHost,
-          networkMode: serve.node.networkMode,
-          listen: serve.node.listenAddresses(),
-          fingerprint: serve.node.identity.fingerprint,
-        },
-        mcp: {
-          url: publicMcpUrl,
-          port: httpMcp.port,
-          protocol: httpMcp.protocol,
-          token: httpMcp.token,
-          fingerprint: httpMcp.fingerprint,
-          tailscaleTrustedCert: tsCert !== null,
-          leastPrivilegeTools: [...HTTP_GUEST_PASS_THROUGH],
-        },
-        ui: ui ? { url: ui.url, port: ui.port } : null,
-        invite: {
-          code: invite.secret,
-          expiresAt: invite.expiresAt,
-          joinCommand,
-        },
-        snippets: {
-          localStdio: localStdioSnippet,
-          remoteHttps: remoteHttpsSnippet,
-          remotePeer: joinCommand,
-        },
-      })}\n`,
-    );
-  } else {
-    const reachNote = serve.node.bindPlan.loopbackOnly
-      ? "loopback only (add --network lan or --network tailscale for other machines)"
-      : `${serve.node.networkMode} (${serve.node.listenAddresses().join(", ")})`;
-    process.stdout.write(
-      [
-        `AgentLinx v${getVersion()} — room "${room}" is UP`,
-        `  Hub (mTLS) : wss://${endpoint}  [${reachNote}, TLS 1.3 + hybrid PQ]`,
-        `  MCP (HTTPS): ${publicMcpUrl}  [${tsCert ? "Tailscale Let's Encrypt cert" : "TLS 1.3 + Bearer auth"}, chat-only guest]`,
-        ...(ui ? [`  Mission UI : ${ui.url}  [localhost dashboard]`] : []),
-        `  State dir  : ${stateDir}`,
-        "",
-        "1) Connect an agent on THIS machine (Claude Code / Codex / `agentlinx connect --apply`):",
-        `   ${localStdioSnippet}`,
-        `   codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms`,
-        "",
-        "2) Quick remote agent (zero install — chat & coordination via HTTPS MCP):",
-        `   ${remoteHttpsSnippet}`,
-        "   (change ?as=agent-2 to any unique name per remote agent)",
-        "",
-        "3) Full remote peer (adds zero-token link_exec repo inspection & file transfer; 5 min invite):",
-        `   ${joinCommand}`,
-        "",
-        "Press Ctrl-C to stop.",
-        "",
-      ].join("\n"),
-    );
+    `AGENTLINX_INVITE_CODE=${invite.secret} npx -y agentlinx join ${endpoint} - ${fingerprint} --omp-dir ~/.agentlinx/rooms/${room} --room ${room}`;
+
+  const info: UpInfo = {
+    ok: true,
+    event: "up",
+    version: getVersion(),
+    room,
+    roomId: serve.node.roomId,
+    stateDir,
+    roomsFile,
+    pid: process.pid,
+    hub: {
+      endpoint,
+      port: serve.node.port,
+      bindHost: serve.node.bindHost,
+      networkMode: serve.node.networkMode,
+      listen: serve.node.listenAddresses(),
+      fingerprint,
+      loopbackOnly: serve.node.bindPlan.loopbackOnly === true,
+    },
+    mcp: {
+      url: publicMcpUrl,
+      port: httpMcp.port,
+      protocol: httpMcp.protocol,
+      token: httpMcp.token,
+      fingerprint: httpMcp.fingerprint,
+      tailscaleTrustedCert: tsCert !== null,
+      leastPrivilegeTools: [...HTTP_GUEST_PASS_THROUGH],
+    },
+    ui: ui ? { url: ui.url, port: ui.port } : null,
+    invite: { code: invite.secret, expiresAt: invite.expiresAt, joinCommand, ticket, joinLine },
+    snippets: {
+      localConnect: `${cli} connect --apply`,
+      localStdio: "claude mcp add --scope user agentlinx -- npx -y agentlinx mcp --rooms --harness claude",
+      remoteHttps: remoteHttpsSnippet,
+      remotePeer: joinLine,
+    },
+  };
+
+  if (options.quiet !== true) {
+    process.stdout.write(options.json === true ? `${JSON.stringify(info)}\n` : `${renderUpText(info)}Ctrl-C stops the room.\n\n`);
   }
 
   let stopped = false;
@@ -301,6 +391,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     await ui?.stop().catch(() => {});
     await httpMcp.stop().catch(() => {});
     await serve.stop(reason);
+    events.close();
   }
 
   const done = serve.done.then(async (code) => {
@@ -308,9 +399,10 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       stopped = true;
       await ui?.stop().catch(() => {});
       await httpMcp.stop().catch(() => {});
+      events.close();
     }
     return code;
   });
 
-  return { serve, httpMcp, ui, room, stateDir, endpoint, stop, done };
+  return { serve, httpMcp, ui, events, info, room, stateDir, endpoint, stop, done };
 }

@@ -6,7 +6,7 @@
   "author": "jsbonsai",
   "license": "MIT",
   "bin": {
-    "agentlinx": "bin/omp-link.mjs",
+    "agentlinx": "bin/agentlinx.mjs",
     "agentlinx-mcp": "bin/agentlinx-mcp.mjs",
     "omp-link": "bin/omp-link.mjs",
     "pi-link": "bin/pi-link.mjs",

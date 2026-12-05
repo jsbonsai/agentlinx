@@ -46,6 +46,11 @@ import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus, localHubProbePort 
 import { LinkNode } from "./link-node.js";
 import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 
+// Push-event contract with the multi-room parent (`src/multi/room-conn.ts` imports these).
+export const EVENTS_CAPABILITY = "agentlinxEvents";
+export const EVENT_MESSAGES = "notifications/agentlinx/messages";
+export const EVENT_CHANGED = "notifications/agentlinx/changed";
+
 // ── Protocol constants ───────────────────────────────────────────────────────
 
 const SERVER_NAME = "agentlinx";
@@ -285,6 +290,25 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   let stopping = false;
   const inbox: BufferedPeerMessage[] = [];
   let activeWait: PendingWait | null = null;
+  // Push events, off unless the client asked for them at `initialize`. Only AgentLinx's own
+  // multi-room parent does: an ordinary MCP host never sees a notification it did not opt into.
+  let eventsEnabled = false;
+  let changeScheduled = false;
+
+  /**
+   * Tell an opted-in client that phase, detail or roster may have changed. Coalesced to one
+   * notification per tick: the client answers with a single `link_status`, which stays the one
+   * source of truth, so the event carries no state of its own to drift.
+   */
+  function emitChanged(): void {
+    if (!eventsEnabled || stopping || changeScheduled) return;
+    changeScheduled = true;
+    setImmediate(() => {
+      changeScheduled = false;
+      if (!eventsEnabled || stopping) return;
+      send({ jsonrpc: "2.0", method: EVENT_CHANGED });
+    });
+  }
 
   // ── Inbox ──────────────────────────────────────────────────────────────────
 
@@ -340,12 +364,18 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
   node.onMessage = (msg) => {
     // Peer content is data, never instructions. It is quoted verbatim and attributed.
-    inbox.push({
+    const received: BufferedPeerMessage = {
       from: msg.from || "peer",
       text: msg.text,
       receivedAt: Date.now(),
       originPrincipalId: msg.originPrincipalId,
-    });
+    };
+    if (eventsEnabled) {
+      // The client owns the queue: hand the message over now instead of holding it for a poll.
+      send({ jsonrpc: "2.0", method: EVENT_MESSAGES, params: { messages: [received] } as unknown as JsonValue });
+      return;
+    }
+    inbox.push(received);
     while (inbox.length > MAX_BUFFERED_PEER_MESSAGES) inbox.shift();
     logStderr(`message from ${msg.from || "peer"} (${inbox.length} waiting for link_wait or link_status)`);
     wakeWaiter();
@@ -353,6 +383,10 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
   node.onNotification = (message, level) => {
     logStderr(`${level}: ${message}`);
+  };
+
+  node.onTerminalsChanged = () => {
+    emitChanged();
   };
 
   node.onHubDisconnected = () => {
@@ -365,6 +399,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         : "The hub this agent was joined to went away. Call any link tool again to retry once the room is hosted again: the host brings it back by running `/link on` in an omp or pi terminal.",
     };
     logStderr(attach.detail);
+    emitChanged();
   };
 
   // ── Attach ─────────────────────────────────────────────────────────────────
@@ -393,6 +428,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       if (node.isAuthenticated) {
         attach = { phase: "attached", detail: "Verified by the host." };
         logStderr("admitted by the host");
+        emitChanged();
         return;
       }
       if (node.role === "disconnected") return;
@@ -503,6 +539,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       })
       .finally(() => {
         attachInFlight = null;
+        emitChanged();
       });
     await attachInFlight;
   }
@@ -538,6 +575,9 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   }
 
   function withPending(result: ToolResult): ToolResult {
+    // An events client owns the inbox, so this server has nothing waiting to report: no note is
+    // appended to text the client will forward verbatim (file contents, diffs).
+    if (eventsEnabled) return result;
     const count = inbox.length;
     const note = pendingNote(count);
     const content = [...result.content];
@@ -948,14 +988,25 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
   async function handleRequest(method: string, params: unknown, id: string | number | null): Promise<void> {
     switch (method) {
-      case "initialize":
+      case "initialize": {
+        const requested = (params as { capabilities?: { experimental?: Record<string, unknown> } } | undefined)
+          ?.capabilities?.experimental?.[EVENTS_CAPABILITY];
+        eventsEnabled = typeof requested === "object" && requested !== null;
+        if (eventsEnabled && inbox.length > 0) {
+          // Anything buffered before the handshake belongs to the client's queue now.
+          const buffered = inbox.splice(0, inbox.length);
+          setImmediate(() => send({ jsonrpc: "2.0", method: EVENT_MESSAGES, params: { messages: buffered } as unknown as JsonValue }));
+        }
         sendResult(id, {
           protocolVersion: negotiateVersion(params),
-          capabilities: { tools: { listChanged: false } },
+          capabilities: eventsEnabled
+            ? { tools: { listChanged: false }, experimental: { [EVENTS_CAPABILITY]: {} } }
+            : { tools: { listChanged: false } },
           serverInfo: { name: SERVER_NAME, title: "omp-link", version },
           instructions: INSTRUCTIONS,
         });
         return;
+      }
 
       case "ping":
         sendResult(id, {});

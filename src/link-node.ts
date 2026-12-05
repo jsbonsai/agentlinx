@@ -2,6 +2,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -12,8 +14,16 @@ import { exec } from "node:child_process";
 // an agent inside omp could never complete the mutual-TLS handshake. Node resolves the same file.
 // The types still come from the "ws" package (type-only, erased at run time).
 import type { WebSocket as WsWebSocket, WebSocketServer as WsWebSocketServer } from "ws";
-// @ts-ignore -- wrapper.mjs ships no type declarations; the types are the "ws" ones above.
-import * as realWs from "../node_modules/ws/wrapper.mjs";
+// Where that file is depends on how this package was installed: nested beside these sources in a
+// checkout (and under omp), hoisted to a parent `node_modules` when installed with npm or run by
+// npx. The nested path is tried first because it is the one proven under Bun; otherwise the
+// package is located the way Node itself would, and its wrapper is loaded by path all the same.
+const realWs: unknown = await (async () => {
+  const nested = new URL("../node_modules/ws/wrapper.mjs", import.meta.url);
+  if (fs.existsSync(fileURLToPath(nested))) return import(nested.href);
+  const main = createRequire(import.meta.url).resolve("ws");
+  return import(pathToFileURL(path.join(path.dirname(main), "wrapper.mjs")).href);
+})();
 const WebSocketServer = (realWs as unknown as { WebSocketServer: typeof WsWebSocketServer }).WebSocketServer;
 type WebSocketServer = WsWebSocketServer;
 const WebSocket = (realWs as unknown as { WebSocket: typeof WsWebSocket }).WebSocket;

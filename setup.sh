@@ -114,14 +114,14 @@ cd "$REPO_DIR"
 npm install --silent
 
 # 4. Ensure CLI launchers are executable
-chmod +x "$REPO_DIR/bin/omp-link.mjs" "$REPO_DIR/bin/pi-link.mjs" "$REPO_DIR/bin/agentlinx-mcp.mjs"
+chmod +x "$REPO_DIR/bin/agentlinx.mjs" "$REPO_DIR/bin/omp-link.mjs" "$REPO_DIR/bin/pi-link.mjs" "$REPO_DIR/bin/agentlinx-mcp.mjs"
 if [[ -f "$REPO_DIR/bin/omp-link-mcp.mjs" ]]; then
   chmod +x "$REPO_DIR/bin/omp-link-mcp.mjs"
 fi
 
 # 5. Link CLI binaries to ~/.local/bin
 mkdir -p "$HOME/.local/bin"
-link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/agentlinx" "the AgentLinx CLI"
+link_into_place "$REPO_DIR/bin/agentlinx.mjs" "$HOME/.local/bin/agentlinx" "the AgentLinx CLI"
 link_into_place "$REPO_DIR/bin/agentlinx-mcp.mjs" "$HOME/.local/bin/agentlinx-mcp" "the AgentLinx MCP server"
 link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/omp-link" "the legacy omp-link CLI alias"
 link_into_place "$REPO_DIR/bin/omp-link.mjs" "$HOME/.local/bin/pi-link" "the legacy pi-link alias"
@@ -165,16 +165,18 @@ if [[ -d "$REPO_DIR/skills" ]]; then
   link_into_place "$REPO_DIR/skills" "$HOME/.omp/agent/skills/omp-link" "the omp coordination skills"
   link_into_place "$REPO_DIR/skills" "$HOME/.pi/agent/skills/omp-link" "the pi coordination skills"
 fi
-if [[ -d "$REPO_DIR/skills/agentlinx-coordination" ]]; then
-  if [[ -d "$HOME/.codex" ]]; then
-    mkdir -p "$HOME/.codex/skills"
-    link_into_place "$REPO_DIR/skills/agentlinx-coordination" "$HOME/.codex/skills/agentlinx-coordination" "the Codex coordination skill"
+for skill in agentlinx-coordination agentlinx-setup; do
+  if [[ -d "$REPO_DIR/skills/$skill" ]]; then
+    if [[ -d "$HOME/.codex" ]]; then
+      mkdir -p "$HOME/.codex/skills"
+      link_into_place "$REPO_DIR/skills/$skill" "$HOME/.codex/skills/$skill" "the Codex $skill skill"
+    fi
+    if [[ -d "$HOME/.claude" ]]; then
+      mkdir -p "$HOME/.claude/skills"
+      link_into_place "$REPO_DIR/skills/$skill" "$HOME/.claude/skills/$skill" "the Claude Code $skill skill"
+    fi
   fi
-  if [[ -d "$HOME/.claude" ]]; then
-    mkdir -p "$HOME/.claude/skills"
-    link_into_place "$REPO_DIR/skills/agentlinx-coordination" "$HOME/.claude/skills/agentlinx-coordination" "the Claude Code coordination skill"
-  fi
-fi
+done
 
 echo ""
 echo "======================================================================="
@@ -183,11 +185,10 @@ echo "======================================================================="
 echo ""
 echo "  Claude Code (native plugin — MCP + skill):"
 echo "    claude --plugin-dir $REPO_DIR"
-echo "  Claude Code / Codex (stdio MCP):"
-echo "    claude mcp add agentlinx -- agentlinx-mcp --rooms"
-echo "    codex mcp add agentlinx -- agentlinx-mcp --rooms"
-echo "  Streamable HTTPS MCP (remote/HTTP hosts):"
-echo "    agentlinx-mcp --https --rooms"
+echo "  Claude Code / Codex / Cursor (every repo on this machine):"
+echo "    agentlinx connect --apply"
+echo "  Start a room:"
+echo "    agentlinx up            # add --network tailscale|lan for other machines, --detach to keep it up"
 echo "  Pi / omp (native extension):"
 echo "    omp  # then /link create <room> or /link join <host:port>"
 echo ""
@@ -204,14 +205,10 @@ if [[ "$SKIP_ONBOARD" != "1" && -t 0 ]]; then
     "$HOME/.local/bin/agentlinx" rooms add "$ROOM_NAME" "$ROOM_DIR" || true
     echo ""
     echo "  Room directory ready: $ROOM_DIR"
-    echo "  1) Host this room:"
-    echo "       agentlinx serve --omp-dir $ROOM_DIR --room $ROOM_NAME --network loopback"
-    echo "       # (use --network tailscale or --network lan for other machines)"
-    echo "  2) Mint a one-time invite for another machine:"
-    echo "       AGENTLINX_DIR=$ROOM_DIR agentlinx invite"
-    echo "  3) Connect any MCP host:"
-    echo "       agentlinx-mcp --rooms          # stdio"
-    echo "       agentlinx-mcp --https --rooms  # Streamable HTTPS (TLS 1.3)"
+    echo "  1) Host this room (prints the one line another machine pastes to join):"
+    echo "       agentlinx up --room $ROOM_NAME          # add --network tailscale|lan, --detach"
+    echo "  2) Wire this machine's agents:"
+    echo "       agentlinx connect --apply"
     echo ""
   else
     echo "  Skipped onboarding. Run 'agentlinx help' or re-run ./setup.sh anytime."

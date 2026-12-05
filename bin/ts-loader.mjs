@@ -27,9 +27,39 @@ import { spawn } from "node:child_process";
 
 import { EXIT } from "../src/command-registry.mjs";
 
-// A resolve hook, inline as a data: URL so launchers stay single files. It only fires when
-// normal resolution has already failed, so it can never shadow a real `.js` file.
+// Loader hooks, inline as a data: URL so launchers stay single files.
+//
+// `resolve` only fires when normal resolution has already failed, so it can never shadow a real
+// `.js` file.
+//
+// `load` exists for the installed package. Node strips types from `.ts` files on its own, but it
+// refuses to for any file under `node_modules`, and that is exactly where `npm i -g agentlinx`
+// and `npx agentlinx` put these sources. For this package's own `.ts` files in that position the
+// hook does what Node would have done: it runs the same stripper (`module.stripTypeScriptTypes`,
+// strip-only, so the sources must stay erasable syntax, which `tsc` already enforces by loading
+// them unflagged from a checkout). It is scoped to this package's directory: nobody else's
+// TypeScript is touched.
 const JS_TO_TS_HOOK = `data:text/javascript,${encodeURIComponent(`
+import * as nodeModule from "node:module";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+let packageRoot = null;
+
+// The stripper announces itself as experimental once per process. On an MCP server's stderr that
+// reads as a fault to whoever opens the host's log, so that one notice is dropped here, in the
+// hooks thread where it is raised. Every other warning passes through untouched.
+const emitWarning = process.emitWarning;
+process.emitWarning = function (warning, ...rest) {
+  const text = typeof warning === "string" ? warning : (warning && warning.message) || "";
+  if (text.includes("stripTypeScriptTypes")) return;
+  return emitWarning.call(process, warning, ...rest);
+};
+
+export function initialize(data) {
+  packageRoot = data && typeof data.packageRoot === "string" ? data.packageRoot : null;
+}
+
 export async function resolve(specifier, context, nextResolve) {
   try {
     return await nextResolve(specifier, context);
@@ -40,7 +70,24 @@ export async function resolve(specifier, context, nextResolve) {
     throw err;
   }
 }
+
+export async function load(url, context, nextLoad) {
+  if (
+    packageRoot !== null
+    && url.startsWith(packageRoot)
+    && url.endsWith(".ts")
+    && url.includes("/node_modules/")
+    && typeof nodeModule.stripTypeScriptTypes === "function"
+  ) {
+    const source = await readFile(fileURLToPath(url), "utf8");
+    return { format: "module", shortCircuit: true, source: nodeModule.stripTypeScriptTypes(source, { mode: "strip" }) };
+  }
+  return nextLoad(url, context);
+}
 `)}`;
+
+/** This package's root as a file: URL prefix, for the load hook's scope check. */
+const PACKAGE_ROOT_URL = new URL("../", import.meta.url).href;
 
 /** Set on the child of a re-exec, so a runtime that still cannot strip types cannot loop. */
 export const RESTRIP_MARKER = "OMP_LINK_MCP_RESTRIPPED";
@@ -79,8 +126,10 @@ function reExecWithStripTypes(program) {
  * Load a `src/*.ts` module by URL. Three tiers, cheapest and most portable first; each is
  * exercised by a real run, not assumed.
  *
- * 1. Node's own type stripping plus the resolve hook above. Default from Node 22.18 and 24, so
- *    this is the path a plain `npm i -g omp-link` takes, with no devDependencies present.
+ * 1. Node's own type stripping plus the hooks above. Default from Node 22.18 and 24. From a
+ *    checkout Node strips the files itself; from an install (`npm i -g`, `npx`), where the files
+ *    sit under `node_modules` and Node declines, the load hook strips them with the same API.
+ *    Either way no devDependency is needed.
  * 2. `tsx`, present in any clone that has run `npm install` or `setup.sh` (it is what `npm test`
  *    already uses), which covers every Node from 18 up.
  * 3. Neither: on Node 22.6-22.17 the stripper exists but is off, so re-run with the flag. Node
@@ -94,7 +143,7 @@ export async function loadTypeScript(moduleUrl, program) {
   if (process.features.typescript) {
     try {
       if (typeof nodeModule.register !== "function") throw new Error("node:module.register is unavailable");
-      nodeModule.register(JS_TO_TS_HOOK);
+      nodeModule.register(JS_TO_TS_HOOK, { data: { packageRoot: PACKAGE_ROOT_URL } });
       return await import(moduleUrl);
     } catch (err) {
       // The loader worked and the sources parsed; something they import is simply not installed.

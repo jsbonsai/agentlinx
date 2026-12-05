@@ -42,6 +42,26 @@ export function getVersion() {
   return cachedVersion;
 }
 
+// ── Program name ─────────────────────────────────────────────────────────────
+
+/**
+ * The name this CLI was invoked as. `bin/agentlinx.mjs` sets "agentlinx"; the legacy `omp-link`
+ * and `pi-link` bins keep the default, so their help reads the way their users typed it.
+ */
+let programName = "omp-link";
+
+export function setProgramName(name) {
+  if (typeof name === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(name)) programName = name;
+}
+
+export function getProgramName() {
+  return programName;
+}
+
+function brand(text) {
+  return programName === "omp-link" ? text : text.replaceAll("omp-link", programName);
+}
+
 // ── Flags ────────────────────────────────────────────────────────────────────
 
 /**
@@ -147,7 +167,7 @@ export const COMMANDS = Object.freeze([
     aliases: ["link-join"],
     surface: "both",
     usage: "join <endpoint> <invite-secret> <fingerprint>",
-    summary: "Join an existing room by endpoint or invite code",
+    summary: "Join an existing room by endpoint or invite code (or by AGENTLINX_TICKET)",
     details: [
       "Positionals: <endpoint> [<invite-secret> <fingerprint>]. A secret without the host's",
       "fingerprint is refused before anything is sent: paste the whole line /link invite printed.",
@@ -157,11 +177,16 @@ export const COMMANDS = Object.freeze([
       "A secret of - is read from OMP_LINK_INVITE_CODE, so it stays off the command line.",
       "--name is the name the host stores for the joined device and routes it by from then on",
       "(default: this machine's short hostname); --room labels the room in link.json.",
+      "With no positionals, AGENTLINX_TICKET (the single line `up` prints) supplies the endpoint,",
+      "fingerprint, invite and room; the room is then registered in rooms.json for `mcp --rooms`.",
     ],
     flags: [
       flag("--omp-dir", "value", "State directory whose fresh identity joins (default: the usual state dir)", "dir"),
       flag("--name", "value", "Name the host stores and routes the joined device by (terminal only)", "name"),
       flag("--room", "value", "Local label for the joined room in link.json (terminal only)", "label"),
+      flag("--dir", "value", "Alias for --omp-dir (default with a ticket: ~/.agentlinx/rooms/<room>)", "dir"),
+      flag("--connect", "boolean", "After joining, wire this machine's harnesses (same as connect --apply)"),
+      flag("--file", "value", "Rooms file to register the room in (default ~/.config/agentlinx/rooms.json)", "path"),
     ],
     maxArgs: 3,
   }),
@@ -405,45 +430,79 @@ export const COMMANDS = Object.freeze([
   command({
     name: "up",
     surface: "cli",
-    usage: "up [--room <label>] [--network loopback|lan|tailscale] [--port <n>] [--mcp-port <n>] [--dir <dir>]",
-    summary: "Start a room hub + HTTPS MCP endpoint and print 3 copy-paste connect snippets",
+    usage: "up [--room <label>] [--network loopback|lan|tailscale] [--ui] [--detach]",
+    summary: "Host a room on this machine and print the one line another machine pastes to join",
     maxArgs: 0,
     details: [
-      "One-command launch for new users (`npx agentlinx up`).",
-      "Starts the mutual-TLS hub and a multi-client Streamable HTTPS MCP server, registers",
-      "the room in ~/.config/agentlinx/rooms.json, mints a one-time invite, and prints",
-      "copy-paste snippets for local agents, quick HTTPS remote agents, and full mTLS peers.",
+      "One command to start (`npx -y agentlinx up`).",
+      "Starts the mutual-TLS hub, registers the room in ~/.config/agentlinx/rooms.json, mints a",
+      "5-minute single-use invite, and prints: how to wire this machine's agents, and one line",
+      "to paste on another machine. --detach keeps the room up after this terminal closes;",
+      "`down` stops it. --ui opens the localhost dashboard.",
+      "A remote HTTPS guest URL is printed only when the endpoint has a publicly trusted",
+      "certificate (--network tailscale with `tailscale cert`).",
     ],
     flags: [
       flag("--room", "value", "Room name (default lab)", "label"),
       flag("--network", "value", "Reach: loopback (default), lan or tailscale", "mode"),
+      flag("--ui", "boolean", "Start the localhost dashboard (http://127.0.0.1:47980/)"),
+      flag("--detach", "boolean", "Run in the background; stop with `down`"),
       flag("--port", "value", "Hub TCP port (default 47900; 0 binds a free port)", "n"),
       flag("--mcp-port", "value", "HTTPS MCP port (default 47910; 0 binds a free port)", "n"),
+      flag("--ui-port", "value", "Dashboard port (default 47980; 0 for ephemeral)", "n"),
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
       flag("--hold-every", "value", "Hold every n-th message for the owner (default 10; 0 disables)", "n"),
       flag("--omp-dir", "value", "State directory override (default ~/.agentlinx/rooms/<room>)", "dir"),
       flag("--dir", "value", "Alias for --omp-dir", "dir"),
       flag("--token", "value", "Bearer token for HTTPS MCP (default: random 256-bit hex)", "secret"),
-      flag("--ui", "boolean", "Start the localhost Mission Control dashboard (http://127.0.0.1:47980/)"),
-      flag("--ui-port", "value", "Port for the Mission Control dashboard (default 47980; 0 for ephemeral)", "n"),
+      flag("--file", "value", "Rooms file to register the room in (default ~/.config/agentlinx/rooms.json)", "path"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind"),
+    ],
+  }),
+  command({
+    name: "down",
+    surface: "cli",
+    usage: "down [--room <label>]",
+    summary: "Stop the room this machine hosts (started by `up` or `serve`)",
+    maxArgs: 0,
+    details: [
+      "Signals the hub recorded in the room's serve.pid and waits for it to exit.",
+      "Only a process that still owns that pid file is signalled.",
+    ],
+    flags: [
+      flag("--room", "value", "Room name (default lab)", "label"),
+      flag("--omp-dir", "value", "State directory override (default ~/.agentlinx/rooms/<room>)", "dir"),
+      flag("--dir", "value", "Alias for --omp-dir", "dir"),
     ],
   }),
   command({
     name: "connect",
     surface: "cli",
     usage: "connect [--apply] [--harness claude|cursor|codex|pi]",
-    summary: "Detect installed local AI harnesses (Claude Code, Cursor, Codex, Pi/omp) and wire AgentLinx MCP + skill",
+    summary: "Detect local AI harnesses (Claude Code, Cursor, Codex, Pi/omp) and wire AgentLinx into them",
     maxArgs: 0,
     details: [
       "Scans this machine for Claude Code, Cursor IDE, Codex CLI, and Pi / Oh-My-Pi.",
-      "Without --apply, prints what was found and the exact config changes it would make.",
-      "With --apply, writes ~/.cursor/mcp.json, runs `claude mcp add` / `codex mcp add`, and symlinks the coordination skill.",
+      "Without --apply, prints what was found and the exact changes it would make.",
+      "With --apply, registers the MCP server for every directory (Claude Code user scope,",
+      "~/.cursor/mcp.json, `codex mcp add`) and installs the AgentLinx skills. Anything it",
+      "cannot do itself is reported as a manual step, never as done.",
     ],
     flags: [
       flag("--apply", "boolean", "Apply detected harness configurations (default: preview only)"),
       flag("--harness", "value", "Limit to one harness: claude, cursor, codex, or pi", "name"),
     ],
+  }),
+  command({
+    name: "mcp",
+    surface: "cli",
+    usage: "mcp [--rooms] [--name <name>] [--harness <id>] [--workspace <dir>]",
+    summary: "Run the MCP server an AI harness launches (same as the agentlinx-mcp bin)",
+    details: [
+      "This is what `connect` registers: `npx -y agentlinx mcp --rooms --harness <id>`.",
+      "Everything after `mcp` goes to the MCP launcher unchanged; run `omp-link mcp --help`.",
+    ],
+    maxArgs: 64,
   }),
   command({
     name: "help",
@@ -515,7 +574,7 @@ function knownFlags(spec, surface) {
 }
 
 function invocationPrefix(surface) {
-  return surface === "agent" ? "/link" : "omp-link";
+  return surface === "agent" ? "/link" : programName;
 }
 
 function usageLine(spec, surface) {
@@ -582,7 +641,7 @@ export function parseInvocation(argv, options) {
     const where =
       spec.surface === "agent"
         ? `runs inside the agent — type "/link ${spec.name}" in OMP or Pi`
-        : `runs in a terminal — type "omp-link ${spec.name}" in a shell`;
+        : `runs in a terminal — type "${programName} ${spec.name}" in a shell`;
     return fail(spec.name, `"${spec.name}" ${where}.`);
   }
 
@@ -672,13 +731,30 @@ function renderOverview(surface) {
   const agentCommands = COMMANDS.filter((c) => c.surface === "agent" || c.surface === "both");
   const cliCommands = COMMANDS.filter((c) => c.surface === "cli" || c.surface === "both");
 
-  return [
-    `omp-link v${getVersion()} — peer-hosted coordination mesh for Oh My Pi and Pi`,
-    "",
-    "Usage:",
-    "  omp-link [agent-options...]   Launch OMP/Pi with the omp-link extension loaded",
-    "  omp-link <command> [args]     Run a terminal command",
-    "  /link <command> [args]        Run a command inside the agent",
+  const header = programName === "omp-link"
+    ? [
+      `omp-link v${getVersion()} — peer-hosted coordination mesh for Oh My Pi and Pi`,
+      "",
+      "Usage:",
+      "  omp-link [agent-options...]   Launch OMP/Pi with the omp-link extension loaded",
+      "  omp-link <command> [args]     Run a terminal command",
+      "  /link <command> [args]        Run a command inside the agent",
+    ]
+    : [
+      `AgentLinx v${getVersion()} — let AI agents talk across harnesses, repos and machines`,
+      "",
+      "Start here:",
+      `  ${programName} up                 Host a room on this machine and wire its agents`,
+      `  ${programName} join               Join a room from another machine (paste the line \`up\` printed)`,
+      `  ${programName} connect --apply    Wire Claude Code, Codex, Cursor on this machine`,
+      "",
+      "Usage:",
+      `  ${programName} <command> [args]     Run a terminal command`,
+      "  /link <command> [args]        Run a command inside an omp or Pi agent",
+    ];
+
+  return brand([
+    ...header,
     "",
     "In the agent:",
     renderCommandList(agentCommands, "/link"),
@@ -695,7 +771,7 @@ function renderOverview(surface) {
     "",
     `Detailed help: omp-link help <command>`,
     "",
-  ].join("\n");
+  ].join("\n"));
 }
 
 function renderCommand(spec, surface) {
@@ -714,7 +790,7 @@ function renderCommand(spec, surface) {
     lines.push("", "  Flags:", renderFlagList([...spec.flags], "    "));
   }
   lines.push("", "  Global flags:", renderFlagList([...globalFlagsFor(surface)], "    "), "");
-  return lines.join("\n");
+  return brand(lines.join("\n"));
 }
 
 /**

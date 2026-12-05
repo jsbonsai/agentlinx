@@ -6,6 +6,34 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Quickstart truth pass (2026-12-04)
+
+The path a new user walks, fixed end to end. Measurements and per-task notes: `LEDGER.md`.
+
+- **Changed: the command is `agentlinx`, and the MCP server is `agentlinx mcp`.** Every printed
+  snippet now resolves the one npm package this project owns. `npx agentlinx-mcp` was never ours.
+- **Changed: an agent started with `mcp --rooms` shares the project it was launched in** with
+  peers that hold a read capability (previously an empty directory, which made `link_exec`
+  useless on the quickstart path). `$HOME`, `/` and non-project directories share nothing.
+  `--workspace <dir>` / `--no-workspace` override.
+- **Changed: default agent name is `<harness>-<repo>`** instead of `<hostname>-mcp`.
+- **Changed: `agentlinx up` output.** One command for this machine (`connect --apply`), one
+  pasted line for another machine (`AGENTLINX_TICKET=... npx -y agentlinx join --connect`). No
+  placeholder `orchestrator` peer. The HTTPS guest command appears only with a publicly trusted
+  certificate. `up --json` gains `invite.ticket`, `invite.joinLine`, `pid`, `hub.loopbackOnly`
+  and `snippets.localConnect`; `snippets.remoteHttps` may be `null`.
+- **Added: `up --detach` and `down`.**
+- **Added: `join` by ticket**, with a default state directory and automatic `rooms.json`
+  registration; `--connect` wires harnesses afterwards.
+- **Changed: `connect --apply`** registers Claude Code at user scope, installs the skills, is
+  safe to re-run, and reports `done` / `manual` / `failed` per harness (`applied[].ok` is now
+  false for a manual step).
+- **Changed: no polling between the multi-room server and its room children**, and none in the
+  dashboard: push notifications (opt-in capability) and Server-Sent Events from a hub event bus.
+- **Changed: the dashboard URL carries a per-launch key**, and its API requires a session token.
+- **Added: team file fields** `role`, `owns`, `escalate`, `team` in `.agentlinx.json`.
+- **Added: `agentlinx-setup` skill; `agentlinx-coordination` rewritten.**
+
 ### Added
 
 - **Private-directory rules cover the whole state root (hub hardening C7/L5).** The ownership
