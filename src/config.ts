@@ -124,10 +124,16 @@ export function isLoopbackBind(host: string): boolean {
   return Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255;
 }
 
-/** A bind that covers every interface: `0.0.0.0` (IPv4) or `::` (IPv6). */
+/** A bind that covers every interface: `0.0.0.0` (IPv4) or any IPv6 all-zeros spelling (`::`, `::0`, `[::]`, `0:0:0:0:0:0:0:0`). */
 export function isWildcardBind(host: string): boolean {
-  const value = (host || "").trim().toLowerCase();
-  return value === "0.0.0.0" || value === "::";
+  const raw = (host || "").trim().toLowerCase();
+  const value = raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+  if (value === "0.0.0.0" || value === "::") return true;
+  if (value.includes(":") && /^[0:]+$/.test(value)) {
+    const parts = value.split(":");
+    return parts.every((p) => p === "" || /^0{1,4}$/.test(p));
+  }
+  return false;
 }
 
 /** Where a bind decision came from. Reported by `status`/`doctor` so the operator can see it. */

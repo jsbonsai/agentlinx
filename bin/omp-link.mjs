@@ -2144,8 +2144,8 @@ function runRooms(flags, positionals) {
     } else {
       emit(`Rooms in ${roomsFile}:`);
       for (const r of doc.rooms) {
-        const who = r.terminalName ? ` (as ${r.terminalName})` : "";
-        emit(`  ${r.name}  ${r.dir}${who}`);
+        const who = r.terminalName ? ` (as ${plainLine(r.terminalName, 64)})` : "";
+        emit(`  ${plainLine(r.name, 64)}  ${plainLine(r.dir, 256)}${who}`);
       }
     }
     return EXIT.OK;

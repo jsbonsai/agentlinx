@@ -131,3 +131,13 @@
 - **Skill (`skills/agentlinx-coordination/SKILL.md`):**
   - Added the **Orchestrator + Workers Playbook** (map team → 0-token inspect → structured `TASK` delegation → `link_wait` + verify) and reusable Markdown message templates (`TASK`, `REVIEW`, `DONE`).
 - **Verification:** `curl` check against live `http://127.0.0.1:47980/` (`DEMO UI VERIFIED OK`) and `tests/regression/skills-parity.test.mjs` (3/3 pass).
+
+### Completed (2026-12-04, Part 7 — Adversarial Audit Round 3 & Other MCP Clients Tab)
+- **Adversarial Audit Round 3 (`AdversarialAuditR3`):** **Zero Critical and Zero High findings.**
+- **Closed all remaining Medium/Low findings:**
+  - `isWildcardBind()` (`src/config.ts`): now catches all IPv6 all-zeros spellings (`::`, `::0`, `[::]`, `0:0:0:0:0:0:0:0`) so none can bypass `--allow-any-interface`.
+  - `bin/agentlinx-mcp.mjs`: fails fast with exit 2 if `--token-file` is empty instead of silently falling back to a random token.
+  - `bin/omp-link.mjs`: sanitized `rooms list` output with `plainLine()` to prevent ANSI escape injection from a hand-edited `rooms.json`.
+  - `demo/server.mjs`: added 120s hard execution ceiling on live simulations, explicit `headersTimeout`/`keepAliveTimeout`, and tightened `Sec-Fetch-Site` to strictly `same-origin`.
+  - `demo/index.html`: added **Other MCP Clients** tab (Windsurf, Zed, Cline, Gemini CLI stdio JSON + generic Streamable HTTP/HTTPS JSON) and tracked/closed `activeEventSource` on repeated clicks.
+- **Verification (all green):** `npm run typecheck`, `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `hub-bind-exposure` (14/14, 2 host-gated skips), and live demo HTTP check (`http://127.0.0.1:47980/`).

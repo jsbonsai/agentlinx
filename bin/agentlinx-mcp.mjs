@@ -114,6 +114,7 @@ for (let i = 0; i < argv.length; i++) {
       } catch (err) {
         fail(`cannot read --token-file "${next}": ${err instanceof Error ? err.message : String(err)}`);
       }
+      if (!httpToken) fail(`--token-file "${next}" is empty`);
     } else if (arg === "--tls-cert") tlsCertPath = next;
     else if (arg === "--tls-key") tlsKeyPath = next;
     i++;

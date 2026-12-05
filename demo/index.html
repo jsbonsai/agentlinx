@@ -463,6 +463,7 @@
         <button class="tab-btn" data-tab="cursor">Cursor IDE</button>
         <button class="tab-btn" data-tab="codex">Codex CLI</button>
         <button class="tab-btn" data-tab="pi">Pi / Oh-My-Pi</button>
+        <button class="tab-btn" data-tab="other">Other MCP Clients</button>
         <button class="tab-btn" data-tab="skill">⚡ Use the Skill (Orchestrator + Workers)</button>
       </div>
 
@@ -548,6 +549,34 @@
             <div class="step-top"><span>2. Use /link Inside Your Session</span><button class="copy" data-copy="/link create lab">Copy</button></div>
             <code>/link create lab   # or /link join &lt;host:port&gt;</code>
             <p>Includes native <code>link_compact</code>, <code>/link peers</code>, <code>/link grant</code>, and status cards.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Other MCP Clients -->
+      <div class="tab-panel" id="tab-other">
+        <div class="steps two">
+          <div class="step-card">
+            <div class="step-top"><span>Any Stdio MCP Client (Windsurf, Zed, Cline, Gemini CLI)</span><button class="copy" data-copy='{"mcpServers":{"agentlinx":{"command":"npx","args":["-y","agentlinx-mcp","--rooms"]}}}'>Copy JSON</button></div>
+            <pre>{
+  "mcpServers": {
+    "agentlinx": {
+      "command": "npx",
+      "args": ["-y", "agentlinx-mcp", "--rooms"]
+    }
+  }
+}</pre>
+            <p>Works with any host that speaks MCP over stdio (JSON-RPC 2.0, spec <code>2025-06-18</code> / <code>2025-03-26</code> / <code>2024-11-05</code>).</p>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span>Any Streamable HTTP/HTTPS MCP Client</span><button class="copy" data-copy='{"url":"https://<host>:47910/mcp?as=my-agent","headers":{"Authorization":"Bearer <token>"}}'>Copy JSON</button></div>
+            <pre>{
+  "url": "https://&lt;host&gt;:47910/mcp?as=my-agent",
+  "headers": {
+    "Authorization": "Bearer &lt;token&gt;"
+  }
+}</pre>
+            <p>Point any remote or containerized MCP client at your host's <code>agentlinx up</code> endpoint. Zero local install required.</p>
           </div>
         </div>
       </div>
@@ -779,12 +808,18 @@
       animateWire("ba", "#f87171", "BLOCKED ✗");
     });
 
+    let activeEventSource = null;
     document.getElementById("btn-live").addEventListener("click", () => {
       if (timer) clearTimeout(timer);
+      if (activeEventSource) {
+        activeEventSource.close();
+        activeEventSource = null;
+      }
       resetDemo();
       setBanner("LIVE MESH", "Running real TLS 1.3 + bwrap + HTTPS MCP agents on this machine right now...", "LIVE", "ok");
       termA.say("Booting real hubs + sandboxed agents...", "blue");
       const es = new EventSource("/api/run-live");
+      activeEventSource = es;
       es.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "line") {

@@ -24,7 +24,7 @@ function isTrustedDemoRequest(req) {
   const host = String(req.headers.host || "").trim().toLowerCase();
   if (!ALLOWED_HOSTS.has(host)) return false;
   const fetchSite = req.headers["sec-fetch-site"];
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
+  if (fetchSite && fetchSite !== "same-origin") return false;
   const origin = req.headers.origin;
   if (origin && !ALLOWED_ORIGINS.has(origin)) return false;
   const referer = req.headers.referer;
@@ -95,6 +95,19 @@ const server = http.createServer((req, res) => {
     });
     activeChild = child;
     let killTimer = null;
+    const maxRunTimer = setTimeout(() => {
+      if (activeChild === child) {
+        send({ type: "line", text: "Simulation exceeded 120s timeout; stopping." });
+        try { child.kill("SIGTERM"); } catch {}
+        killTimer = setTimeout(() => {
+          if (activeChild === child) {
+            try { child.kill("SIGKILL"); } catch {}
+          }
+        }, 3_000);
+        killTimer.unref?.();
+      }
+    }, 120_000);
+    maxRunTimer.unref?.();
 
     const pipeLines = (stream) => {
       let buf = "";
@@ -112,7 +125,8 @@ const server = http.createServer((req, res) => {
     pipeLines(child.stdout);
     pipeLines(child.stderr);
     child.on("close", (code) => {
-      if (killTimer) clearTimeout(killTimer);
+      clearTimeout(maxRunTimer);
+      clearTimeout(killTimer);
       if (activeChild === child) activeChild = null;
       send({ type: "done", code: code ?? 1 });
       res.end();
@@ -134,11 +148,11 @@ const server = http.createServer((req, res) => {
   res.writeHead(404, { "Content-Type": "text/plain" });
   res.end("Not found");
 });
-
+server.headersTimeout = 15_000;
+server.keepAliveTimeout = 10_000;
 server.on("error", (err) => {
   console.error(`Demo server error: ${err.message}`);
 });
-
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`AgentLinx Interactive Demo listening at http://127.0.0.1:${PORT}/`);
 });
