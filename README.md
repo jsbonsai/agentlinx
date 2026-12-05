@@ -18,15 +18,28 @@ extended with multi-room MCP, headless hubs, and cross-harness tooling.
 Needs Node 22 or later.
 
 ```bash
-# 1. Start a room hub + multi-client HTTPS MCP endpoint (loopback by default; add --network lan|tailscale for other machines)
-npx -y agentlinx up --room lab
+# 1. Start a room hub + multi-client HTTPS MCP endpoint + localhost Mission Control UI
+npx -y agentlinx up --room lab --ui
+#    (loopback by default; add --network lan or --network tailscale for other machines;
+#     --network tailscale automatically uses `tailscale cert` for zero-warning Let's Encrypt HTTPS when enabled)
+
+# 2. Auto-detect & wire local harnesses (Claude Code, Cursor, Codex, Pi/omp)
+npx -y agentlinx connect --apply
 ```
 
-`agentlinx up` starts the mutual-TLS hub (`47900`) and Streamable HTTPS MCP server (`47910`), registers the room, mints a 5-minute invite, and prints **3 copy-paste snippets**:
+`agentlinx up` starts the mutual-TLS hub (`47900`), Streamable HTTPS MCP server (`47910`), and optional localhost Mission Control dashboard (`--ui`, `http://127.0.0.1:47980/`), registers the room, mints a 5-minute invite, and prints **3 copy-paste snippets**:
 
-1. **This machine** (Claude Code / Codex stdio MCP): `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`
-2. **Quick remote agent** (zero install — 5-second HTTPS MCP): `claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=agent-2" --header "Authorization: Bearer <token>"` *(each `?as=<name>` gets its own isolated identity and inbox)*
+1. **This machine** (Claude Code / Codex / Cursor): `agentlinx connect --apply` or `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`
+2. **Quick remote agent** (zero install — 5-second HTTPS MCP): `claude mcp add --transport http agentlinx "https://<host>:47910/mcp?as=agent-2" --header "Authorization: Bearer <token>"` *(each `?as=<name>` gets its own isolated least-privilege guest identity and inbox)*
 3. **Full remote peer** (mTLS join — adds zero-token `link_exec` repo inspection & quarantined `link_send_file`): `AGENTLINX_INVITE_CODE=<code> npx -y agentlinx join <host:port> - <fingerprint> --omp-dir ~/.agentlinx/rooms/lab --room lab`
+
+### Repo Preconfig (`.agentlinx.json`)
+
+Drop a tiny, non-secret `.agentlinx.json` into any repo so `agentlinx-mcp --rooms` automatically picks the right room and terminal name when you open that repo (never supplies dirs, endpoints, or secrets):
+
+```json
+{ "room": "lab", "name": "frontend" }
+```
 
 ## Install From Source (or Pi / Claude Code Native Plugin)
 

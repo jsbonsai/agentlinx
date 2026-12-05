@@ -141,3 +141,17 @@
   - `demo/server.mjs`: added 120s hard execution ceiling on live simulations, explicit `headersTimeout`/`keepAliveTimeout`, and tightened `Sec-Fetch-Site` to strictly `same-origin`.
   - `demo/index.html`: added **Other MCP Clients** tab (Windsurf, Zed, Cline, Gemini CLI stdio JSON + generic Streamable HTTP/HTTPS JSON) and tracked/closed `activeEventSource` on repeated clicks.
 - **Verification (all green):** `npm run typecheck`, `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `hub-bind-exposure` (14/14, 2 host-gated skips), and live demo HTTP check (`http://127.0.0.1:47980/`).
+
+### Completed (2026-12-04, Part 8 — UX Supercharge: All 5 Ideas Shipped)
+- **1. `agentlinx up --ui` Mission Control (`src/up-ui.ts`, `src/up.ts`, `src/command-registry.mjs`, `bin/omp-link.mjs`):**
+  - Loopback-only (`127.0.0.1`) live dashboard with strict `Host` check + per-launch `X-AgentLinx-Ui-Token` CSRF protection on mutating POSTs.
+  - Live connected peers, PQ TLS 1.3 (`X25519MLKEM768`) badge, 1-click Release/Deny for held messages, 1-click **Mint Fresh 5-Min Invite**, connect snippets, and 1-click Standby Worker prompt.
+- **2. `agentlinx connect [--apply] [--harness claude|cursor|codex|pi]` (`src/command-registry.mjs`, `bin/omp-link.mjs`):**
+  - Auto-detects installed local harnesses, previews by default, and with `--apply` atomically updates `~/.cursor/mcp.json` (0600, `flag: "wx"`) and runs `claude mcp add` / `codex mcp add`.
+- **3. Zero-Warning Tailscale HTTPS (`tryTailscaleCert` in `src/tls.ts`, wired into `src/up.ts`):**
+  - On `--network tailscale`, attempts `tailscale status --json` + `tailscale cert` into `<stateDir>/tailscale-tls/` (0700/0600) so Streamable HTTPS MCP uses a natively trusted Let's Encrypt cert (`https://<host>.ts.net:<port>/mcp`), falling back cleanly to the device cert when unavailable.
+- **4. Standby Worker Prompt Preset (`src/up-ui.ts`, `demo/index.html`, `skills/agentlinx-coordination/SKILL.md`):**
+  - 1-click copyable worker loop prompt that turns any MCP host (Claude/Codex/Cursor) into a responsive background teammate.
+- **5. Repo Preconfig `.agentlinx.json` (`loadRepoPreconfig` / `applyRepoPreconfig` in `src/multi/server.ts`, `bin/agentlinx-mcp.mjs`):**
+  - Non-secret repo file `{ "room": "lab", "name": "frontend" }` selects matching room names from the user's trusted `rooms.json` and sets default terminal name (CLI `--name` still overrides; repo file can never supply dirs/endpoints/secrets).
+- **Verification (all green):** `npm run typecheck`, `tests/regression/ux-features.test.mjs` (3/3), `pq-and-hardening` (7/7), `https-mcp-and-teams` (5/5), `multi-room` (9/9), `npm run smoke`, and `npm run simulate`.
