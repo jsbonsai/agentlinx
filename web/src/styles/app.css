@@ -122,6 +122,42 @@
   text-align: center;
 }
 
+/* ── Bento: the same parts as tiles on a grid ─────────────────────────────── */
+.tile {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-3);
+  background: var(--ink-1);
+  padding: var(--space-5);
+  overflow: hidden;
+}
+.tile-plain {
+  background: transparent;
+}
+.tile-signal {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--signal-ink);
+}
+/* Inside a tile a panel needs no rule of its own: the tile is the boundary. */
+.tile > section {
+  border-top: 0;
+  padding-top: 0;
+  height: 100%;
+}
+.bento {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+@media (max-width: 900px) {
+  .bento > * {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+  }
+}
+
 .scroll-quiet {
   scrollbar-width: thin;
   scrollbar-color: var(--ink-3) transparent;

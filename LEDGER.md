@@ -484,3 +484,30 @@ Still unverified: whether Claude Code, Codex and Cursor start a stdio MCP server
 directory as its working directory (names and shared workspaces depend on it), and `up
 --network lan|tailscale` against a real second machine.
 
+
+## 2026-12-04 — Owner feedback on the UI, npm and history (fourth block)
+
+- **npm (owner asked for a recommendation).** Reserve the two names now with empty `0.0.1`
+  placeholders (`packages/_reserve/`, commands in `packages/README.md`); publish the real package
+  at launch as `0.1.0`, not `3.5.0` (that number is omp-link's lineage; a new name starts its own
+  count, and `0.x` says "early" honestly). Needs the owner's `npm login`; nothing published yet.
+- **Git history (owner: keep it unless there is a reason not to).** Checked before agreeing:
+  184 commits; every author address is a GitHub noreply, `*.invalid` or a `.local` machine name,
+  no personal email; a pattern scan of the whole history for API keys and private keys found one
+  hit, a fake key in a test fixture; 19 commit subjects mention internal job notes. Nothing that
+  needs hiding, and the history carries upstream's authorship, which is the honest way to credit
+  a fork. Recommendation: keep it. Not pushed: `gh` is not logged in and no repo exists yet.
+- **UI (owner: "digging it generally", not yet where they want it; references to follow).**
+  Kept as is for now.
+- **BentoKit.** The linked project is not a web kit: it renders Apple-style bento *images* (PNG)
+  with Swift tools and needs macOS 26 and Xcode 26, so it cannot run on this Linux machine and
+  cannot lay out a page. It is the right tool for launch images (README hero, social cards) on a
+  Mac. The bento *layout* the owner asked to see was built natively instead, on the existing
+  tokens: a tile layout for the dashboard (`?layout=bento`, or the command menu's "Switch
+  layout"; the choice is remembered) and a bento homepage (`home.html`, served by
+  `npm run demo` at `/home.html`). Both are drafts for the owner to react to.
+- **A flake to know about.** `liveness.test.mjs` L6 failed once in a full `npm run ci` (it counts
+  a still-pending `Immediate` as an armed timer in the instant after `stop()`), then passed 31 of
+  31 runs alone, with no runtime code changed since the previous green run. Treated as a
+  load-sensitive check, not a regression; if it recurs, the fixture should let one tick pass
+  before counting.

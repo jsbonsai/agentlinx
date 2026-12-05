@@ -1,11 +1,25 @@
 import { Command } from "cmdk";
-import { Check, ClipboardCopy, Plus, Ticket, UserCog } from "lucide-react";
+import { Check, ClipboardCopy, LayoutGrid, Plus, Ticket, UserCog } from "lucide-react";
 import { toast } from "sonner";
 import type { Room } from "../lib/room";
 import { workerPrompt } from "./AddAgent";
 import { copyText } from "./ui";
 
-export function CommandMenu({ room, open, onOpenChange, onAddAgent }: { room: Room; open: boolean; onOpenChange: (open: boolean) => void; onAddAgent: () => void }) {
+export function CommandMenu({
+  room,
+  open,
+  onOpenChange,
+  onAddAgent,
+  layout,
+  onLayout,
+}: {
+  room: Room;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onAddAgent: () => void;
+  layout: "open" | "bento";
+  onLayout: (layout: "open" | "bento") => void;
+}) {
   const state = room.state;
   if (!state) return null;
   const run = (fn: () => void | Promise<void>) => () => {
@@ -64,6 +78,12 @@ export function CommandMenu({ room, open, onOpenChange, onAddAgent }: { room: Ro
           <Command.Item value="copy worker prompt standby" onSelect={run(() => copyText(workerPrompt(state.room), "Worker prompt copied"))}>
             <UserCog size={15} />
             Copy the worker prompt
+          </Command.Item>
+        </Command.Group>
+        <Command.Group heading="View">
+          <Command.Item value="layout bento tiles grid open switch view" onSelect={run(() => onLayout(layout === "bento" ? "open" : "bento"))}>
+            <LayoutGrid size={15} />
+            Switch to the {layout === "bento" ? "open" : "bento"} layout
           </Command.Item>
         </Command.Group>
       </Command.List>

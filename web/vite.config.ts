@@ -10,6 +10,10 @@ export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
   build: {
+    // Two pages from one build: index.html is the app (dashboard, or demo when there is no
+    // session), home.html is the public homepage. Host the folder statically and that is the
+    // whole site.
+    rollupOptions: { input: { index: "index.html", home: "home.html" } },
     outDir: "../ui-dist",
     emptyOutDir: true,
     sourcemap: false,

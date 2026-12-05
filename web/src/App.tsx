@@ -29,6 +29,23 @@ export function App() {
   const [adding, setAdding] = useState(show === "add");
   const [menu, setMenu] = useState(show === "menu");
   const [now, setNow] = useState(Date.now());
+  // Two arrangements of the same parts: "open" (hairlines, one column of air) and "bento"
+  // (tiles on a grid). `?layout=` picks one for a link; otherwise the last choice is kept.
+  const [layout, setLayoutState] = useState<"open" | "bento">(() => {
+    const asked = new URLSearchParams(location.search).get("layout");
+    if (asked === "bento" || asked === "open") return asked;
+    try {
+      return localStorage.getItem("agentlinx.layout") === "bento" ? "bento" : "open";
+    } catch {
+      return "open";
+    }
+  });
+  const setLayout = (next: "open" | "bento") => {
+    setLayoutState(next);
+    try {
+      localStorage.setItem("agentlinx.layout", next);
+    } catch {}
+  };
   const roomRef = useRef(room);
   roomRef.current = room;
 
@@ -112,6 +129,47 @@ export function App() {
         </header>
 
         {/* ── the room ───────────────────────────────────────────── */}
+        {layout === "bento" ? (
+          <main className="flex-1 py-4">
+            <div className="bento">
+              <div className="tile flex flex-col justify-between" style={{ gridColumn: "span 4", gridRow: "span 2" }}>
+                <p className="eyebrow">Room</p>
+                <div>
+                  <h1 className="font-serif text-6xl leading-[0.95] tracking-tight">
+                    {!state ? "Finding the room." : agents.length === 0 ? "An empty room." : `${agents.length === 1 ? "One agent" : `${agents.length} agents`},`}
+                    {state && agents.length > 0 && (
+                      <>
+                        <br />
+                        <em className="text-paper-2">{machines === 1 ? "one machine." : `${machines} machines.`}</em>
+                      </>
+                    )}
+                  </h1>
+                  <div className="mt-8 grid grid-cols-3 gap-4">
+                    <Stat label="routed" value={room.routed} />
+                    <Stat label="held" value={state?.held.length ?? 0} tone="hold" />
+                    <Stat label="devices" value={state?.devices.filter((d) => !d.guest).length ?? 0} />
+                  </div>
+                </div>
+              </div>
+              <div className="tile tile-plain !p-2" style={{ gridColumn: "span 8", gridRow: "span 2" }}>
+                <Mesh room={room} />
+              </div>
+              {state && (
+                <>
+                  <div className={`tile ${waiting ? "!border-hold/50" : ""}`} style={{ gridColumn: "span 5" }}>
+                    <GatePanel room={room} now={now} />
+                  </div>
+                  <div className="tile" style={{ gridColumn: "span 7", gridRow: "span 2" }}>
+                    <AgentsPanel room={room} />
+                  </div>
+                  <div className="tile" style={{ gridColumn: "span 5" }}>
+                    <FeedPanel room={room} />
+                  </div>
+                </>
+              )}
+            </div>
+          </main>
+        ) : (
         <main className="flex-1">
           <section className="grid items-end gap-x-10 gap-y-6 pt-10 pb-2 lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)]">
             <div className="pb-6">
@@ -150,6 +208,7 @@ export function App() {
             </section>
           )}
         </main>
+        )}
 
         <footer className="flex flex-wrap items-center justify-between gap-x-8 gap-y-2 border-t border-line py-5 font-mono text-[11px] text-paper-4">
           <span>
@@ -161,7 +220,7 @@ export function App() {
       </div>
 
       <AddAgent room={room} open={adding} onOpenChange={setAdding} />
-      <CommandMenu room={room} open={menu} onOpenChange={setMenu} onAddAgent={() => setAdding(true)} />
+      <CommandMenu room={room} open={menu} onOpenChange={setMenu} onAddAgent={() => setAdding(true)} layout={layout} onLayout={setLayout} />
       <Toaster
         position="bottom-right"
         theme="dark"

@@ -10,6 +10,8 @@
 //   npm run demo -- --port 5000
 //   ...?state=held                open with a message waiting on the owner
 //   ...?show=add                  open with the Add-agent drawer
+//   ...?layout=bento              the tile layout
+//   .../home.html                 the public homepage
 
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -43,7 +45,8 @@ const server = createServer((req, res) => {
   const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
   // Two shapes only: the page, and a flat file name under assets/. Never a path from the request.
   const asset = /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]{0,120})$/.exec(pathname);
-  const file = pathname === "/" || pathname === "/index.html" ? join(DIST, "index.html") : asset ? join(DIST, "assets", asset[1]) : null;
+  const page = pathname === "/" || pathname === "/index.html" ? "index.html" : pathname === "/home" || pathname === "/home.html" ? "home.html" : null;
+  const file = page ? join(DIST, page) : asset ? join(DIST, "assets", asset[1]) : null;
   if (req.method !== "GET" || !file) {
     res.writeHead(404).end();
     return;
@@ -66,5 +69,6 @@ const server = createServer((req, res) => {
 
 server.listen(port, "127.0.0.1", () => {
   console.log(`AgentLinx demo (simulated room): http://127.0.0.1:${server.address().port}/`);
+  console.log(`Homepage:                        http://127.0.0.1:${server.address().port}/home.html`);
   console.log("Ctrl-C stops it.");
 });

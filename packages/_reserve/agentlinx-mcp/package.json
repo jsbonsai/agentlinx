@@ -1,0 +1,8 @@
+{
+  "name": "agentlinx-mcp",
+  "version": "0.0.1",
+  "description": "Name reserved for AgentLinx: lets AI coding agents in different harnesses, repos and machines talk to each other. First release coming.",
+  "license": "MIT",
+  "author": "jsbonsai",
+  "files": ["README.md"]
+}

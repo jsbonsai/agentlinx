@@ -58,16 +58,18 @@ function layout(agents: Agent[], f: Frame): Map<string, Point> {
   return points;
 }
 
-export function Mesh({ room }: { room: Room }) {
+export function Mesh({ room, compact: forceCompact = false }: { room: Room; compact?: boolean }) {
   const agents = room.state?.agents ?? [];
   const hub = agents.find((a) => a.kind === "hub");
-  const [frame, setFrame] = useState<Frame>(() => (window.matchMedia("(max-width: 640px)").matches ? COMPACT : WIDE));
+  // `compact` forces the small drawing for a narrow container on a wide screen (a homepage tile).
+  const [frame, setFrame] = useState<Frame>(() => (forceCompact || window.matchMedia("(max-width: 640px)").matches ? COMPACT : WIDE));
   useEffect(() => {
+    if (forceCompact) return;
     const query = window.matchMedia("(max-width: 640px)");
     const onChange = () => setFrame(query.matches ? COMPACT : WIDE);
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
-  }, []);
+  }, [forceCompact]);
   const { w: W, h: H, cx: CX, cy: CY, rx: RX, ry: RY, compact } = frame;
   const frameRef = useRef(frame);
   frameRef.current = frame;
