@@ -166,7 +166,7 @@ if (!multi && !httpMode) {
 } else {
   if (unknownFlags.length > 0) fail(`unknown option "${unknownFlags[0]}". Run agentlinx-mcp --help.`);
   if (multi && singleDir) fail("--omp-dir/--dir is for one room; with several, give each room its dir");
-  const { loadRooms, startMultiServer } = await loadTypeScript(
+  const { loadRooms, loadRepoPreconfig, applyRepoPreconfig, startMultiServer } = await loadTypeScript(
     new URL("../src/multi/server.ts", import.meta.url).href,
     "agentlinx-mcp",
   );
@@ -180,6 +180,9 @@ if (!multi && !httpMode) {
     config = loadRooms(roomsFile, effectivePairs, fallback);
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
+  }
+  if (roomsFile && pairs.length === 0) {
+    config = applyRepoPreconfig(config, loadRepoPreconfig(process.cwd()), Boolean(name));
   }
   if (name) for (const room of config.rooms) room.terminalName = name;
   const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");

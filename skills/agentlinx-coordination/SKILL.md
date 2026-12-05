@@ -73,3 +73,4 @@ Any agent (Claude Code, Codex, Cursor, Pi/omp) can act as an **Orchestrator** ma
 - **Task delegation:** `TASK <id>: <goal> | Files: <paths> | Done when: <check>`
 - **Cross-agent review:** `REVIEW <branch/ref>: inspect via link_exec git_diff and list concrete bugs or risks. End with [FINAL ANSWER - No reply needed].`
 - **Completion reply:** `DONE <id>: <files changed> | Verified: <command & result> [FINAL ANSWER - No reply needed]`
+- **Standby worker loop (for MCP hosts without push):** `Call link_wait in a loop. On each TASK, complete and verify it in this repo, reply "DONE <summary> [FINAL ANSWER - No reply needed]", then call link_wait again.`

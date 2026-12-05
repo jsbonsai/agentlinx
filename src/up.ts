@@ -25,6 +25,8 @@ import {
 } from "./identity.js";
 import { DEFAULT_HTTP_MCP_PORT, startHttpMcpServer, type HttpMcpHandle } from "./multi/http.js";
 import { startServe, type ServeHandle } from "./serve.js";
+import { tryTailscaleCert } from "./tls.js";
+import { startUpUi, type UpUiHandle } from "./up-ui.js";
 
 const SAFE_ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const HTTP_GUEST_PASS_THROUGH = ["link_send", "link_list"] as const;
@@ -41,6 +43,10 @@ export interface UpOptions {
   customOmpDir?: string;
   roomsFile?: string;
   token?: string;
+  /** Start the built-in localhost Mission Control dashboard (`--ui`). */
+  ui?: boolean;
+  /** Port for the localhost Mission Control dashboard (default 47980; 0 for ephemeral). */
+  uiPort?: number;
   json?: boolean;
   childScript: string;
 }
@@ -48,6 +54,7 @@ export interface UpOptions {
 export interface UpHandle {
   serve: ServeHandle;
   httpMcp: HttpMcpHandle;
+  ui: UpUiHandle | null;
   room: string;
   stateDir: string;
   endpoint: string;
@@ -163,6 +170,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   const logDir = path.join(stateHome, "agentlinx", "logs");
   const defaultGuestDir = provisionHttpGuestState(stateDir, room, serve.node, "orchestrator");
+  const tsCert = serve.node.networkMode === "tailscale" ? tryTailscaleCert(stateDir) : null;
 
   let httpMcp: HttpMcpHandle;
   try {
@@ -180,6 +188,8 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       tls: true,
       allowAnyInterface: options.allowAnyInterface,
       token: options.token || process.env.AGENTLINX_MCP_TOKEN,
+      tlsCertPath: tsCert?.certPath,
+      tlsKeyPath: tsCert?.keyPath,
       tlsIdentityDir: stateDir,
     });
   } catch (err) {
@@ -187,17 +197,34 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     throw err;
   }
 
+  const publicMcpUrl = tsCert ? `https://${tsCert.dnsName}:${httpMcp.port}/mcp` : httpMcp.url;
+  let ui: UpUiHandle | null = null;
+  if (options.ui === true) {
+    try {
+      ui = await startUpUi({
+        node: serve.node,
+        room,
+        endpoint,
+        mcpUrl: publicMcpUrl,
+        mcpToken: httpMcp.token,
+        port: options.uiPort,
+      });
+    } catch (err) {
+      await httpMcp.stop().catch(() => {});
+      await serve.stop("ui_start_failed");
+      throw err;
+    }
+  }
+
   const roomsFile = options.roomsFile
     || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agentlinx", "rooms.json");
   registerRoomInFile(roomsFile, room, stateDir);
-
   const invite = createInvite(serve.node.identity, { expiresInMs: 5 * 60_000, endpoint });
   const joinCommand =
     `AGENTLINX_INVITE_CODE=${invite.secret} npx -y agentlinx join ${endpoint} - ${serve.node.identity.fingerprint} --omp-dir ~/.agentlinx/rooms/${room} --room ${room}`;
   const localStdioSnippet = `claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms`;
   const remoteHttpsSnippet =
-    `claude mcp add --transport http agentlinx "${httpMcp.url}?as=agent-2" --header "Authorization: Bearer ${httpMcp.token}"`;
-
+    `claude mcp add --transport http agentlinx "${publicMcpUrl}?as=agent-2" --header "Authorization: Bearer ${httpMcp.token}"`;
   if (options.json === true) {
     process.stdout.write(
       `${JSON.stringify({
@@ -217,13 +244,15 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
           fingerprint: serve.node.identity.fingerprint,
         },
         mcp: {
-          url: httpMcp.url,
+          url: publicMcpUrl,
           port: httpMcp.port,
           protocol: httpMcp.protocol,
           token: httpMcp.token,
           fingerprint: httpMcp.fingerprint,
+          tailscaleTrustedCert: tsCert !== null,
           leastPrivilegeTools: [...HTTP_GUEST_PASS_THROUGH],
         },
+        ui: ui ? { url: ui.url, port: ui.port } : null,
         invite: {
           code: invite.secret,
           expiresAt: invite.expiresAt,
@@ -244,10 +273,11 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       [
         `AgentLinx v${getVersion()} — room "${room}" is UP`,
         `  Hub (mTLS) : wss://${endpoint}  [${reachNote}, TLS 1.3 + hybrid PQ]`,
-        `  MCP (HTTPS): ${httpMcp.url}  [TLS 1.3 + Bearer auth, chat-only guest identity]`,
+        `  MCP (HTTPS): ${publicMcpUrl}  [${tsCert ? "Tailscale Let's Encrypt cert" : "TLS 1.3 + Bearer auth"}, chat-only guest]`,
+        ...(ui ? [`  Mission UI : ${ui.url}  [localhost dashboard]`] : []),
         `  State dir  : ${stateDir}`,
         "",
-        "1) Connect an agent on THIS machine (Claude Code / Codex):",
+        "1) Connect an agent on THIS machine (Claude Code / Codex / `agentlinx connect --apply`):",
         `   ${localStdioSnippet}`,
         `   codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms`,
         "",
@@ -268,6 +298,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   async function stop(reason = "stop"): Promise<void> {
     if (stopped) return;
     stopped = true;
+    await ui?.stop().catch(() => {});
     await httpMcp.stop().catch(() => {});
     await serve.stop(reason);
   }
@@ -275,10 +306,11 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const done = serve.done.then(async (code) => {
     if (!stopped) {
       stopped = true;
+      await ui?.stop().catch(() => {});
       await httpMcp.stop().catch(() => {});
     }
     return code;
   });
 
-  return { serve, httpMcp, room, stateDir, endpoint, stop, done };
+  return { serve, httpMcp, ui, room, stateDir, endpoint, stop, done };
 }

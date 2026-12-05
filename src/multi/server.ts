@@ -103,6 +103,67 @@ export function loadRooms(file: string | undefined, pairs: string[], defaultTerm
   return { rooms };
 }
 
+export interface RepoPreconfig {
+  rooms?: string[];
+  name?: string;
+  source: string;
+}
+
+/**
+ * Read an optional `.agentlinx.json` preconfig in `cwd` (non-secret, safe to commit to a repo).
+ * Security: a repo file may ONLY select room *names* already present in the user's trusted
+ * `rooms.json` and suggest a validated terminal `name`. It can NEVER supply filesystem dirs,
+ * endpoints, tokens, or trigger joins.
+ */
+export function loadRepoPreconfig(cwd: string = process.cwd()): RepoPreconfig | null {
+  const file = path.join(cwd, ".agentlinx.json");
+  if (!fs.existsSync(file)) return null;
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isRecord(raw)) return null;
+    const out: RepoPreconfig = { source: file };
+    if (typeof raw.name === "string" && ROOM_NAME.test(raw.name.trim())) {
+      out.name = raw.name.trim();
+    } else if (typeof raw.terminalName === "string" && ROOM_NAME.test(raw.terminalName.trim())) {
+      out.name = raw.terminalName.trim();
+    }
+    const roomNames: string[] = [];
+    if (typeof raw.room === "string" && ROOM_NAME.test(raw.room.trim())) {
+      roomNames.push(raw.room.trim());
+    }
+    if (Array.isArray(raw.rooms)) {
+      for (const r of raw.rooms) {
+        if (typeof r === "string" && ROOM_NAME.test(r.trim()) && !roomNames.includes(r.trim())) {
+          roomNames.push(r.trim());
+        }
+      }
+    }
+    if (roomNames.length > 0) out.rooms = roomNames;
+    return out.rooms || out.name ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Narrow a loaded RoomsConfig to the room names requested by `.agentlinx.json` (when they exist). */
+export function applyRepoPreconfig(
+  config: RoomsConfig,
+  preconfig: RepoPreconfig | null,
+  cliNameExplicit: boolean,
+): RoomsConfig {
+  if (!preconfig) return config;
+  let rooms = config.rooms;
+  if (preconfig.rooms && preconfig.rooms.length > 0) {
+    const want = new Set(preconfig.rooms);
+    const matched = rooms.filter((r) => want.has(r.name));
+    if (matched.length > 0) rooms = matched;
+  }
+  if (preconfig.name && !cliNameExplicit) {
+    rooms = rooms.map((r) => ({ ...r, terminalName: preconfig.name! }));
+  }
+  return { rooms };
+}
+
 // ── Server ───────────────────────────────────────────────────────────────────
 
 interface Queued extends LinkMessage {

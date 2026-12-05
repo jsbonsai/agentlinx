@@ -424,7 +424,25 @@ export const COMMANDS = Object.freeze([
       flag("--omp-dir", "value", "State directory override (default ~/.agentlinx/rooms/<room>)", "dir"),
       flag("--dir", "value", "Alias for --omp-dir", "dir"),
       flag("--token", "value", "Bearer token for HTTPS MCP (default: random 256-bit hex)", "secret"),
+      flag("--ui", "boolean", "Start the localhost Mission Control dashboard (http://127.0.0.1:47980/)"),
+      flag("--ui-port", "value", "Port for the Mission Control dashboard (default 47980; 0 for ephemeral)", "n"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind"),
+    ],
+  }),
+  command({
+    name: "connect",
+    surface: "cli",
+    usage: "connect [--apply] [--harness claude|cursor|codex|pi]",
+    summary: "Detect installed local AI harnesses (Claude Code, Cursor, Codex, Pi/omp) and wire AgentLinx MCP + skill",
+    maxArgs: 0,
+    details: [
+      "Scans this machine for Claude Code, Cursor IDE, Codex CLI, and Pi / Oh-My-Pi.",
+      "Without --apply, prints what was found and the exact config changes it would make.",
+      "With --apply, writes ~/.cursor/mcp.json, runs `claude mcp add` / `codex mcp add`, and symlinks the coordination skill.",
+    ],
+    flags: [
+      flag("--apply", "boolean", "Apply detected harness configurations (default: preview only)"),
+      flag("--harness", "value", "Limit to one harness: claude, cursor, codex, or pi", "name"),
     ],
   }),
   command({

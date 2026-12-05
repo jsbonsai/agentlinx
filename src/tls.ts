@@ -4,6 +4,9 @@ import type { PeerCertificate, TLSSocket } from "node:tls";
 import type { Socket } from "node:net";
 import type { ServerOptions as HttpsServerOptions } from "node:https";
 import type { ClientOptions as WsClientOptions } from "ws";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { execFileSync } from "node:child_process";
 import {
   type DeviceIdentity,
   fingerprintPublicKey,
@@ -41,6 +44,50 @@ export function getPreferredEcdhCurve(): string {
     cachedEcdhCurve = CLASSICAL_ECDH_CURVES;
   }
   return cachedEcdhCurve;
+}
+
+export interface TailscaleCertInfo {
+  dnsName: string;
+  certPath: string;
+  keyPath: string;
+}
+
+const SAFE_TS_DNS = /^[a-z0-9][a-z0-9.-]{2,250}\.ts\.net$/i;
+
+/**
+ * Best-effort Tailscale Let's Encrypt certificate provisioning for zero-warning HTTPS MCP.
+ * Calls `tailscale status --json` to read `Self.DNSName` and `tailscale cert` to write
+ * cert+key into `<stateDir>/tailscale-tls/` (0700/0600). Returns null if Tailscale HTTPS
+ * certs are unavailable or not enabled on the tailnet; never throws.
+ */
+export function tryTailscaleCert(stateDir: string): TailscaleCertInfo | null {
+  try {
+    const raw = execFileSync("tailscale", ["status", "--json"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(raw) as { Self?: { DNSName?: unknown } };
+    const rawDns = typeof parsed?.Self?.DNSName === "string" ? parsed.Self.DNSName.replace(/\.$/, "").trim() : "";
+    if (!rawDns || !SAFE_TS_DNS.test(rawDns)) return null;
+
+    const tlsDir = path.join(stateDir, "tailscale-tls");
+    fs.mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
+    const certPath = path.join(tlsDir, `${rawDns}.crt`);
+    const keyPath = path.join(tlsDir, `${rawDns}.key`);
+    execFileSync("tailscale", ["cert", "--cert-file", certPath, "--key-file", keyPath, rawDns], {
+      timeout: 15_000,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    try { fs.chmodSync(keyPath, 0o600); } catch {}
+    try { fs.chmodSync(certPath, 0o600); } catch {}
+    if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+      return { dnsName: rawDns, certPath, keyPath };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /** Report the negotiated TLS key-exchange group (e.g. `X25519MLKEM768` or `X25519`) when exposed by the socket. */

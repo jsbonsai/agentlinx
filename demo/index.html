@@ -585,18 +585,22 @@
       <div class="tab-panel" id="tab-skill">
         <div class="steps two">
           <div class="step-card">
-            <div class="step-top"><span>Turn Any Agent into an Orchestrator</span><button class="copy" data-copy="Use the agentlinx-coordination skill. Call link_list to find online worker agents, inspect their repos with link_exec first (0 tokens), delegate each repo's changes via self-contained link_send tasks, wait for [FINAL ANSWER], and verify the result.">Copy Prompt</button></div>
+            <div class="step-top"><span>1. Orchestrator Prompt (Manage Workers)</span><button class="copy" data-copy="Use the agentlinx-coordination skill. Call link_list to find online worker agents, inspect their repos with link_exec first (0 tokens), delegate each repo's changes via self-contained link_send tasks, wait for [FINAL ANSWER], and verify the result.">Copy Prompt</button></div>
             <pre>Use the agentlinx-coordination skill.
 1. Call link_list to discover online workers (backend, frontend).
 2. Inspect repos via 0-token link_exec before delegating.
 3. Send self-contained TASK messages via link_send.
 4. Wait with link_wait until workers reply [FINAL ANSWER].</pre>
-            <p>The bundled <code>skills/agentlinx-coordination/SKILL.md</code> teaches Claude, Codex, Cursor, and Pi how to run an Orchestrator + Workers loop without endless ping-pong or leaking secrets.</p>
+            <p>Runs an Orchestrator + Workers loop across Claude, Codex, Cursor, and Pi without ping-pong or leaking secrets.</p>
           </div>
           <div class="step-card">
-            <div class="step-top"><span>Standard Skill Path (Works Everywhere)</span><button class="copy" data-copy="skills/agentlinx-coordination/SKILL.md">Copy Path</button></div>
-            <code>skills/agentlinx-coordination/SKILL.md</code>
-            <p>Auto-loaded by Claude Code plugin &amp; Pi/omp, symlinked to <code>~/.codex/skills/</code> and <code>~/.claude/skills/</code> by <code>./setup.sh</code>, or drop into Cursor rules. Zero vendor lock-in.</p>
+            <div class="step-top"><span>2. Standby Worker Prompt (Agent B)</span><button class="copy" data-copy='You are a worker in AgentLinx room "lab". Call link_wait in a loop. When you receive a TASK from the orchestrator, do it in this repo, verify it, reply with "DONE <summary> [FINAL ANSWER - No reply needed]" via link_send, then call link_wait again.'>Copy Prompt</button></div>
+            <pre>You are a worker in AgentLinx room "lab".
+Call link_wait in a loop. When you receive a TASK,
+do it in this repo, verify it, reply with
+"DONE &lt;summary&gt; [FINAL ANSWER - No reply needed]",
+then call link_wait again.</pre>
+            <p>Paste into any Codex, Cursor, or Claude tab to turn it into a responsive background teammate. Skill: <code>skills/agentlinx-coordination/SKILL.md</code>.</p>
           </div>
         </div>
       </div>

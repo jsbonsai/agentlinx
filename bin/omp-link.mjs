@@ -2263,6 +2263,8 @@ async function runUp(flags) {
       allowAnyInterface: flags.allowAnyInterface === true,
       customOmpDir,
       token: typeof flags.token === "string" ? flags.token : process.env.AGENTLINX_MCP_TOKEN,
+      ui: flags.ui === true,
+      uiPort: flags.uiPort !== undefined ? Number(flags.uiPort) : undefined,
       json: flags.json === true,
       childScript: fileURLToPath(new URL("./omp-link-mcp.mjs", import.meta.url)),
     });
@@ -2275,6 +2277,112 @@ async function runUp(flags) {
     return EXIT.ERROR;
   }
   return await handle.done;
+}
+
+// ── Auto-detect & wire local harnesses (`agentlinx connect`) ─────────────────
+
+function commandExists(bin) {
+  try {
+    execFileSync("which", [bin], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runConnect(flags) {
+  const only = typeof flags.harness === "string" ? flags.harness.trim().toLowerCase() : null;
+  if (only && !["claude", "cursor", "codex", "pi"].includes(only)) {
+    console.error(`--harness must be claude, cursor, codex, or pi, got "${only}"`);
+    return EXIT.USAGE;
+  }
+  const apply = flags.apply === true;
+  const home = homedir();
+  const detected = [
+    {
+      id: "claude",
+      label: "Claude Code",
+      found: commandExists("claude") || existsSync(join(home, ".claude")),
+      action: "claude mcp add agentlinx -- npx -y agentlinx-mcp --rooms",
+    },
+    {
+      id: "cursor",
+      label: "Cursor IDE",
+      found: existsSync(join(home, ".cursor")) || commandExists("cursor"),
+      action: `write ${join(home, ".cursor", "mcp.json")} (agentlinx -> npx -y agentlinx-mcp --rooms)`,
+    },
+    {
+      id: "codex",
+      label: "Codex CLI",
+      found: commandExists("codex") || existsSync(join(home, ".codex")),
+      action: "codex mcp add agentlinx -- npx -y agentlinx-mcp --rooms",
+    },
+    {
+      id: "pi",
+      label: "Pi / Oh-My-Pi",
+      found: existsSync(join(home, ".omp")) || existsSync(join(home, ".pi")) || commandExists("omp") || commandExists("pi"),
+      action: "run ./setup.sh --skip-onboard (symlinks native extension + skills)",
+    },
+  ].filter((h) => !only || h.id === only);
+
+  const applied = [];
+  if (apply) {
+    for (const h of detected) {
+      if (!h.found) continue;
+      if (h.id === "cursor") {
+        const cursorDir = join(home, ".cursor");
+        const mcpFile = join(cursorDir, "mcp.json");
+        let doc = { mcpServers: {} };
+        if (existsSync(mcpFile)) {
+          try {
+            const parsed = JSON.parse(readFileSync(mcpFile, "utf8"));
+            if (parsed && typeof parsed === "object") doc = parsed;
+          } catch {}
+        }
+        if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
+        doc.mcpServers.agentlinx = { command: "npx", args: ["-y", "agentlinx-mcp", "--rooms"] };
+        mkdirSync(cursorDir, { recursive: true, mode: 0o700 });
+        const tmp = `${mcpFile}.tmp.${randomBytes(6).toString("hex")}`;
+        writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+        try { chmodSync(tmp, 0o600); } catch {}
+        renameSync(tmp, mcpFile);
+        applied.push({ id: h.id, ok: true, detail: `updated ${mcpFile}` });
+      } else if (h.id === "claude" && commandExists("claude")) {
+        try {
+          execFileSync("claude", ["mcp", "add", "agentlinx", "--", "npx", "-y", "agentlinx-mcp", "--rooms"], { stdio: "ignore" });
+          applied.push({ id: h.id, ok: true, detail: "registered via claude mcp add" });
+        } catch (err) {
+          applied.push({ id: h.id, ok: false, detail: err instanceof Error ? err.message : String(err) });
+        }
+      } else if (h.id === "codex" && commandExists("codex")) {
+        try {
+          execFileSync("codex", ["mcp", "add", "agentlinx", "--", "npx", "-y", "agentlinx-mcp", "--rooms"], { stdio: "ignore" });
+          applied.push({ id: h.id, ok: true, detail: "registered via codex mcp add" });
+        } catch (err) {
+          applied.push({ id: h.id, ok: false, detail: err instanceof Error ? err.message : String(err) });
+        }
+      } else {
+        applied.push({ id: h.id, ok: true, detail: `manual step: ${h.action}` });
+      }
+    }
+  }
+
+  if (flags.json === true) {
+    emitJson({ ok: true, apply, detected, applied });
+    return EXIT.OK;
+  }
+
+  emit(`AgentLinx harness detection (${apply ? "applied" : "preview — pass --apply to write"}):`);
+  for (const h of detected) {
+    emit(`  [${h.found ? "x" : " "}] ${h.label.padEnd(14)} ${h.found ? h.action : "not detected"}`);
+  }
+  if (apply && applied.length > 0) {
+    emit("");
+    for (const a of applied) {
+      emit(`  ${a.ok ? "✓" : "✗"} ${a.id}: ${a.detail}`);
+    }
+  }
+  return EXIT.OK;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
@@ -2379,6 +2487,9 @@ if (!known && !removed) {
       break;
     case "serve":
       code = await runServe(flags);
+      break;
+    case "connect":
+      code = runConnect(flags);
       break;
     case "rooms":
       code = runRooms(flags, positionals);
