@@ -248,11 +248,32 @@ describe("quickstart truth: one `up`, agents named after and sharing their repos
 
     const page = await httpGet(up.ui.url);
     assert.strictEqual(page.status, 200);
-    assert.match(page.headers["content-security-policy"], /default-src 'none'; script-src 'nonce-/);
-    assert.ok(!page.text.includes(up.httpMcp.token), "the MCP bearer token is not in the page when no guest URL is offered");
-    assert.doesNotMatch(page.text, /setInterval\(refresh/, "the page no longer polls");
-    const token = /const CSRF = "([a-f0-9]+)"/.exec(page.text)?.[1];
+    assert.match(page.headers["content-security-policy"], /^default-src 'none'; script-src 'self'; /, "no inline or remote script can run");
+    assert.doesNotMatch(page.headers["content-security-policy"], /script-src[^;]*unsafe/);
+    assert.ok(!page.text.includes(up.httpMcp.token), "the MCP bearer token is never in the page");
+    assert.doesNotMatch(page.text, /<script(?![^>]* src=)/, "the page carries no inline script");
+    const token = /<meta name="agentlinx-session" content="([a-f0-9]+)">/.exec(page.text)?.[1];
     assert.ok(token);
+
+    // The app's files are served by flat name only; nothing outside ui-dist/assets is reachable.
+    const script = /src="\.\/(assets\/[A-Za-z0-9._-]+\.js)"/.exec(page.text)?.[1];
+    assert.ok(script, "the page names its script");
+    const js = await httpGet(`${up.ui.origin}${script}`);
+    assert.strictEqual(js.status, 200);
+    assert.match(js.headers["content-type"], /text\/javascript/);
+    for (const probe of ["assets/..%2f..%2fpackage.json", "assets/../package.json", "assets/%2e%2e/package.json", "assets/.hidden", "package.json", "src/up-ui.ts"]) {
+      assert.strictEqual((await httpGet(`${up.ui.origin}${probe}`)).status, 404, probe);
+    }
+
+    // The snapshot the app renders: agents with their machine, devices with what they may do.
+    const snap = JSON.parse((await httpGet(`${up.ui.origin}api/state`, { "X-AgentLinx-Ui-Token": token })).text);
+    assert.strictEqual(snap.room, "lab");
+    assert.strictEqual(snap.hub.loopbackOnly, true);
+    assert.ok(snap.agents.some((a) => a.kind === "hub"));
+    assert.ok(snap.agents.some((a) => a.kind === "local" && a.machine === "this machine" && a.workspace === "web-app"), JSON.stringify(snap.agents));
+    assert.ok(!snap.agents.some((a) => a.name.startsWith("omp-link-cli-")));
+    assert.ok(Array.isArray(snap.devices) && Array.isArray(snap.held));
+    assert.ok(!JSON.stringify(snap).includes(up.httpMcp.token));
 
     assert.strictEqual((await httpGet(`${up.ui.origin}api/state`)).status, 403);
     assert.strictEqual((await httpGet(`${up.ui.origin}api/events`)).status, 403);
@@ -269,12 +290,24 @@ describe("quickstart truth: one `up`, agents named after and sharing their repos
     res.setEncoding("utf8");
     res.on("data", (chunk) => frames.push(chunk));
     assert.ok(await pollUntil(() => frames.join("").includes("event: state"), 3_000, 50), "snapshot on connect");
+    assert.ok(await pollUntil(() => /event: backlog\ndata: \[\{"id":\d+,"at":\d+,"event":\{/.test(frames.join("")), 3_000, 50), "recent history on connect");
+    assert.doesNotMatch(frames.join(""), /contract ready|hello B/, "history carries names and sizes, never message text");
     const before = (frames.join("").match(/event: state/g) || []).length;
     const joiner = agent(home, makeRepo(root, "stream-probe"), roomsFile);
     children.push(joiner);
     await joiner.handshake();
-    assert.ok(await pollUntil(() => /event: hub\ndata: \{"event":"peers"[^\n]*stream-probe/.test(frames.join("")), 15_000, 100), "the join is pushed as a hub event");
+    assert.ok(await pollUntil(() => /event: hub\ndata: \{"id":\d+,"at":\d+,"event":\{"event":"peers"[^\n]*stream-probe/.test(frames.join("")), 15_000, 100), "the join is pushed as a hub event");
     assert.ok((frames.join("").match(/event: state/g) || []).length > before, "and a fresh state frame follows it");
+
+    // Traffic between two agents (not addressed to the hub) reaches the stream as `routed`:
+    // who, to whom, how long, what became of it. This is what the mesh animates.
+    const [a] = children;
+    await a.callTool("link_send", { to: "codex-api-server", message: "a routed secret body" });
+    assert.ok(
+      await pollUntil(() => /"event":\{"event":"routed","from":"claude-web-app","to":"codex-api-server","chars":20,"outcome":"delivered"\}/.test(frames.join("")), 8_000, 100),
+      `no routed frame: ${frames.join("").slice(-600)}`,
+    );
+    assert.doesNotMatch(frames.join(""), /routed secret body/, "the stream never carries message text");
     req.destroy();
   });
 });
@@ -513,5 +546,281 @@ describe("quickstart truth: connect, team file, event bus", () => {
     const wide = new EventBus();
     for (let i = 0; i < MAX_SUBSCRIBERS; i++) assert.ok(wide.subscribe(() => {}));
     assert.strictEqual(wide.subscribe(() => {}), null, "fan-out is bounded");
+    assert.deepStrictEqual(bus.recent(2).map((e) => e.id), [7, 8]);
+    assert.deepStrictEqual(bus.recent(0), []);
+  });
+});
+
+// ── Owner decisions of 2026-12-04: grants from a terminal, scoped names, hold notices ─────────
+
+async function twoMachines(label, upOptions = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `agentlinx-${label}-`));
+  const hostHome = path.join(root, "host");
+  const guestHome = path.join(root, "guest");
+  fs.mkdirSync(hostHome);
+  fs.mkdirSync(guestHome);
+  setCustomAuditLogPath(path.join(root, "audit.log"));
+  const hostRooms = path.join(hostHome, ".config", "agentlinx", "rooms.json");
+  const up = await startUp({
+    room: "lab", port: 0, mcpPort: 0, customOmpDir: path.join(hostHome, ".agentlinx", "rooms", "lab"),
+    roomsFile: hostRooms, holdEvery: 0, quiet: true, childScript: MCP_CHILD, ...upOptions,
+  });
+  const children = [];
+  return {
+    root, hostHome, guestHome, up, hostRooms,
+    guestRooms: path.join(guestHome, ".config", "agentlinx", "rooms.json"),
+    spawnAgent(home, rooms, repoName, files, extra = []) {
+      const child = agent(home, makeRepo(root, repoName, files), rooms, extra);
+      children.push(child);
+      return child;
+    },
+    async close() {
+      for (const c of children) await c.close().catch(() => {});
+      await up.stop("test_done");
+      setCustomAuditLogPath(null);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const textOf = (r) => r.result?.content?.[0]?.text ?? JSON.stringify(r);
+
+describe("owner decisions: a joined machine", () => {
+  test("scoped names: two agents on one joined machine are <device>.<label>, stable and collision-free", async () => {
+    const m = await twoMachines("scoped");
+    try {
+      const joined = await runCli(["join", "--name", "laptop", "--json"], { ...homeEnv(m.guestHome), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      assert.strictEqual(joined.status, 0, joined.stderr);
+      const g1 = m.spawnAgent(m.guestHome, m.guestRooms, "web", {}, ["--harness", "claude"]);
+      const g2 = m.spawnAgent(m.guestHome, m.guestRooms, "api", {}, ["--harness", "codex"]);
+      await g1.handshake();
+      await g2.handshake();
+      assert.ok(await attached(g1) && await attached(g2));
+      assert.match(textOf(await g1.callTool("link_rooms", {})), /lab: attached as laptop\.claude-web /);
+      assert.match(textOf(await g2.callTool("link_rooms", {})), /lab: attached as laptop\.codex-api /);
+      assert.doesNotMatch(textOf(await g2.callTool("link_rooms", {})), /Note:/, "a scoped name needs no explanation");
+      const names = m.up.serve.node.getConnectedTerminalsList().map((t) => t.name);
+      assert.ok(names.includes("laptop.claude-web") && names.includes("laptop.codex-api"), names.join(", "));
+      assert.ok(!names.some((n) => n.includes("@")), `no collision suffix: ${names.join(", ")}`);
+
+      // The two are addressable apart, by exactly those names.
+      const waiting = g2.callTool("link_wait", { timeoutSec: 10 });
+      await g1.callTool("link_send", { to: "laptop.codex-api", message: "hello api" });
+      assert.match(textOf(await waiting), /from laptop\.claude-web .*"hello api"/);
+    } finally {
+      await m.close();
+    }
+  });
+
+  test("scoped names: a known device cannot label its way out of its own name", async () => {
+    const { sanitizeAgentLabel } = await import("../../src/protocol-schema.js");
+    assert.strictEqual(sanitizeAgentLabel("claude-web"), "claude-web");
+    assert.strictEqual(sanitizeAgentLabel("../../hub"), "hub", "path characters are not part of a label");
+    assert.strictEqual(sanitizeAgentLabel("evil.hub"), "evil-hub", "a dot would forge the device/label separator");
+    assert.strictEqual(sanitizeAgentLabel("hub@1a2b3c"), "hub-1a2b3c", "an @ would imitate a collision suffix");
+    assert.strictEqual(sanitizeAgentLabel("a b‮c"), "a-b-c");
+    assert.strictEqual(sanitizeAgentLabel("​.."), null);
+    assert.strictEqual(sanitizeAgentLabel(42), null);
+    assert.strictEqual(sanitizeAgentLabel("x".repeat(200)).length, 40);
+
+    // Live: a paired device asking for the hub's name, or another device's, gets neither.
+    const m = await twoMachines("spoof");
+    try {
+      const hubName = m.up.serve.node.terminalName;
+      await runCli(["join", "--name", "laptop", "--json"], { ...homeEnv(m.guestHome), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      const g = m.spawnAgent(m.guestHome, m.guestRooms, "x", {}, ["--name", hubName]);
+      await g.handshake();
+      assert.ok(await attached(g));
+      const names = m.up.serve.node.getConnectedTerminalsList().map((t) => t.name);
+      assert.strictEqual(names.filter((n) => n === hubName).length, 1, "only the hub answers to the hub's name");
+      assert.ok(names.some((n) => n.startsWith("laptop.")), `the claimant stays under its own device name: ${names.join(", ")}`);
+
+      // A NEW device cannot be stored inside another device's namespace either. Device names may
+      // contain dots, so `join --name laptop.claude-web` would otherwise squat on the name the
+      // laptop's own agent is routed by.
+      const { createInvite } = await import("../../src/identity.js");
+      const { encodeJoinTicket } = await import("../../src/ticket.js");
+      const invite = createInvite(m.up.serve.node.identity, { endpoint: m.up.endpoint });
+      const ticket = encodeJoinTicket({ endpoint: m.up.endpoint, fingerprint: m.up.serve.node.identity.fingerprint, code: invite.secret, room: "lab" });
+      const squatHome = path.join(m.root, "squatter");
+      fs.mkdirSync(squatHome);
+      const squat = await runCli(["join", "--name", "laptop.claude-web", "--json"], { ...homeEnv(squatHome), AGENTLINX_TICKET: ticket });
+      assert.strictEqual(squat.status, 0, squat.stderr);
+      const storedAs = JSON.parse(squat.stdout).name;
+      assert.strictEqual(storedAs, "laptop-claude-web", "a name asked for inside another device's namespace is moved out of it");
+      assert.ok(!storedAs.startsWith("laptop."));
+      const real = m.spawnAgent(m.guestHome, m.guestRooms, "web", {}, ["--name", "claude-web"]);
+      await real.handshake();
+      assert.ok(await attached(real));
+      assert.match(textOf(await real.callTool("link_rooms", {})), /lab: attached as laptop\.claude-web /, "the laptop's own agent still gets its name");
+    } finally {
+      await m.close();
+    }
+  });
+
+  test("grants from a terminal: message-only by default, `devices allow` opens reading each way, `deny` closes it", async () => {
+    const m = await twoMachines("grants");
+    try {
+      const host = m.spawnAgent(m.hostHome, m.hostRooms, "hostrepo", { "host.txt": "h\n" }, ["--name", "host-agent"]);
+      await host.handshake();
+      assert.ok(await attached(host));
+      assert.deepStrictEqual(m.up.info.invite.grant, []);
+      assert.doesNotMatch(m.up.info.invite.joinLine, /--grant/);
+      const joined = await runCli(["join", "--name", "laptop"], { ...homeEnv(m.guestHome), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      assert.strictEqual(joined.status, 0, joined.stderr);
+      assert.match(joined.stdout, /agentlinx devices allow hub read --room lab/, "join names the command that opens reading");
+      const guest = m.spawnAgent(m.guestHome, m.guestRooms, "guestrepo", { "guest.txt": "g\n" }, ["--name", "g"]);
+      await guest.handshake();
+      assert.ok(await attached(guest));
+
+      const guestReadsHost = () => guest.callTool("link_exec", { to: "host-agent", action: "list_dir" });
+      const hostReadsGuest = () => host.callTool("link_exec", { to: "laptop.g", action: "list_dir" });
+      assert.match(textOf(await guestReadsHost()), /denied/i, "an invite admits message-only");
+      assert.match(textOf(await hostReadsGuest()), /denied/i);
+
+      // The host's owner lets the laptop read: through the running hub's owner gate.
+      const bad = await runCli(["devices", "allow", "laptop", "read,teleport", "--room", "lab"], homeEnv(m.hostHome));
+      assert.strictEqual(bad.status, 2);
+      assert.match(bad.stderr, /Unknown capability "teleport".*Nothing was changed/s);
+      const allow = await runCli(["devices", "allow", "laptop", "read", "--room", "lab", "--json"], homeEnv(m.hostHome));
+      assert.strictEqual(allow.status, 0, allow.stderr + allow.stdout);
+      const allowDoc = JSON.parse(allow.stdout);
+      assert.strictEqual(allowDoc.via, "hub");
+      assert.strictEqual(allowDoc.permissions.readContent, true);
+      assert.strictEqual(allowDoc.permissions.execRequest, false, "read is not exec");
+      assert.match(textOf(await guestReadsHost()), /host\.txt/, "takes effect on the live connection, no reconnect");
+      assert.match(textOf(await hostReadsGuest()), /denied/i, "one direction was granted, not both");
+
+      // The laptop's owner lets the host read: no hub runs there, so its own store is edited.
+      const noRoom = await runCli(["devices", "allow", "hub", "read", "--room", "nope"], homeEnv(m.guestHome));
+      assert.strictEqual(noRoom.status, 2);
+      const guestAllow = await runCli(["devices", "allow", "hub", "read", "--room", "lab", "--json"], homeEnv(m.guestHome));
+      assert.strictEqual(guestAllow.status, 0, guestAllow.stderr + guestAllow.stdout);
+      assert.strictEqual(JSON.parse(guestAllow.stdout).via, "store");
+      assert.ok(await pollUntil(async () => /guest\.txt/.test(textOf(await hostReadsGuest())), 6_000, 300), "the running agent picks the grant up without a restart");
+
+      // Revocation is immediate in both directions.
+      assert.strictEqual((await runCli(["devices", "deny", "hub", "read", "--room", "lab"], homeEnv(m.guestHome))).status, 0);
+      assert.match(textOf(await hostReadsGuest()), /denied/i);
+      assert.strictEqual((await runCli(["devices", "deny", "laptop", "read", "--room", "lab"], homeEnv(m.hostHome))).status, 0);
+      assert.match(textOf(await guestReadsHost()), /denied/i);
+
+      const audit = fs.readFileSync(path.join(m.root, "audit.log"), "utf8");
+      assert.match(audit, /"type":"permissions_updated"/);
+    } finally {
+      await m.close();
+    }
+  });
+
+  test("grants at invite time: `up --grant read` admits a reader and the join line offers the same back; exec is never grantable", async () => {
+    const m = await twoMachines("invgrant", { inviteGrant: { fields: ["inspectMetadata", "readContent", "readDiff"], text: "read" } });
+    try {
+      assert.deepStrictEqual(m.up.info.invite.grant.sort(), ["inspectMetadata", "readContent", "readDiff"]);
+      assert.match(m.up.info.invite.joinLine, / join --connect --grant read$/);
+      const host = m.spawnAgent(m.hostHome, m.hostRooms, "hostrepo", { "host.txt": "h\n" }, ["--name", "host-agent"]);
+      await host.handshake();
+      assert.ok(await attached(host));
+      const joined = await runCli(["join", "--name", "laptop", "--grant", "read", "--json"], { ...homeEnv(m.guestHome), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      assert.strictEqual(joined.status, 0, joined.stderr);
+      assert.deepStrictEqual(JSON.parse(joined.stdout).granted.sort(), ["inspectMetadata", "readContent", "readDiff"]);
+      const guest = m.spawnAgent(m.guestHome, m.guestRooms, "guestrepo", { "guest.txt": "g\n" }, ["--name", "g"]);
+      await guest.handshake();
+      assert.ok(await attached(guest));
+      assert.match(textOf(await guest.callTool("link_exec", { to: "host-agent", action: "list_dir" })), /host\.txt/);
+      assert.match(textOf(await host.callTool("link_exec", { to: "laptop.g", action: "list_dir" })), /guest\.txt/);
+      // Read is read: the granted device still cannot push a file or run a command.
+      const stored = JSON.parse(fs.readFileSync(path.join(m.up.stateDir, "paired-devices.json"), "utf8"));
+      const laptop = Object.values(stored.devices ?? stored).find((d) => d && d.deviceName === "laptop");
+      assert.ok(laptop, "the laptop is in the host's store");
+      assert.strictEqual(laptop.permissions.execRequest, false);
+      assert.strictEqual(laptop.permissions.fileInbox, false);
+
+      const { createInvite, sanitizeInviteGrant } = await import("../../src/identity.js");
+      assert.deepStrictEqual(sanitizeInviteGrant({ execRequest: true, compact: true, message: true, readContent: true, inspect: true }), { readContent: true });
+      assert.deepStrictEqual(createInvite(m.up.serve.node.identity, { grant: { execRequest: true } }).grant, {});
+      const refused = await runCli(["join", "--grant", "exec"], { ...homeEnv(path.join(m.root, "third")), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      assert.strictEqual(refused.status, 2);
+      assert.match(refused.stderr, /cannot be granted by an invite/);
+    } finally {
+      await m.close();
+    }
+  });
+});
+
+describe("owner decisions: the dashboard", () => {
+  test("its device switches grant read or files and nothing else, only to a paired device, only with the session token", async () => {
+    const m = await twoMachines("uigrant", { ui: true, uiPort: 0 });
+    try {
+      await runCli(["join", "--name", "laptop", "--json"], { ...homeEnv(m.guestHome), AGENTLINX_TICKET: m.up.info.invite.ticket });
+      const page = await httpGet(m.up.ui.url);
+      const token = /<meta name="agentlinx-session" content="([a-f0-9]+)">/.exec(page.text)[1];
+      const post = (body, headers = { "X-AgentLinx-Ui-Token": token }) =>
+        new Promise((resolve, reject) => {
+          const req = http.request(`${m.up.ui.origin}api/devices/permissions`, { method: "POST", headers: { "Content-Type": "application/json", ...headers } }, (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") }));
+          });
+          req.on("error", reject);
+          req.end(JSON.stringify(body));
+        });
+      const state = async () => JSON.parse((await httpGet(`${m.up.ui.origin}api/state`, { "X-AgentLinx-Ui-Token": token })).text);
+      const laptop = (await state()).devices.find((d) => d.name === "laptop");
+      assert.ok(laptop, "the joined machine is listed");
+      assert.deepStrictEqual(laptop.can, { message: true, read: false, files: false, exec: false });
+
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "read", value: true }, {})).status, 403, "no token, no change");
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "exec", value: true })).status, 400, "exec is not a switch");
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "execRequest", value: true })).status, 400);
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "read", value: "yes" })).status, 400);
+      assert.strictEqual((await post({ principalId: "ed25519-sha256:nobody", grant: "read", value: true })).status, 404, "cannot conjure a device");
+      assert.deepStrictEqual((await state()).devices.find((d) => d.name === "laptop").can, { message: true, read: false, files: false, exec: false }, "none of that changed anything");
+
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "read", value: true })).json.ok, true);
+      assert.deepStrictEqual((await state()).devices.find((d) => d.name === "laptop").can, { message: true, read: true, files: false, exec: false });
+      assert.strictEqual((await post({ principalId: laptop.principalId, grant: "read", value: false })).json.ok, true);
+      assert.strictEqual((await state()).devices.find((d) => d.name === "laptop").can.read, false);
+    } finally {
+      await m.close();
+    }
+  });
+});
+
+describe("owner decisions: the owner gate tells both agents", () => {
+  test("a held message is announced to its recipient without its text, then arrives on release", async () => {
+    const m = await twoMachines("hold", { holdEvery: 2 });
+    try {
+      const a = m.spawnAgent(m.hostHome, m.hostRooms, "arepo", {}, ["--name", "alice"]);
+      const b = m.spawnAgent(m.hostHome, m.hostRooms, "brepo", {}, ["--name", "bob"]);
+      await a.handshake();
+      await b.handshake();
+      assert.ok(await attached(a) && await attached(b));
+      await pollUntil(async () => /bob/.test(textOf(await a.callTool("link_list", {}))), 8_000, 200);
+
+      await a.callTool("link_send", { to: "bob", message: "one" });
+      const second = await a.callTool("link_send", { to: "bob", message: "the secret second message" });
+      assert.match(textOf(second), /held for the owner/i, "the sender is told");
+
+      // Bob hears about it: who, and that it waits. Never the body.
+      let seen = "";
+      assert.ok(await pollUntil(async () => {
+        seen += textOf(await b.callTool("link_wait", { timeoutSec: 2 }));
+        return /\[owner gate\]/.test(seen);
+      }, 10_000, 100), `bob was never told: ${seen}`);
+      assert.match(seen, /"one"/);
+      assert.match(seen, /\[owner gate\] A message to you from \\?"alice\\?" is waiting for the room owner to release it/);
+      assert.doesNotMatch(seen, /secret second/, "the held text does not travel in the notice");
+
+      const held = m.up.serve.node.getHeldMessages();
+      assert.strictEqual(held.length, 1);
+      assert.ok(m.up.serve.node.approveMessage(held[0].id));
+      let after = "";
+      assert.ok(await pollUntil(async () => {
+        after += textOf(await b.callTool("link_wait", { timeoutSec: 2 }));
+        return /secret second/.test(after);
+      }, 10_000, 100), "released, it arrives");
+    } finally {
+      await m.close();
+    }
   });
 });

@@ -1,0 +1,21 @@
+{
+  "name": "agentlinx-mcp",
+  "version": "3.5.0",
+  "description": "Alias for `agentlinx mcp`: the AgentLinx MCP server. Install `agentlinx` instead; this package exists so the name cannot be claimed by anyone else.",
+  "type": "module",
+  "license": "MIT",
+  "author": "jsbonsai",
+  "bin": {
+    "agentlinx-mcp": "bin.mjs"
+  },
+  "files": [
+    "bin.mjs",
+    "README.md"
+  ],
+  "dependencies": {
+    "agentlinx": "3.5.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

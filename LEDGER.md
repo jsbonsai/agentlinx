@@ -371,3 +371,116 @@ admits a device with read capabilities.
   stdio agents (A1). Guard rails: project-only, never `$HOME` or `/`, capability-gated,
   sensitive-path filter unchanged, `--no-workspace`.
 - `SECURITY.md` gained §16 and a bullet in §15, written by the same agent that made the change.
+
+## 2026-12-04 — Owner decisions executed (third block of the day)
+
+The owner approved: terminal grants (1), scoped names (2), recipient hold notice (3), the two
+security-posture changes of the truth pass (4), reserving the npm names (5), committing (6), and
+a separate `web/` workspace with its own build for the UI.
+
+- [x] **Committed** the truth pass on branch `quickstart-truth-pass` (`404916e`).
+- [x] **`gh` installed** user-local: v2.106.1 at `~/.local/bin/gh` (official release tarball,
+  checksum verified; `pacman` needed a password). Not logged in: the owner runs `gh auth login`.
+- [x] **1. Terminal grants.** `devices allow|deny` from a terminal (`device_permissions` owner
+  RPC, or a direct locked store edit where no hub runs), `--grant read|files` on `up`, `invite`
+  and `join`, `--room <label>` as a global CLI flag. Measured both directions on two simulated
+  machines: refused by default, opened by one command per side without restarting anything,
+  closed again by `deny`.
+- [x] **2. Scoped names.** `client_hello.agentLabel`, `scopedAgentName()`: agents on a joined
+  machine are `laptop.claude-web`, `laptop.codex-api`. Invariant 22's rule about the device part
+  is unchanged.
+- [x] **3. Hold notice.** `sendHoldNotice()`: the recipient is told a message is waiting, denied
+  or expired, without its text.
+- [x] **Two pre-existing bugs found on the way**, both fixed:
+  `updatePeerPermissions` threw (`Invalid SHA-256 fingerprint`) when given a principal id while
+  another device was connected, which hung the caller for its full RPC timeout; and
+  `serve.stop()` left its 10 s hard-exit timer armed, killing any process that embedded a hub
+  and lived ten seconds past stopping it (found because the new tests run several hubs in one
+  process).
+- [x] **Hub event `routed`** (`LinkNode.onRouted`, names + count + outcome, never text) so a live
+  view can show traffic between agents, not only traffic addressed to the hub.
+- [ ] **5. npm names.** `packages/agentlinx-mcp/` is a ready alias package (depends on the exact
+  `agentlinx` version, runs its MCP launcher). Publishing needs the owner's `npm login`; nothing
+  was published.
+- [x] **UI.** See the next block.
+
+Tests: 5 new cases in `tests/regression/quickstart-truth.test.mjs` (19 total), and
+`s5a-cli-snapshots` updated where it pinned the old "write verb" refusal for `devices allow`.
+
+## 2026-12-04 — One web UI (`web/` → `ui-dist/`)
+
+Owner's direction: everything combined into one or two web UIs plus a homepage the owner makes,
+all one design; reference video "UI Libraries for Claude Code (Ban the AI Look)"; a build step
+is acceptable for `web/` only.
+
+What exists now:
+
+- **One app, two data sources.** `web/` builds to `ui-dist/`. Served by `agentlinx up --ui` it
+  is the live dashboard; served with no session (`npm run demo`, any static host) it runs a
+  simulator that emits the same shapes, so the public demo and the real dashboard cannot drift
+  apart. The old `demo/index.html` (893 lines, stale snippets) and the inline HTML in
+  `src/up-ui.ts` are gone.
+- **Stack, following the video's three kinds.** Foundations: Radix primitives (switch, tabs,
+  tooltip), restyled, no default-shadcn look. Specialists: Sonner (hold toasts with a Release
+  action), Vaul (Add-agent drawer: right on desktop, bottom sheet on phones), cmdk (command
+  menu), NumberFlow (the three hero counters). Motion for the mesh pulses. One standout per
+  page: the mesh. Everything else holds still.
+- **Design tokens** in `web/src/styles/tokens.css`: plain CSS custom properties, no framework,
+  linkable from the homepage. Warm ink, one signal colour (lime) that only means live or
+  needs-a-decision, hairlines instead of cards, Instrument Serif for the few large things,
+  JetBrains Mono for everything a machine said, Hanken Grotesk for UI. Fonts are self-hosted
+  (Latin and Latin Extended, woff2).
+- **Server** (`src/up-ui.ts`): static files by flat name, `script-src 'self'`, session token in a
+  `<meta>` tag, a snapshot with agents-by-machine and devices-with-capabilities, a `backlog`
+  frame of the last 40 events on connect, and `POST /api/devices/permissions` limited to `read`
+  and `files`.
+- **Verified** with real-time headless screenshots (a small DevTools-protocol driver, since
+  virtual-time screenshots froze animations mid-flight): desktop, held state, Add-agent drawer
+  with a minted line, command menu, 400 px phone; and against a real room with real agents: a
+  held message appeared, the `read` switch changed the store (confirmed by `agentlinx devices`),
+  Release delivered.
+
+Not done:
+
+- The owner's homepage (theirs to make; the tokens file is ready for it).
+- A light theme. The tokens are structured for one; only dark is defined.
+- Pairing approval (the four-word SAS) is still terminal-only by design; the UI only announces
+  a request.
+- The UI bundle is 540 kB of JS (175 kB gzip), all local. Fine for a loopback tool; worth
+  code-splitting only if it is ever served over a real network.
+
+### Review of the above, and what it changed (same day)
+
+A second-opinion review before committing found four things; all were acted on:
+
+- **The live `routed` path had only been exercised by the simulator.** Now covered: the SSE
+  test sends a real message between two agents and requires a `routed` frame with from, to,
+  chars and outcome, and no message text.
+- **Namespace squatting.** Device names may contain dots, so a newly invited machine could
+  `join --name laptop.claude-web` and be stored under the name the laptop's own agent is routed
+  by. `uniqueDisplayName` now moves a name asked for inside another device's namespace out of it
+  (`laptop-claude-web`). My first version of that fix reserved the prefix but left the suffix
+  loop unbounded, which hung the hub on exactly that input (caught by the new test, which
+  timed out); the loop is now bounded and the remedy no longer relies on it.
+- **A second invite-admission site** in `initiatePairingForSocket` ignored `invite.grant`. It is
+  only reachable with a secret the hello path already refused, but it now applies the same
+  sanitised grant.
+- **The dashboard trusted a machine's name** to mean "this machine". Agents now carry a `local`
+  flag decided by the key the connection proved, and the UI groups by principal, so a remote
+  device that calls itself "this machine" is not shown with full trust.
+
+Still open, and the owner's to decide (not acted on):
+
+1. **npm.** Publishing `agentlinx@3.5.0` spends the version number the first handoff listed as
+   undecided (3.5.0 or a reset to 0.1.0/1.0.0) and makes the source public. Options: publish the
+   real package now, or publish `0.0.x` placeholders of `agentlinx` and `agentlinx-mcp` just to
+   hold the names. Both packages currently declare a bin called `agentlinx-mcp`; that needs a
+   real install of both to check once they exist on the registry.
+2. **GitHub.** `gh` is installed but nothing was pushed: the history question (full lineage
+   versus a single clean commit) is still open, and a push cannot be taken back.
+3. **The look.** The owner has not seen the new UI; treat it as a proposal.
+
+Still unverified: whether Claude Code, Codex and Cursor start a stdio MCP server with the project
+directory as its working directory (names and shared workspaces depend on it), and `up
+--network lan|tailscale` against a real second machine.
+

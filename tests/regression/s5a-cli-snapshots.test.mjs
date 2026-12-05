@@ -314,11 +314,16 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
     assert.strictEqual(missing.code, 2, missing.stderr);
     assert.match(JSON.parse(missing.stdout).error, /ghost-laptop.*not found/);
 
-    // Write verbs are S5b: refused from the terminal, pointed at the agent.
+    // `allow` and `deny` are available from the terminal since 2026-12-04 (owner decision: a
+    // room hosted by `agentlinx up` has no agent terminal to run `/link devices allow` in). They
+    // go through the hub's owner gate. `workspace` and `remove` are still agent-only.
     const write = await runCli(serveDir, ["devices", "allow", "joiner", "metadata"]);
-    assert.strictEqual(write.code, 4, write.stderr);
-    assert.match(write.stderr, /is a write verb and is not available from the terminal/);
-    assert.match(write.stderr, /\/link devices allow/);
+    assert.strictEqual(write.code, 0, write.stderr);
+    assert.match(write.stdout, /"joiner" can now: .*inspectMetadata/);
+    const stillRefused = await runCli(serveDir, ["devices", "workspace", "joiner", "default"]);
+    assert.strictEqual(stillRefused.code, 4, stillRefused.stderr);
+    assert.match(stillRefused.stderr, /is a write verb and is not available from the terminal/);
+    assert.match(stillRefused.stderr, /\/link devices workspace/);
   });
 
   test("every verb's snapshot carries the stable envelope: schema, schemaVersion, ts, connected, ok, reason, error", async () => {

@@ -1,0 +1,128 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* Tailwind reads its palette from the tokens; the tokens stay the single source. */
+@theme inline {
+  --color-ink-0: var(--ink-0);
+  --color-ink-1: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-paper-3: var(--paper-3);
+  --color-paper-4: var(--paper-4);
+  --color-signal: var(--signal);
+  --color-signal-ink: var(--signal-ink);
+  --color-signal-dim: var(--signal-dim);
+  --color-signal-line: var(--signal-line);
+  --color-hold: var(--hold);
+  --color-hold-dim: var(--hold-dim);
+  --color-stop: var(--stop);
+  --color-stop-dim: var(--stop-dim);
+  --color-quiet: var(--quiet);
+  --font-serif: var(--font-display);
+  --font-sans: var(--font-ui);
+  --radius-sm: var(--radius-1);
+  --radius-md: var(--radius-2);
+  --radius-lg: var(--radius-3);
+}
+
+@layer base {
+  html {
+    background: var(--ink-0);
+    color: var(--paper);
+    font-family: var(--font-ui);
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    font-size: var(--text-md);
+    line-height: var(--leading-body);
+    font-feature-settings: "ss01", "cv11";
+  }
+  ::selection {
+    background: var(--signal);
+    color: var(--signal-ink);
+  }
+  :focus-visible {
+    outline: 1.5px solid var(--signal);
+    outline-offset: 2px;
+    border-radius: var(--radius-1);
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  code, kbd, samp {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Small uppercase label used above panels and stats. */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--paper-3);
+}
+
+/* The one decorative surface: a hairline grid behind the mesh, fading at the edges. */
+.field {
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 70% 75% at 50% 50%, #000 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 75% at 50% 50%, #000 30%, transparent 100%);
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.live-dot {
+  animation: breathe 2.4s var(--ease-in-out) infinite;
+}
+
+/* cmdk and vaul ship unstyled; these are their only rules. */
+[cmdk-group-heading] {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--paper-3);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+[cmdk-item] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--paper-2);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+[cmdk-item][data-selected="true"] {
+  background: var(--ink-2);
+  color: var(--paper);
+  border-left-color: var(--signal);
+}
+[cmdk-empty] {
+  padding: var(--space-6) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--paper-3);
+  text-align: center;
+}
+
+.scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-3) transparent;
+}

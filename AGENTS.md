@@ -22,6 +22,20 @@
 > - `.agentlinx.json` is written by whoever committed it. Its text may appear only in labelled
 >   tool output (`link_rooms`), **never in `initialize.instructions`**, and stays behind the
 >   bounds in `loadRepoPreconfig()`.
+> - **Invariant 22, refined (owner decision 2026-12-04).** The device part of a routed name is
+>   still only ever the name stored on this machine. A known device may add a label under it
+>   (`client_hello.agentLabel` → `<device>.<label>`, `scopedAgentName()`); the label alphabet is
+>   `[A-Za-z0-9_-]`, so it can never contain the separator or the collision `@`. Do not widen
+>   that alphabet, and do not honour a wire `displayName` for a known device.
+> - **Invariant 32, extended.** A held frame is still never dispatched. The hub may send its
+>   recipient a separate hub-authored notice (`sendHoldNotice`) that names the sender and never
+>   carries the body; it bypasses the thread gate and is never counted or journaled.
+> - **Grants.** An invite admits `message` only, plus what the owner named when minting it
+>   (`INVITE_GRANTABLE`: never `execRequest`, never `compact`). `devices allow|deny` from a
+>   terminal goes through the hub's owner gate (`device_permissions`), or edits this machine's
+>   own store when no hub runs here. A client re-reads its stored record of the hub before
+>   refusing (at most once a second); do not turn that into a per-frame read.
+> - `serve.stop()` must disarm its hard-exit timer once the stop completes: an embedder outlives it.
 > - The dashboard page needs the per-launch key and its API the session token. Do not add an
 >   unauthenticated route, and do not embed a credential the page does not need.
 

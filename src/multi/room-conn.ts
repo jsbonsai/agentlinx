@@ -250,7 +250,9 @@ export class LinkConn {
     const logFd = this.openLog();
     const child = spawn(
       this.runtime.command,
-      [...this.runtime.preArgs, this.runtime.mcpScript, "--omp-dir", this.room.dir, "--name", this.name],
+      // `--label`: on a machine that joined a room, the hub routes this agent as
+      // `<device name>.<label>`, so several agents of one device stay distinguishable.
+      [...this.runtime.preArgs, this.runtime.mcpScript, "--omp-dir", this.room.dir, "--name", this.name, "--label", this.name],
       { stdio: ["pipe", "pipe", logFd], env: childEnv(), cwd: childWorkspace },
     );
     this.proc = child;

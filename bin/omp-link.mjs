@@ -1643,9 +1643,81 @@ function permissionSummary(permissions) {
   return granted.length ? granted.join(", ") : "none";
 }
 
+/**
+ * `devices allow|deny <device> <caps>` from a terminal.
+ *
+ * Where a hub runs on this machine the change goes through its owner gate (`device_permissions`),
+ * so the store, every live connection of that device and the audit log change together. Where no
+ * hub runs here (a machine that joined someone else's room) there is nothing to ask: this
+ * machine's own trust store is edited directly, under the store's lock, and running agents pick
+ * the change up on their next request.
+ */
+async function runDevicesGrant(flags, action, target, caps) {
+  if (!target || !caps) {
+    console.error(`Usage: omp-link devices ${action} <device> <capability,capability>   (read = metadata,content,diff; files)`);
+    return EXIT.USAGE;
+  }
+  const parsed = parseCapabilityList(caps);
+  if (parsed.error) {
+    console.error(`${parsed.error} Nothing was changed.`);
+    return EXIT.USAGE;
+  }
+  const params = { device: String(target), [action]: parsed.fields };
+  let snap = await requestLocalHubRpc("device_permissions", params);
+  let via = "hub";
+  if (!snap.ok && snap.connected === false && snap.probe && snap.probe.reachable === false) {
+    via = "store";
+    snap = await editTrustStoreDirectly(String(target), parsed.fields, action === "allow");
+  }
+  const result = snap.ok ? snap.result : null;
+  if (flags.json === true) {
+    writeRpcJson(snap, {
+      device: result?.deviceName ?? null,
+      principalId: result?.principalId ?? null,
+      permissions: result?.permissions ?? null,
+      via,
+    });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`"${plainLine(String(result.deviceName || target), 64)}" can now: ${permissionSummary(result.permissions)}`);
+  if (via === "store") emit("  (no hub runs on this machine; its trust store was updated directly)");
+  return EXIT.OK;
+}
+
+/** The no-hub half of `devices allow|deny`: one locked edit of this state dir's paired store. */
+async function editTrustStoreDirectly(target, fields, value) {
+  try {
+    const { loadTypeScript } = await import("./ts-loader.mjs");
+    const identity = await loadTypeScript(new URL("../src/identity.ts", import.meta.url).href, "omp-link");
+    const authz = await loadTypeScript(new URL("../src/authorization.ts", import.meta.url).href, "omp-link");
+    const audit = await loadTypeScript(new URL("../src/audit.ts", import.meta.url).href, "omp-link");
+    const dir = resolveOmpDir();
+    if (!existsSync(join(dir, "identity"))) {
+      return { connected: false, ok: false, error: `No AgentLinx identity in ${dir}. Name the room with --room <label>.` };
+    }
+    const device = identity.getPairedDevice(target, dir);
+    if (!device) return { connected: true, ok: false, error: `Device "${plainLine(target, 80)}" not found in ${dir}.` };
+    const updates = {};
+    for (const f of fields) updates[f] = value;
+    if (!authz.updateDevicePermissions(device.fingerprint, updates, dir)) {
+      return { connected: true, ok: false, error: `Could not update "${plainLine(device.deviceName, 64)}".` };
+    }
+    audit.appendAuditLog({ type: "permissions_updated", timestamp: Date.now(), target: device.principalId, updates });
+    const after = identity.getPairedDevice(device.principalId, dir);
+    return { connected: true, ok: true, result: { deviceName: device.deviceName, principalId: device.principalId, permissions: after?.permissions ?? null } };
+  } catch (err) {
+    return { connected: false, ok: false, error: `cannot edit the trust store: ${err?.message || String(err)}` };
+  }
+}
+
 async function runDevices(flags, positionals) {
   const action = String(positionals[0] || "list").toLowerCase();
-  if (["allow", "deny", "workspace", "remove"].includes(action)) {
+  if (action === "allow" || action === "deny") return await runDevicesGrant(flags, action, positionals[1], positionals[2]);
+  if (["workspace", "remove"].includes(action)) {
     // S5b owns the write verbs; this build's terminal surface stays read-only.
     console.error(`"omp-link devices ${action}" is a write verb and is not available from the terminal yet.`);
     console.error(`Run it inside the agent: /link devices ${action}${positionals.slice(1).join(" ") ? ` ${positionals.slice(1).join(" ")}` : ""}`);
@@ -1736,6 +1808,36 @@ function writeRpcJson(snap, fields) {
   emitJson({ ...doc, ...fields });
 }
 
+/**
+ * Parse `read,files` / `metadata,content` into permission field names. `read` is the three
+ * read capabilities together; `files` is the file inbox. With `inviteOnly`, anything an invite
+ * may not hand out (exec, compact) is an error, not a silent drop.
+ */
+const INVITE_GRANTABLE = ["observe", "inspectMetadata", "readContent", "readDiff", "fileInbox"];
+function parseCapabilityList(text, { inviteOnly = false } = {}) {
+  const fields = [];
+  for (const raw of String(text).split(",")) {
+    const name = raw.trim().toLowerCase();
+    if (!name) continue;
+    const mapped = name === "read"
+      ? ["inspectMetadata", "readContent", "readDiff"]
+      : name === "files"
+        ? ["fileInbox"]
+        : ACCEPT_CAPABILITIES.has(name) ? [ACCEPT_CAPABILITIES.get(name)] : null;
+    if (!mapped) {
+      return { error: `Unknown capability "${plainLine(raw.trim(), 40)}". One of: read, files, ${[...ACCEPT_CAPABILITIES.keys()].join(", ")}.` };
+    }
+    for (const f of mapped) {
+      if (inviteOnly && !INVITE_GRANTABLE.includes(f)) {
+        return { error: `"${plainLine(raw.trim(), 40)}" cannot be granted by an invite. An invite may grant: read, files, observe.` };
+      }
+      if (!fields.includes(f)) fields.push(f);
+    }
+  }
+  if (fields.length === 0) return { error: "Name at least one capability (read, files, ...)." };
+  return { fields };
+}
+
 /** `accept --allow` and nothing else; a name that matches nothing is a caller error. */
 const ACCEPT_CAPABILITIES = new Map([
   ["message", "message"],
@@ -1822,7 +1924,16 @@ async function runResume(flags, positionals) {
 }
 
 async function runInvite(flags) {
-  const snap = await requestLocalHubRpc("invite_create", {});
+  let grant = null;
+  if (typeof flags.grant === "string") {
+    const parsed = parseCapabilityList(flags.grant, { inviteOnly: true });
+    if (parsed.error) {
+      console.error(`${parsed.error} No invite was minted.`);
+      return EXIT.USAGE;
+    }
+    grant = Object.fromEntries(parsed.fields.map((f) => [f, true]));
+  }
+  const snap = await requestLocalHubRpc("invite_create", grant ? { grant } : {});
   if (!snap.ok) {
     if (flags.json === true) writeRpcJson(snap, {});
     else console.error(snap.error);
@@ -1867,7 +1978,11 @@ async function runInvite(flags) {
       const ticket = mod.encodeJoinTicket({ endpoint: invite.endpoint, fingerprint: invite.fingerprint, code: invite.code, room: ticketRoom });
       if (mod.decodeJoinTicket(ticket)) {
         emit(`\n  Or the same invite as one line (also registers the room and wires that machine's agents):\n`);
-        emit(`  AGENTLINX_TICKET=${ticket} ${existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx"} join --connect`);
+        emit(`  AGENTLINX_TICKET=${ticket} ${existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx"} join --connect${grant ? ` --grant ${flags.grant.trim()}` : ""}`);
+        if (grant) {
+          emit(`\n  This invite admits the joiner with: message, ${Object.keys(grant).join(", ")}.`);
+          emit(`  The --grant on the line above is that machine offering your agents the same; it may remove it.`);
+        }
       }
     } catch {}
   }
@@ -2029,6 +2144,15 @@ async function runJoin(flags, positionals) {
     fingerprint = ticket.fingerprint;
     ticketRoom = ticket.room;
   }
+  let joinGrant = null;
+  if (typeof flags.grant === "string") {
+    const parsed = parseCapabilityList(flags.grant, { inviteOnly: true });
+    if (parsed.error) {
+      console.error(`${parsed.error} Nothing was joined.`);
+      return EXIT.USAGE;
+    }
+    joinGrant = parsed.fields;
+  }
   const roomFlag = typeof flags.room === "string" ? flags.room.trim() : "";
   // join always pairs a FRESH identity in its own directory (a job's, never this machine's own
   // key). A ticket names the room, so the directory defaults to that room's; without a ticket
@@ -2140,6 +2264,18 @@ async function runJoin(flags, positionals) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     const storedName = node.getHubAssignedName() || node.terminalName;
+    // --grant: this machine's owner lets the host's agents read here (or use the file inbox).
+    // It is this side's decision about this side's files, recorded in this side's own store.
+    let granted = null;
+    if (joinGrant) {
+      try {
+        const { loadTypeScript } = await import("./ts-loader.mjs");
+        const authz = await loadTypeScript(new URL("../src/authorization.ts", import.meta.url).href, "omp-link");
+        const updates = Object.fromEntries(joinGrant.map((f) => [f, true]));
+        if (authz.updateDevicePermissions(cert.fingerprint, updates, ompDir)) granted = joinGrant;
+      } catch {}
+      if (!granted) console.error("Joined, but could not record --grant; run: agentlinx devices allow hub " + flags.grant.trim() + " --room " + (roomLabel || "link"));
+    }
     const label = roomLabel || "link";
     // The one-line path finishes the job: the room is registered for `mcp --rooms`, and with
     // --connect the harnesses on this machine are wired. The explicit form keeps printing the
@@ -2160,7 +2296,7 @@ async function runJoin(flags, positionals) {
     if (flags.json === true) {
       emitJson({
         ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: label,
-        ...(finish ? { roomsFile: registered, connect: wiring } : {}),
+        ...(finish ? { roomsFile: registered, connect: wiring, granted: granted ?? [] } : {}),
       });
     } else {
       emit(`Joined ${plainLine(target, 128)} as "${plainLine(storedName, 80)}". State and pinned host recorded in ${ompDir}.`);
@@ -2170,8 +2306,13 @@ async function runJoin(flags, positionals) {
       } else {
         if (registered) emit(`Room "${label}" registered in ${registered}.`);
         // Say what an invite grants, so the first refused link_exec is not a surprise.
-        emit("This device can message the room. Reading repos across machines (link_exec) and file transfer need");
-        emit("a grant from each side's owner; a joined device starts message-only.");
+        if (granted) {
+          emit(`The host's agents may here: message, ${granted.join(", ")}  (undo: agentlinx devices deny hub ${flags.grant.trim()} --room ${label}).`);
+        } else {
+          emit("The host's agents can message this machine but not read its repos. To allow that:");
+          emit(`  agentlinx devices allow hub read --room ${label}`);
+        }
+        emit("What this machine may do in the room is the host's decision (agentlinx devices allow <this device> read, there).");
         if (wiring) {
           for (const line of renderConnect(wiring)) emit(line);
         } else {
@@ -2359,6 +2500,15 @@ async function runUp(flags) {
     : (typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : undefined);
 
   const roomsFile = typeof flags.file === "string" && flags.file.trim() ? flags.file.trim() : undefined;
+  let inviteGrant;
+  if (typeof flags.grant === "string") {
+    const parsed = parseCapabilityList(flags.grant, { inviteOnly: true });
+    if (parsed.error) {
+      console.error(`--grant: ${parsed.error}`);
+      return EXIT.USAGE;
+    }
+    inviteGrant = { fields: parsed.fields, text: flags.grant.trim() };
+  }
   const room = roomName || "lab";
   const stateDir = customOmpDir ? resolve(customOmpDir) : join(homedir(), ".agentlinx", "rooms", room);
 
@@ -2383,6 +2533,7 @@ async function runUp(flags) {
       allowAnyInterface: flags.allowAnyInterface === true,
       customOmpDir,
       roomsFile,
+      inviteGrant,
       token: typeof flags.token === "string" ? flags.token : process.env.AGENTLINX_MCP_TOKEN,
       ui: flags.ui === true,
       uiPort: flags.uiPort !== undefined ? Number(flags.uiPort) : undefined,
@@ -2723,6 +2874,19 @@ if (head === "mcp" && argv[0] === "mcp") {
 
   const { command, positionals, flags } = invocation;
   let code = EXIT.OK;
+
+  // `--room <label>` points a command at that room's state directory. The verbs that create or
+  // name a room (`up`, `down`, `join`, `serve`) read --room themselves.
+  if (typeof flags.room === "string" && !["up", "down", "join", "serve", "rooms", "help", "version"].includes(command)) {
+    const label = flags.room.trim();
+    const dir = join(homedir(), ".agentlinx", "rooms", label);
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/.test(label) || !existsSync(dir)) {
+      console.error(`--room "${label.slice(0, 80).replace(/[^\x20-\x7E]/g, "?")}": no such room on this machine (${dir}). See: agentlinx rooms list`);
+      process.exit(EXIT.USAGE);
+    }
+    process.env.AGENTLINX_DIR = dir;
+    delete process.env.OMP_DIR;
+  }
 
   switch (command) {
     case "help":

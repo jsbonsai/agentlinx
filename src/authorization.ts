@@ -103,6 +103,7 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
         case "snapshot_pairing":
         case "invite_create":
         case "device_revoke":
+        case "device_permissions":
           return "execRequest";
         case "message_send":
           return "message";

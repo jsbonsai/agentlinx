@@ -89,12 +89,12 @@ describe("AgentLinx UX Supercharge: .agentlinx.json, up --ui Mission Control, an
       assert.ok(up.ui?.url, "ui handle must be created when ui: true");
       const page = await httpReq(up.ui.url);
       assert.strictEqual(page.status, 200);
-      assert.match(page.text, /AgentLinx Mission Control/);
-      assert.match(page.text, /Standby Worker Prompt/);
+      assert.match(page.text, /<div id="root"><\/div>/, "the page is the built web app");
+      assert.match(page.text, /<script type="module"[^>]* src="\.\/assets\//, "its code is loaded from this server");
 
-      // Extract embedded CSRF token from the localhost page
-      const m = /const CSRF = "([a-f0-9]+)"/.exec(page.text);
-      assert.ok(m, "dashboard must embed per-launch CSRF token");
+      // The per-launch session token rides in the page only the key holder can fetch.
+      const m = /<meta name="agentlinx-session" content="([a-f0-9]+)">/.exec(page.text);
+      assert.ok(m, "dashboard must embed the per-launch session token");
       const csrf = m[1];
 
       // GET /api/state returns live peers and PQ capability (session token required)
@@ -102,7 +102,8 @@ describe("AgentLinx UX Supercharge: .agentlinx.json, up --ui Mission Control, an
       assert.strictEqual(state.status, 200);
       assert.strictEqual(state.json?.ok, true);
       assert.strictEqual(state.json?.room, "mission");
-      assert.ok(Array.isArray(state.json?.peers));
+      assert.ok(Array.isArray(state.json?.agents) && state.json.agents.some((a) => a.kind === "hub"));
+      assert.ok(Array.isArray(state.json?.devices));
 
       // POST /api/invite without CSRF token is rejected (403)
       const unauthInv = await httpReq(`${up.ui.origin}api/invite`, { method: "POST", body: "{}" });

@@ -58,7 +58,7 @@ export interface ServeOptions {
 }
 
 export interface ServeEvent {
-  event: "peers" | "message" | "thread" | "pairing_request" | "pairing_closed" | "notice";
+  event: "peers" | "message" | "routed" | "thread" | "pairing_request" | "pairing_closed" | "notice" | "devices";
   [key: string]: unknown;
 }
 
@@ -254,6 +254,14 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     else chatter(`message from ${from} (${chars} chars)`);
   };
 
+  // Every routed chat or direct message, for an embedder's live view: names, a count and the
+  // outcome. It is not printed (a busy room would drown the operator's terminal) and it never
+  // carries text (invariant 31).
+  node.onRouted = (ev) => {
+    if (!emitting()) return;
+    tap({ event: "routed", from: bound(String(ev.from), 64), to: bound(String(ev.to), 64), chars: ev.chars, outcome: ev.outcome });
+  };
+
   // Kind, names and character counts only — never the text (invariant 31), same as onMessage.
   node.onThreadEvent = (ev) => {
     if (!emitting()) return;
@@ -423,6 +431,11 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     } catch {}
     removePidFileIfOurs();
     closeAuditLog();
+    // The hard exit bounds a stop that hangs. This one finished, so disarm it: left armed it
+    // fires ten seconds later in whatever process embedded this hub (`agentlinx up` stopping one
+    // room, a test that starts several) and takes that process down with exit code 1.
+    if (hardExit) clearTimeout(hardExit);
+    hardExit = null;
     settleDone(0);
   }
 

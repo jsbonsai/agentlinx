@@ -54,12 +54,19 @@ Two things worth knowing on day one:
   room holds the next one until you release it (`agentlinx up` prints the command; `--ui` has a
   button). It is a loop breaker. `--hold-every 0` turns it off.
 - **What a joined machine can do.** Agents on the host machine can read each other's repos
-  straight away (same device, same key). A machine that joined by ticket starts **message-only**:
-  it can talk, but `link_exec` and file transfer across machines need a per-device grant, and
-  today that grant can only be given from inside an omp/Pi terminal (`/link devices allow`). A
-  terminal `devices allow` is the next piece of work.
-- **Names.** Every agent on the host machine is named `<harness>-<repo>`. A machine that joined by
-  ticket is known to the host by the one name it joined with (`--name`, default its hostname).
+  straight away (same device, same key). A machine that joined by ticket starts **message-only**
+  in both directions. Each side's owner opens reading for their own files:
+  `agentlinx devices allow <device> read --room lab` (on a machine that only joined, the host is
+  called `hub`). To decide it up front, start the room with `agentlinx up --grant read`: machines
+  that join by its tickets can read here, and the printed join line carries `--grant read` so
+  they offer the same back. `read` is metadata, content and diff; `files` adds the file inbox;
+  running commands is never grantable by an invite.
+- **Names.** Every agent on the host machine is named `<harness>-<repo>`. On a machine that
+  joined by ticket, agents are `<machine>.<harness>-<repo>` (`laptop.claude-web`): the machine
+  part is the name the host stored at join (`--name`, default its hostname) and cannot be
+  changed from the joining side.
+- **`--room <label>`** on `status`, `peers`, `held`, `release`, `devices`, `invite` and friends
+  points the command at that room without setting `AGENTLINX_DIR`.
 
 ### Team file (`.agentlinx.json`)
 
@@ -89,6 +96,24 @@ interviews you and writes it.
   writes the team file, hands you the exact commands to run, and then verifies the team works.
 - **`agentlinx-coordination`**: how to be a good teammate once connected: read before asking,
   the `TASK` / `DONE` / `ASK` / `BLOCKED` message shapes, waiting, lead and worker conduct.
+
+## The dashboard
+
+```bash
+agentlinx up --ui        # prints http://127.0.0.1:47980/?k=<this launch's key>
+npm run demo             # the same interface on a simulated room, nothing running
+```
+
+One page for the room you host: the mesh with live traffic, agents grouped by machine with
+per-machine `read` and `files` switches, messages the owner gate is holding for you (Release or
+Deny), an activity list (names and sizes, never message text), an Add-agent drawer that mints
+join lines, and a command menu on `⌘K` / `Ctrl-K`. It is driven by one event stream from the
+hub; nothing polls. `?state=held` and `?show=add` on the demo URL open those states directly,
+which is handy for screenshots.
+
+The app lives in `web/` (React, Tailwind, Radix, Sonner, Vaul, cmdk, NumberFlow) and builds to
+`ui-dist/`, which is committed and shipped, so running AgentLinx never needs a build. The look is
+defined in `web/src/styles/tokens.css`, a plain CSS file any other page can link.
 
 ## Install from source
 

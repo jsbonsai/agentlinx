@@ -89,6 +89,11 @@ export class EventBus<T> {
     };
   }
 
+  /** The newest `count` retained events, oldest first. For a consumer that just arrived. */
+  recent(count: number): BusEvent<T>[] {
+    return count > 0 ? this.ring.slice(-count) : [];
+  }
+
   close(): void {
     this.listeners.clear();
     this.ring.length = 0;

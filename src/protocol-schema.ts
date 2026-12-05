@@ -31,6 +31,20 @@ export interface BaseMessage {
   [key: string]: any;
 }
 
+export const MAX_AGENT_LABEL_LENGTH = 40;
+
+/**
+ * An agent label is the part of a routed name a peer chooses for itself, so it is held to the
+ * plainest alphabet there is: ASCII letters, digits, `_` and `-`. No dot (the dot is the
+ * separator between device and label, and must stay unambiguous), no `@` (the collision suffix),
+ * no whitespace, nothing a terminal or a model could render as something else.
+ */
+export function sanitizeAgentLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const clean = value.normalize("NFKC").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, MAX_AGENT_LABEL_LENGTH).replace(/-+$/g, "");
+  return clean.length > 0 ? clean : null;
+}
+
 export interface ClientHelloMsg extends BaseMessage {
   type: "client_hello";
   version: 5;
@@ -41,6 +55,13 @@ export interface ClientHelloMsg extends BaseMessage {
   inviteSecret?: string;
   host?: string;
   cwd?: string;
+  /**
+   * What this agent calls itself on its own machine (`claude-web`). Optional and advisory: a hub
+   * that already knows the device keeps the device name it stored and uses this only as a label
+   * under it (`laptop.claude-web`), so one device can run several distinguishable agents without
+   * any of them choosing a name outside its own device's namespace.
+   */
+  agentLabel?: string;
 }
 
 export interface ServerHelloMsg extends BaseMessage {
@@ -457,6 +478,11 @@ export function parseWireMessage(
       return { ok: false, error: "client_hello displayName is empty after sanitising", closeCode: 4400 };
     }
     obj.displayName = cleanName;
+    // Advisory, so a malformed label is dropped rather than refused: the hello is still valid
+    // and the agent is simply routed by its device name.
+    const label = sanitizeAgentLabel(obj.agentLabel);
+    if (label) obj.agentLabel = label;
+    else delete obj.agentLabel;
   } else if (msgType === "server_hello") {
     if (!obj.roomId || typeof obj.roomId !== "string" || obj.roomId.length > 128) {
       return { ok: false, error: "server_hello missing valid roomId", closeCode: 4400 };

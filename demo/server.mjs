@@ -1,158 +1,70 @@
 #!/usr/bin/env node
-// Local loopback HTTP server for the AgentLinx interactive demo UI (`npm run demo`).
-// Serves demo/index.html on http://127.0.0.1:47980/ and exposes GET /api/run-live (SSE)
-// protected by strict loopback Host check, Sec-Fetch-Site/Origin CSRF protection,
-// and an activeChild single-flight lock with SIGKILL fallback.
 
-import * as fs from "node:fs";
-import * as http from "node:http";
-import * as path from "node:path";
-import { spawn } from "node:child_process";
+// `npm run demo`: the AgentLinx web UI on simulated data.
+//
+// It serves the built app in ../ui-dist exactly as it is. With no session in the page, the app
+// runs its own simulator, so this is the same interface `agentlinx up --ui` shows, with a room
+// that does not exist. Loopback only, static files only, nothing to authenticate.
+//
+//   npm run demo                  http://127.0.0.1:47981/
+//   npm run demo -- --port 5000
+//   ...?state=held                open with a message waiting on the owner
+//   ...?show=add                  open with the Add-agent drawer
+
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEMO_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO = path.resolve(DEMO_DIR, "..");
-const HTML_PATH = path.join(DEMO_DIR, "index.html");
-const SIM_SCRIPT = path.join(REPO, "scripts", "simulate-teams.mjs");
-const PORT = Number(process.env.AGENTLINX_DEMO_PORT || 47980);
-const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
-const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+const DIST = join(fileURLToPath(new URL("..", import.meta.url)), "ui-dist");
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
 
-let activeChild = null;
-
-function isTrustedDemoRequest(req) {
-  const host = String(req.headers.host || "").trim().toLowerCase();
-  if (!ALLOWED_HOSTS.has(host)) return false;
-  const fetchSite = req.headers["sec-fetch-site"];
-  if (fetchSite && fetchSite !== "same-origin") return false;
-  const origin = req.headers.origin;
-  if (origin && !ALLOWED_ORIGINS.has(origin)) return false;
-  const referer = req.headers.referer;
-  if (referer) {
-    try {
-      if (!ALLOWED_ORIGINS.has(new URL(referer).origin)) return false;
-    } catch {
-      return false;
-    }
-  }
-  // Require at least one same-origin browser signal (Sec-Fetch-Site or Referer) for EventSource GET.
-  if (!fetchSite && !referer && !origin) return false;
-  return true;
+const portFlag = process.argv.indexOf("--port");
+const port = portFlag === -1 ? 47981 : Number(process.argv[portFlag + 1]);
+if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  console.error("--port must be an integer 0-65535");
+  process.exit(2);
 }
 
-const server = http.createServer((req, res) => {
-  const host = String(req.headers.host || "").trim().toLowerCase();
-  if (!ALLOWED_HOSTS.has(host)) {
-    res.writeHead(403, { "Content-Type": "text/plain" });
-    res.end("Invalid Host header");
+const server = createServer((req, res) => {
+  const bound = server.address();
+  const host = String(req.headers.host || "").toLowerCase();
+  if (host !== `127.0.0.1:${bound.port}` && host !== `localhost:${bound.port}`) {
+    res.writeHead(403).end();
     return;
   }
-
-  let url;
+  const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+  // Two shapes only: the page, and a flat file name under assets/. Never a path from the request.
+  const asset = /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]{0,120})$/.exec(pathname);
+  const file = pathname === "/" || pathname === "/index.html" ? join(DIST, "index.html") : asset ? join(DIST, "assets", asset[1]) : null;
+  if (req.method !== "GET" || !file) {
+    res.writeHead(404).end();
+    return;
+  }
   try {
-    url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
-  } catch {
-    res.writeHead(400, { "Content-Type": "text/plain" });
-    res.end("Bad request");
-    return;
-  }
-
-  if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
-    const html = fs.readFileSync(HTML_PATH, "utf8");
+    const body = readFileSync(file);
     res.writeHead(200, {
-      "Content-Type": "text/html; charset=utf-8",
+      "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy":
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     });
-    res.end(html);
-    return;
+    res.end(body);
+  } catch {
+    res.writeHead(asset ? 404 : 500, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end(asset ? "" : "The web UI is not built in this checkout. Run `npm run build:web` once.\n");
   }
-
-  if (req.method === "GET" && url.pathname === "/api/run-live") {
-    if (!isTrustedDemoRequest(req)) {
-      res.writeHead(403, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Cross-origin or untrusted request rejected" }));
-      return;
-    }
-    if (activeChild !== null) {
-      res.writeHead(429, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "A live simulation is already running" }));
-      return;
-    }
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-store",
-      Connection: "keep-alive",
-    });
-    const send = (obj) => {
-      try {
-        res.write(`data: ${JSON.stringify(obj)}\n\n`);
-      } catch {}
-    };
-    const child = spawn(process.execPath, [SIM_SCRIPT], {
-      cwd: REPO,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    activeChild = child;
-    let killTimer = null;
-    const maxRunTimer = setTimeout(() => {
-      if (activeChild === child) {
-        send({ type: "line", text: "Simulation exceeded 120s timeout; stopping." });
-        try { child.kill("SIGTERM"); } catch {}
-        killTimer = setTimeout(() => {
-          if (activeChild === child) {
-            try { child.kill("SIGKILL"); } catch {}
-          }
-        }, 3_000);
-        killTimer.unref?.();
-      }
-    }, 120_000);
-    maxRunTimer.unref?.();
-
-    const pipeLines = (stream) => {
-      let buf = "";
-      stream.setEncoding("utf8");
-      stream.on("data", (chunk) => {
-        buf += chunk;
-        let nl;
-        while ((nl = buf.indexOf("\n")) !== -1) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (line) send({ type: "line", text: line });
-        }
-      });
-    };
-    pipeLines(child.stdout);
-    pipeLines(child.stderr);
-    child.on("close", (code) => {
-      clearTimeout(maxRunTimer);
-      clearTimeout(killTimer);
-      if (activeChild === child) activeChild = null;
-      send({ type: "done", code: code ?? 1 });
-      res.end();
-    });
-    req.on("close", () => {
-      if (activeChild === child) {
-        try { child.kill("SIGTERM"); } catch {}
-        killTimer = setTimeout(() => {
-          if (activeChild === child) {
-            try { child.kill("SIGKILL"); } catch {}
-          }
-        }, 3_000);
-        killTimer.unref?.();
-      }
-    });
-    return;
-  }
-
-  res.writeHead(404, { "Content-Type": "text/plain" });
-  res.end("Not found");
 });
-server.headersTimeout = 15_000;
-server.keepAliveTimeout = 10_000;
-server.on("error", (err) => {
-  console.error(`Demo server error: ${err.message}`);
-});
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`AgentLinx Interactive Demo listening at http://127.0.0.1:${PORT}/`);
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`AgentLinx demo (simulated room): http://127.0.0.1:${server.address().port}/`);
+  console.log("Ctrl-C stops it.");
 });

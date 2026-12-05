@@ -22,7 +22,8 @@
     "setup": "./setup.sh",
     "smoke": "node scripts/smoke.mjs",
     "simulate": "node scripts/simulate-teams.mjs",
-    "demo": "node demo/server.mjs"
+    "demo": "node demo/server.mjs",
+    "build:web": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build"
   },
   "files": [
     ".claude-plugin",
@@ -37,7 +38,8 @@
     "index.ts",
     "setup.sh",
     "skills",
-    "src"
+    "src",
+    "ui-dist"
   ],
   "keywords": [
     "agentlinx",

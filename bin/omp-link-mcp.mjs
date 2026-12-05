@@ -26,6 +26,7 @@ Usage:
 
 Options:
   --name <name>     Terminal name to present on the mesh (default: <link.json name or hostname>-mcp)
+  --label <label>   This agent's label under its device name on a hub that knows the device
   --omp-dir <dir>   State root override, equivalent to OMP_DIR
   -h, --help        Show this help
   -v, --version     Show version
@@ -46,12 +47,13 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") return { help: true };
     if (arg === "-v" || arg === "--version") return { version: true };
-    if (arg === "--name" || arg === "--omp-dir" || arg === "--dir") {
+    if (arg === "--name" || arg === "--omp-dir" || arg === "--dir" || arg === "--label") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("-")) {
         fail(`${arg} needs a value. Run agentlinx-mcp --help.`);
       }
       if (arg === "--name") options.terminalName = value;
+      else if (arg === "--label") options.agentLabel = value;
       else options.ompDir = value;
       i++;
       continue;
@@ -85,5 +87,6 @@ const { startMcpServer } = await loadTypeScript(
 
 startMcpServer({
   terminalName: args.terminalName,
+  agentLabel: args.agentLabel,
   customOmpDir: args.ompDir,
 });

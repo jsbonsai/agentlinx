@@ -135,8 +135,9 @@ Reply: DONE setup-1 with the file path. [FINAL ANSWER - No reply needed]
 Print only the commands this user needs, in order, with the reason for each. Fill in real values.
 
 ```
-1. On <host machine>, start the room (stays up after the terminal closes):
-     npx -y agentlinx up --room shop --network tailscale --detach
+1. On <host machine>, start the room (stays up after the terminal closes). Add --grant read
+   if machines that join should be able to read repos here, and offer the same back:
+     npx -y agentlinx up --room shop --network tailscale --detach --grant read
 
 2. On <host machine>, wire its agents (once; works in every repo):
      npx -y agentlinx connect --apply
@@ -144,7 +145,7 @@ Print only the commands this user needs, in order, with the reason for each. Fil
 3. On <each other machine>, paste the one line step 1 printed. It starts with
    AGENTLINX_TICKET=, works once, and expires in 5 minutes. For each further machine,
    mint a fresh line on the host:
-     AGENTLINX_DIR=~/.agentlinx/rooms/shop agentlinx invite
+     agentlinx invite --room shop --grant read
 
 4. Restart each harness so it loads the server.
 ```
@@ -163,13 +164,17 @@ it. `agentlinx up --ui` shows held messages with a Release button; `agentlinx he
 Setup is finished when you have seen it work, not when the files exist.
 
 1. `link_rooms`: you are `attached` under the planned name, and it reports the workspace you share.
-2. `link_list`: every planned teammate is listed under its planned name. A name with an `@` suffix
-   means two agents asked for the same name; fix the team file and restart that agent.
+2. `link_list`: every planned teammate is listed under its planned name. Agents on a machine
+   that joined by ticket appear as `<machine>.<name>` (for example `laptop.codex-api`); use that
+   full name in the team files and in `to`. A name with an `@` suffix means two agents asked for
+   the same name; fix the team file and restart that agent.
 3. For each teammate, `link_exec` with `git_status`. Agents on the same machine as the host can
-   read each other at once. A machine that joined by ticket starts message-only, so a refusal
-   there ("explicitly denied for this device") is the designed default, not a bug. Tell the user
-   plainly: cross-machine reading needs a per-device grant from the owner, and plan the work so
-   those agents exchange facts by message until it is granted.
+   read each other at once. A machine that joined by ticket starts message-only in both
+   directions, so a refusal there ("explicitly denied for this device") is the designed default,
+   not a bug. Give the user the two commands, one per side, and let them decide:
+   on the host `agentlinx devices allow <machine> read --room <room>`; on the joined machine
+   `agentlinx devices allow hub read --room <room>`. (Starting the room with `up --grant read`
+   settles both at join time.)
 4. Send each teammate one `TASK` that needs a one-line answer (for example, "reply with your role
    and the paths you own") and `link_wait` for the `DONE`. Compare the answer with the plan.
 

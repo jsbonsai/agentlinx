@@ -8,7 +8,12 @@
  *   - the page itself is served only to a request carrying the per-launch key that `up` printed
  *     in the URL (`/?k=<key>`); without it there is nothing to read;
  *   - every API call needs the per-launch session token embedded in that page;
- *   - the page loads nothing from the network and is served with a nonce-locked CSP.
+ *   - the page loads nothing from the network: scripts, styles and fonts come from this server
+ *     only (`script-src 'self'`), and the only thing it may connect to is this server.
+ *
+ * The page itself is the built web app in `ui-dist/` (source in `web/`). This file serves those
+ * static files and the API they call; it renders no HTML of its own. The same build, opened
+ * without a session (a static host, `npm run demo`), runs on simulated data.
  *
  * Data flow. Nothing here polls. The hub publishes events to an `EventBus` the moment they
  * happen; `/api/events` is a Server-Sent Events stream that sends one snapshot on connect and a
@@ -17,10 +22,13 @@
  */
 
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as http from "node:http";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getVersion } from "./command-registry.mjs";
 import { type EventBus } from "./events.js";
-import { createInvite } from "./identity.js";
+import { createInvite, type DevicePermissions, loadPairedDevices } from "./identity.js";
 import { type LinkNode } from "./link-node.js";
 import { type ServeEvent } from "./serve.js";
 import { encodeJoinTicket } from "./ticket.js";
@@ -32,10 +40,15 @@ export interface UpUiOptions {
   endpoint: string;
   /** Hub events. The stream is driven by these; there is no refresh timer. */
   events: EventBus<ServeEvent>;
+  /** The room's state directory: where its paired-device store and guest identities live. */
+  stateDir: string;
   /** The chat-only guest command, present only when the MCP endpoint has a publicly trusted cert. */
   guestSnippet?: string | null;
   /** How printed commands invoke the CLI (`npx -y agentlinx`, or `agentlinx` from a checkout). */
   cli?: string;
+  /** Capabilities every invite minted here carries, and the matching join-line suffix. */
+  inviteGrant?: Record<string, boolean>;
+  joinSuffix?: string;
   port?: number;
 }
 
@@ -51,6 +64,7 @@ export interface UpUiHandle {
 export const DEFAULT_UP_UI_PORT = 47980;
 const SSE_KEEPALIVE_MS = 25_000;
 const MAX_STREAMS = 8;
+const BACKLOG_EVENTS = 40;
 
 function sameSecret(given: string, expected: string): boolean {
   const a = Buffer.from(given, "utf8");
@@ -95,191 +109,94 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
   });
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
-}
+/** Where the built web app lives, relative to this file: `<package>/ui-dist`. */
+const UI_DIST = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), "ui-dist");
 
-function renderDashboardHtml(opts: UpUiOptions, sessionToken: string, nonce: string): string {
-  const pqCapable = isPostQuantumKeyExchange(getPreferredEcdhCurve());
-  const standbyPrompt =
-    `You are a worker in AgentLinx room "${opts.room}". Call link_wait in a loop. `
-    + `When you receive a TASK from the orchestrator, do it in this repo, verify it, `
-    + `reply with "DONE <summary> [FINAL ANSWER - No reply needed]" via link_send, then call link_wait again.`;
-  const room = escapeHtml(opts.room);
+const MIME: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json; charset=utf-8",
+};
 
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentLinx Mission Control — ${room}</title>
-  <style nonce="${nonce}">
-    :root { --bg:#090c12; --card:#111622; --card2:#161d2d; --border:#243047; --fg:#eef3fb; --muted:#8ea0bc; --blue:#38bdf8; --green:#34d399; --amber:#fbbf24; --red:#f87171; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --sans:Inter,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:var(--bg); color:var(--fg); font-family:var(--sans); padding:22px; }
-    .wrap { max-width:980px; margin:0 auto; display:grid; gap:16px; }
-    header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:14px 18px; background:var(--card); border:1px solid var(--border); border-radius:12px; }
-    h1 { margin:0; font-size:18px; }
-    h1 span { color:var(--blue); }
-    .pill { font-family:var(--mono); font-size:11.5px; padding:4px 10px; border-radius:999px; background:rgba(52,211,153,.12); color:var(--green); border:1px solid rgba(52,211,153,.3); }
-    .pill.off { background:rgba(248,113,113,.12); color:var(--red); border-color:rgba(248,113,113,.3); }
-    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:15px; display:flex; flex-direction:column; gap:10px; }
-    .card h2 { margin:0; font-size:14px; display:flex; justify-content:space-between; align-items:center; }
-    .muted { color:var(--muted); font-size:12.5px; }
-    .row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; background:var(--card2); border:1px solid var(--border); border-radius:8px; font-size:13px; }
-    .row + .row { margin-top:6px; }
-    code, pre { margin:0; font-family:var(--mono); font-size:11.5px; color:var(--blue); background:#070a0f; border:1px solid #1e293d; border-radius:7px; padding:8px 10px; overflow-x:auto; white-space:pre-wrap; word-break:break-all; }
-    button { font-family:var(--sans); font-size:12px; font-weight:600; padding:6px 11px; border-radius:7px; border:1px solid var(--border); background:var(--card2); color:var(--fg); cursor:pointer; }
-    button:hover { border-color:var(--blue); }
-    button.ok { background:rgba(52,211,153,.14); border-color:rgba(52,211,153,.4); color:var(--green); }
-    button.deny { background:rgba(248,113,113,.12); border-color:rgba(248,113,113,.4); color:var(--red); margin-left:6px; }
-    @media (max-width:780px) { .grid { grid-template-columns:1fr; } }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <header>
-      <div>
-        <h1>AgentLinx Mission Control · room <span>${room}</span></h1>
-        <div class="muted">v${escapeHtml(getVersion())} · hub <code>${escapeHtml(opts.endpoint)}</code></div>
-      </div>
-      <div>
-        <span class="pill" id="live">connecting</span>
-        <span class="pill">${pqCapable ? "PQ TLS 1.3 (X25519MLKEM768)" : "TLS 1.3 (X25519)"}</span>
-      </div>
-    </header>
+const PAGE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
+  + "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-    <div class="grid">
-      <section class="card">
-        <h2>Connected Agents <span class="muted" id="peer-count">0 online</span></h2>
-        <div id="peers-list"><div class="muted">Waiting for agents to join...</div></div>
-      </section>
-
-      <section class="card">
-        <h2>Held Messages &amp; Approvals <span class="muted" id="held-count">0 held</span></h2>
-        <div id="held-list"><div class="muted">No messages waiting for approval.</div></div>
-      </section>
-    </div>
-
-    <section class="card">
-      <h2>Add an agent <button id="btn-invite" class="ok">New join line (5 min, single use)</button></h2>
-      <div class="muted">This machine, every repo:</div>
-      <code>${escapeHtml(opts.cli ?? "npx -y agentlinx")} connect --apply</code>
-      <div class="muted">Another machine — paste one line there:</div>
-      <code id="invite-box">Click the button to mint a single-use join line.</code>
-      ${opts.guestSnippet ? `<div class="muted">Chat-only guest, nothing to install (cannot read repos or send files):</div>\n      <code>${escapeHtml(opts.guestSnippet)}</code>` : ""}
-    </section>
-
-    <section class="card">
-      <h2>Standby Worker Prompt <button id="btn-copy-standby">Copy Prompt</button></h2>
-      <div class="muted">Paste this into any Codex, Cursor, or Claude Code window to turn it into a responsive worker:</div>
-      <pre id="standby-prompt">${escapeHtml(standbyPrompt)}</pre>
-    </section>
-  </div>
-
-  <script nonce="${nonce}">
-    const CSRF = ${JSON.stringify(sessionToken)};
-    async function post(url, body = {}) {
-      const r = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-AgentLinx-Ui-Token": CSRF },
-        body: JSON.stringify(body),
-      });
-      return r.json();
-    }
-
-    function emptyNote(text) {
-      const d = document.createElement("div");
-      d.className = "muted";
-      d.textContent = text;
-      return d;
-    }
-
-    function render(d) {
-      const peers = d.peers || [];
-      document.getElementById("peer-count").textContent = peers.filter((p) => !p.isSelf).length + " online";
-      const pBox = document.getElementById("peers-list");
-      pBox.replaceChildren();
-      if (peers.length === 0) pBox.appendChild(emptyNote("Waiting for agents to join..."));
-      for (const p of peers) {
-        const row = document.createElement("div");
-        row.className = "row";
-        const left = document.createElement("span");
-        left.textContent = p.name + (p.workspaceLabel ? " (" + p.workspaceLabel + ")" : "");
-        const right = document.createElement("span");
-        right.className = "muted";
-        right.textContent = p.isSelf ? "hub" : "connected";
-        row.append(left, right);
-        pBox.appendChild(row);
-      }
-
-      const held = d.held || [];
-      document.getElementById("held-count").textContent = held.length + " held";
-      const hBox = document.getElementById("held-list");
-      hBox.replaceChildren();
-      if (held.length === 0) hBox.appendChild(emptyNote("No messages waiting for approval."));
-      for (const h of held) {
-        const row = document.createElement("div");
-        row.className = "row";
-        const lbl = document.createElement("span");
-        lbl.textContent = h.from + " → " + h.to + " (" + h.chars + " chars)";
-        const btns = document.createElement("span");
-        const okBtn = document.createElement("button");
-        okBtn.className = "ok";
-        okBtn.textContent = "Release";
-        okBtn.onclick = () => post("/api/held/release", { id: h.id });
-        const denyBtn = document.createElement("button");
-        denyBtn.className = "deny";
-        denyBtn.textContent = "Deny";
-        denyBtn.onclick = () => post("/api/held/deny", { id: h.id });
-        btns.append(okBtn, denyBtn);
-        row.append(lbl, btns);
-        hBox.appendChild(row);
-      }
-    }
-
-    // One stream; the server pushes a snapshot on connect and after every hub event.
-    const live = document.getElementById("live");
-    const stream = new EventSource("/api/events?t=" + encodeURIComponent(CSRF));
-    stream.addEventListener("state", (e) => { render(JSON.parse(e.data)); });
-    stream.onopen = () => { live.textContent = "live"; live.className = "pill"; };
-    stream.onerror = () => { live.textContent = "reconnecting"; live.className = "pill off"; };
-
-    document.getElementById("btn-invite").addEventListener("click", async () => {
-      const res = await post("/api/invite");
-      if (res.ok && res.joinLine) document.getElementById("invite-box").textContent = res.joinLine;
-    });
-
-    document.getElementById("btn-copy-standby").addEventListener("click", async (e) => {
-      try {
-        await navigator.clipboard.writeText(document.getElementById("standby-prompt").textContent);
-        e.target.textContent = "Copied";
-        setTimeout(() => { e.target.textContent = "Copy Prompt"; }, 1200);
-      } catch {}
-    });
-  </script>
-</body>
-</html>`;
-}
+/** What the dashboard may switch for a device. Mirrors the invite ceiling: never exec. */
+const UI_GRANTS: Record<string, (keyof DevicePermissions)[]> = {
+  read: ["inspectMetadata", "readContent", "readDiff"],
+  files: ["fileInbox"],
+};
 
 export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
   const accessKey = crypto.randomBytes(24).toString("base64url");
   const sessionToken = crypto.randomBytes(24).toString("hex");
   const requestedPort = opts.port ?? DEFAULT_UP_UI_PORT;
   const streams = new Set<http.ServerResponse>();
+  const startedAt = Date.now();
+  const cli = opts.cli ?? "npx -y agentlinx";
+  const hubPrincipal = opts.node.identity.principalId;
 
   function snapshot(): Record<string, unknown> {
+    const store = [...loadPairedDevices(opts.stateDir).values()];
+    const byPrincipal = new Map(store.map((d) => [d.principalId, d]));
+    const isGuest = (name: string): boolean => {
+      try {
+        return /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/.test(name) && fs.existsSync(path.join(opts.stateDir, "http-guests", name));
+      } catch {
+        return false;
+      }
+    };
+    const terminals = opts.node.getConnectedTerminalsList()
+      // The CLI connects as a short-lived sibling for each command; it is not an agent.
+      .filter((t) => !t.name.startsWith("omp-link-cli-"));
+    const online = new Set(terminals.map((t) => t.principalId));
     return {
       ok: true,
+      version: getVersion(),
       room: opts.room,
-      roomId: opts.node.roomId,
-      pqCapable: isPostQuantumKeyExchange(getPreferredEcdhCurve()),
-      lastEventId: opts.events.lastId,
-      peers: opts.node.getConnectedTerminalsList().map((p) => ({
-        name: p.name,
-        workspaceLabel: p.workspaceLabel,
-        isSelf: p.isSelf === true,
+      cli,
+      startedAt,
+      hub: {
+        name: opts.node.terminalName,
+        endpoint: opts.endpoint,
+        reach: opts.node.networkMode,
+        loopbackOnly: opts.node.bindPlan.loopbackOnly === true,
+        fingerprint: opts.node.identity.fingerprint,
+        holdEvery: opts.node.holdEvery,
+        postQuantum: isPostQuantumKeyExchange(getPreferredEcdhCurve()),
+      },
+      agents: terminals.map((t) => {
+        const device = byPrincipal.get(t.principalId);
+        const local = t.principalId === hubPrincipal;
+        return {
+          name: t.name,
+          workspace: t.workspaceLabel ?? null,
+          kind: t.isSelf === true ? "hub" : local ? "local" : device && isGuest(device.deviceName) ? "guest" : "remote",
+          // `local` is decided by the key the connection proved, never by a name: a remote
+          // device may call itself anything, including "this machine".
+          local,
+          machine: local ? "this machine" : device?.deviceName ?? "unknown device",
+          principalId: t.principalId,
+        };
+      }),
+      devices: store.map((d) => ({
+        principalId: d.principalId,
+        name: d.deviceName,
+        online: online.has(d.principalId),
+        guest: isGuest(d.deviceName),
+        pairedAt: d.pairedAt,
+        can: {
+          message: d.permissions.message === true,
+          read: UI_GRANTS.read.every((k) => d.permissions[k] === true),
+          files: d.permissions.fileInbox === true,
+          exec: d.permissions.execRequest === true,
+        },
       })),
       held: opts.node.getHeldMessages().map((h) => ({
         id: h.id,
@@ -287,8 +204,29 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
         to: h.to,
         chars: h.chars,
         heldAt: h.heldAt,
+        expiresAt: h.expiresAt,
       })),
+      inviteGrant: Object.keys(opts.inviteGrant ?? {}),
+      guestCommand: opts.guestSnippet ?? null,
+      lastEventId: opts.events.lastId,
     };
+  }
+
+  function sendStatic(res: http.ServerResponse, file: string, extraHeaders: Record<string, string>): void {
+    let body: Buffer;
+    try {
+      body = fs.readFileSync(file);
+    } catch {
+      writeJson(res, 404, { error: "Not found" });
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Length": body.length,
+      ...extraHeaders,
+    });
+    res.end(body);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -315,18 +253,37 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
         res.end(body);
         return;
       }
-      const nonce = crypto.randomBytes(16).toString("base64");
-      const html = renderDashboardHtml(opts, sessionToken, nonce);
+      let html: string;
+      try {
+        html = fs.readFileSync(path.join(UI_DIST, "index.html"), "utf8");
+      } catch {
+        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("AgentLinx dashboard: the web UI is not built in this checkout. Run `npm run build:web` once.\n");
+        return;
+      }
+      // The session token rides in the page that only the key holder can fetch. It is hex, so
+      // it needs no escaping, and the app reads it from this tag.
+      html = html.replace("<!--agentlinx-session-->", `<meta name="agentlinx-session" content="${sessionToken}">`);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy":
-          `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "Content-Security-Policy": PAGE_CSP,
       });
       res.end(html);
+      return;
+    }
+
+    // The app's own code, styles and fonts: public, static, and never a path the request chose.
+    if (req.method === "GET" && url.pathname.startsWith("/assets/")) {
+      const name = url.pathname.slice("/assets/".length);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(name) || name.includes("..")) {
+        writeJson(res, 404, { error: "Not found" });
+        return;
+      }
+      sendStatic(res, path.join(UI_DIST, "assets", name), { "Cache-Control": "public, max-age=3600" });
       return;
     }
 
@@ -367,9 +324,13 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
         } catch {}
       };
       push("state", snapshot(), opts.events.lastId);
+      // What happened just before this tab opened, so the activity list is not blank on arrival.
+      // Sent as one frame of its own kind: the app lists it and animates none of it.
+      push("backlog", opts.events.recent(BACKLOG_EVENTS).map((e) => ({ id: e.id, at: e.at, event: e.data })));
       const sub = opts.events.subscribe((event) => {
-        push("hub", event.data, event.id);
-        push("state", snapshot(), event.id);
+        push("hub", { id: event.id, at: event.at, event: event.data }, event.id);
+        // A routed message changes nothing a snapshot shows; everything else may.
+        if (event.data.event !== "routed") push("state", snapshot(), event.id);
       });
       if (!sub) {
         res.end();
@@ -395,14 +356,19 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
 
     if (req.method === "POST") {
       if (url.pathname === "/api/invite") {
-        const inv = createInvite(opts.node.identity, { expiresInMs: 5 * 60_000, endpoint: opts.endpoint });
+        const inv = createInvite(opts.node.identity, { expiresInMs: 5 * 60_000, endpoint: opts.endpoint, grant: opts.inviteGrant });
         const ticket = encodeJoinTicket({
           endpoint: opts.endpoint,
           fingerprint: opts.node.identity.fingerprint,
           code: inv.secret,
           room: opts.room,
         });
-        writeJson(res, 200, { ok: true, expiresAt: inv.expiresAt, joinLine: `AGENTLINX_TICKET=${ticket} ${opts.cli ?? "npx -y agentlinx"} join --connect` });
+        writeJson(res, 200, {
+          ok: true,
+          expiresAt: inv.expiresAt,
+          grant: Object.keys(inv.grant ?? {}),
+          joinLine: `AGENTLINX_TICKET=${ticket} ${cli} join --connect${opts.joinSuffix ?? ""}`,
+        });
         return;
       }
 
@@ -418,6 +384,32 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
             ? opts.node.approveMessage(id)
             : opts.node.denyMessage(id);
           writeJson(res, 200, { ok, error: ok ? undefined : "Held message not found or already resolved" });
+        } catch (err: unknown) {
+          writeJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      if (url.pathname === "/api/devices/permissions") {
+        try {
+          const body = await readJsonBody(req);
+          const principalId = typeof body.principalId === "string" ? body.principalId : "";
+          const fields = typeof body.grant === "string" ? UI_GRANTS[body.grant] : undefined;
+          if (!principalId || !fields || typeof body.value !== "boolean") {
+            writeJson(res, 400, { ok: false, error: "expected {principalId, grant: \"read\"|\"files\", value: boolean}" });
+            return;
+          }
+          // Only a device already in this room's store, and only the two switches above: this
+          // endpoint can never pair a device or hand out exec.
+          if (![...loadPairedDevices(opts.stateDir).values()].some((d) => d.principalId === principalId)) {
+            writeJson(res, 404, { ok: false, error: "No such paired device" });
+            return;
+          }
+          const updates: Partial<DevicePermissions> = {};
+          for (const f of fields) updates[f] = body.value;
+          const ok = opts.node.updatePeerPermissions(principalId, updates);
+          if (ok) opts.events.publish({ event: "devices" });
+          writeJson(res, 200, { ok, error: ok ? undefined : "Could not update that device" });
         } catch (err: unknown) {
           writeJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
         }

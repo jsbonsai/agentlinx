@@ -86,6 +86,9 @@ Need: <the specific thing, and from whom: a teammate or the user>
 - If your send returns "held for the owner", the room paused that conversation for the user (it
   does this after 10 messages between the same two agents without the user speaking). Tell the
   user the message is waiting for their release. Do not resend it.
+- If you receive `[owner gate] A message to you from "<peer>" is waiting...`, that is the room
+  itself telling you a message exists and is paused. Do not ask the peer to resend; tell the
+  user it is waiting on them, and carry on with other work.
 
 ## If you are the lead
 

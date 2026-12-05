@@ -1,0 +1,102 @@
+/*
+ * AgentLinx design tokens.
+ *
+ * Plain CSS custom properties with no build step and no framework behind them, so the same file
+ * styles the app in this workspace and any page outside it (the public homepage): link it, use
+ * the variables.
+ *
+ * The look, in one sentence: a switchboard at night. Warm ink instead of blue-black, one live
+ * colour that means "signal", hairlines instead of cards, an editorial serif for the few things
+ * worth reading large, and a mono for everything a machine said.
+ *
+ * Rules that keep it from drifting into a template:
+ *   - `--signal` is for things that are live or need a decision. Never decoration.
+ *   - Surfaces separate by hairline and tone, not by shadow or blur.
+ *   - Radius stays tight. Nothing is a pill except a status.
+ *   - One moving thing per screen earns attention; everything else holds still.
+ */
+
+:root {
+  /* ── Ink: the dark, warm neutral scale ─────────────────────────────── */
+  --ink-0: #0a0a09;   /* page */
+  --ink-1: #111110;   /* panels */
+  --ink-2: #181816;   /* raised: rows on hover, inputs */
+  --ink-3: #21211e;   /* pressed, selected */
+  --line: rgba(237, 236, 228, 0.09);
+  --line-strong: rgba(237, 236, 228, 0.18);
+
+  /* ── Paper: text on ink ────────────────────────────────────────────── */
+  --paper: #edece4;
+  --paper-2: #b4b3a9;   /* secondary */
+  --paper-3: #7c7b73;   /* tertiary, labels */
+  --paper-4: #4d4c47;   /* disabled, rules that are text */
+
+  /* ── Signal: the one live colour, and the three states ─────────────── */
+  --signal: #c8f031;          /* live, connected, primary action */
+  --signal-ink: #10130a;      /* text on signal */
+  --signal-dim: rgba(200, 240, 49, 0.14);
+  --signal-line: rgba(200, 240, 49, 0.38);
+  --hold: #ffb224;            /* waiting on the owner */
+  --hold-dim: rgba(255, 178, 36, 0.13);
+  --stop: #ff5d4a;            /* denied, stopped, error */
+  --stop-dim: rgba(255, 93, 74, 0.13);
+  --quiet: #6f8cff;           /* informational only */
+
+  /* ── Type ──────────────────────────────────────────────────────────── */
+  --font-display: "Instrument Serif", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-ui: "Hanken Grotesk Variable", "Hanken Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem;  /* 11  labels, eyebrows */
+  --text-xs: 0.75rem;     /* 12  meta */
+  --text-sm: 0.8125rem;   /* 13  dense UI */
+  --text-md: 0.9375rem;   /* 15  body */
+  --text-lg: 1.125rem;    /* 18 */
+  --text-xl: 1.5rem;      /* 24 */
+  --text-2xl: 2.25rem;    /* 36  display */
+  --text-3xl: 3.5rem;     /* 56  display */
+  --text-4xl: 5.25rem;    /* 84  hero */
+
+  --leading-tight: 1.05;
+  --leading-snug: 1.3;
+  --leading-body: 1.55;
+  --tracking-label: 0.14em;   /* uppercase eyebrows */
+  --tracking-display: -0.02em;
+
+  /* ── Space (4px base) ──────────────────────────────────────────────── */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --space-9: 7rem;
+
+  /* ── Shape ─────────────────────────────────────────────────────────── */
+  --radius-1: 3px;    /* chips, inputs */
+  --radius-2: 6px;    /* panels, buttons */
+  --radius-3: 10px;   /* dialogs, drawers */
+  --radius-full: 999px;
+
+  /* ── Motion ────────────────────────────────────────────────────────── */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-1: 120ms;
+  --dur-2: 220ms;
+  --dur-3: 420ms;
+
+  /* ── Elevation: used only for things that float above the page ─────── */
+  --float: 0 1px 0 rgba(237, 236, 228, 0.06) inset, 0 24px 60px -20px rgba(0, 0, 0, 0.75);
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+  }
+}

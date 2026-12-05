@@ -51,6 +51,12 @@ export interface UpOptions {
   /** Port for the localhost Mission Control dashboard (default 47980; 0 for ephemeral). */
   uiPort?: number;
   json?: boolean;
+  /**
+   * What a machine that joins by this room's tickets may do beyond messaging (`up --grant`).
+   * `fields` are permission names already limited to the invite-grantable set; `text` is what the
+   * operator typed, echoed into the join line so the joining side offers the same in return.
+   */
+  inviteGrant?: { fields: string[]; text: string };
   /** Print nothing; the caller renders `handle.info` itself (a detached launch, a test). */
   quiet?: boolean;
   childScript: string;
@@ -69,7 +75,7 @@ export interface UpInfo {
   hub: { endpoint: string; port: number; bindHost: string; networkMode: string; listen: string[]; fingerprint: string; loopbackOnly: boolean };
   mcp: { url: string; port: number; protocol: string; token: string; fingerprint: string | null; tailscaleTrustedCert: boolean; leastPrivilegeTools: string[] };
   ui: { url: string; port: number } | null;
-  invite: { code: string; expiresAt: number; joinCommand: string; ticket: string; joinLine: string };
+  invite: { code: string; expiresAt: number; joinCommand: string; ticket: string; joinLine: string; grant: string[] };
   snippets: { localConnect: string; localStdio: string; remoteHttps: string | null; remotePeer: string };
 }
 
@@ -121,6 +127,9 @@ export function renderUpText(info: UpInfo): string {
     lines.push(
       "Another machine — paste this one line there (single use, valid 5 minutes):",
       `  ${info.invite.joinLine}`,
+      info.invite.grant.length > 0
+        ? `  It joins with: message, ${info.invite.grant.join(", ")}.`
+        : "  It joins message-only. To let joined machines read repos here: up --grant read",
       "",
       ...(info.invite.joinLine.includes(" npx ")
         ? []
@@ -314,6 +323,10 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const remoteHttpsSnippet = tsCert
     ? `claude mcp add --transport http agentlinx "${publicMcpUrl}?as=guest-1" --header "Authorization: Bearer ${httpMcp.token}"`
     : null;
+  const grant = options.inviteGrant
+    ? Object.fromEntries(options.inviteGrant.fields.map((f) => [f, true]))
+    : undefined;
+  const grantSuffix = options.inviteGrant && /^[a-z,]{1,80}$/.test(options.inviteGrant.text) ? ` --grant ${options.inviteGrant.text}` : "";
   if (options.ui === true) {
     try {
       ui = await startUpUi({
@@ -321,8 +334,11 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
         room,
         endpoint,
         events,
+        stateDir,
         guestSnippet: remoteHttpsSnippet,
         cli: cliInvocation(),
+        inviteGrant: grant,
+        joinSuffix: grantSuffix,
         port: options.uiPort,
       });
     } catch (err) {
@@ -335,11 +351,11 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
   const roomsFile = options.roomsFile
     || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "agentlinx", "rooms.json");
   registerRoomInFile(roomsFile, room, stateDir);
-  const invite = createInvite(serve.node.identity, { expiresInMs: 5 * 60_000, endpoint });
+  const invite = createInvite(serve.node.identity, { expiresInMs: 5 * 60_000, endpoint, grant });
   const fingerprint = serve.node.identity.fingerprint;
   const ticket = encodeJoinTicket({ endpoint, fingerprint, code: invite.secret, room });
   const cli = cliInvocation();
-  const joinLine = `AGENTLINX_TICKET=${ticket} ${cli} join --connect`;
+  const joinLine = `AGENTLINX_TICKET=${ticket} ${cli} join --connect${grantSuffix}`;
   const joinCommand =
     `AGENTLINX_INVITE_CODE=${invite.secret} npx -y agentlinx join ${endpoint} - ${fingerprint} --omp-dir ~/.agentlinx/rooms/${room} --room ${room}`;
 
@@ -371,7 +387,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       leastPrivilegeTools: [...HTTP_GUEST_PASS_THROUGH],
     },
     ui: ui ? { url: ui.url, port: ui.port } : null,
-    invite: { code: invite.secret, expiresAt: invite.expiresAt, joinCommand, ticket, joinLine },
+    invite: { code: invite.secret, expiresAt: invite.expiresAt, joinCommand, ticket, joinLine, grant: Object.keys(invite.grant ?? {}) },
     snippets: {
       localConnect: `${cli} connect --apply`,
       localStdio: "claude mcp add --scope user agentlinx -- npx -y agentlinx mcp --rooms --harness claude",

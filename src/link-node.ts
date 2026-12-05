@@ -47,6 +47,7 @@ import {
   verifyAndConsumeInvite,
   deriveLocalSas,
   createInvite,
+  sanitizeInviteGrant,
 } from "./identity.js";
 
 import {
@@ -69,6 +70,7 @@ import {
   type DirectMsg,
   parseWireMessage,
   sanitizePeerText,
+  sanitizeAgentLabel,
   sanitizeDisplayName,
   MAX_PEER_MESSAGE_LENGTH,
   HANDSHAKE_MESSAGE_TYPES,
@@ -163,6 +165,11 @@ export interface LinkNodeOptions {
    */
   allowAnyInterface?: boolean;
   terminalName?: string;
+  /**
+   * What this agent calls itself on its own machine. Sent as `client_hello.agentLabel`; a hub
+   * that knows this device routes the agent as `<device name>.<label>`. See `scopedAgentName`.
+   */
+  agentLabel?: string;
   sessionId?: string;
   /** Opaque room identity. Generated when hosting a new room; supplied when rejoining a known one. */
   roomId?: string;
@@ -393,6 +400,10 @@ export class LinkNode {
   private hubOwnName: string | null = null;
   /** Client only: the name the hub's roster lists for this terminal (see `absorbRoster`). */
   private hubAssignedName: string | null = null;
+  /** The label this agent sends in its hello, or null when it sends none. */
+  private readonly agentLabel: string | null;
+  /** When this client last re-read its stored record of the hub after a refusal. */
+  private lastHubPermissionRefreshAt = 0;
 
   /** Settles the in-flight connectToHub() promise once the handshake reaches a real verdict. */
   private clientConnectSettle?: (outcome?: ConnectOutcome, err?: Error) => void;
@@ -611,6 +622,11 @@ export class LinkNode {
     to?: string;
     chars?: number;
   }) => void;
+  /**
+   * Hub only: one call per chat or direct message the hub decided on (delivered, held, refused,
+   * released). Names and a character count, never the text.
+   */
+  public onRouted?: (ev: { from: string; to: string; chars: number; outcome: JournalOutcome }) => void;
   public onTerminalsChanged?: (terminals: string[]) => void;
   /**
    * Fired when the hub connection of a client node goes away, after local state is cleared.
@@ -648,6 +664,7 @@ export class LinkNode {
     // still reach the hub's wire-boundary refusal rather than a fallback nobody asked for.
     const requestedName = options.terminalName || this.identity.deviceName;
     this.terminalName = sanitizeDisplayName(requestedName || "") || requestedName;
+    this.agentLabel = sanitizeAgentLabel(options.agentLabel);
     // 0 or absent: a hub built without the option holds nothing (S3 behaviour). Only an integer
     // 1..THREAD_STOP_AT-1 qualifies; serve validates 1..49 at the CLI already.
     this.holdEvery = Number.isInteger(options.holdEvery) && (options.holdEvery ?? 0) >= 1 && (options.holdEvery ?? 0) < THREAD_STOP_AT
@@ -1221,7 +1238,20 @@ export class LinkNode {
       return this.attributeOrigin(ctx, appMsg);
     }
 
-    const permCheck = isActionPermitted(ctx.permissions, appMsg);
+    let permCheck = isActionPermitted(ctx.permissions, appMsg);
+    if (!permCheck.permitted && this.role === "client" && ctx === this.clientContext) {
+      // What the hub may do here is this machine's own stored record of it, read when the
+      // connection was made. The owner may have raised it since (`devices allow` edits the store
+      // from another process), so before refusing, read it again: at most once a second, so a
+      // peer that keeps asking cannot turn refusals into disk reads. Lowering a capability needs
+      // no such step: `resolveRelayedCaller` reads the store on every relayed request.
+      const now = Date.now();
+      if (now - this.lastHubPermissionRefreshAt >= 1000) {
+        this.lastHubPermissionRefreshAt = now;
+        this.applyStoredHubPermissions();
+        permCheck = isActionPermitted(ctx.permissions, appMsg);
+      }
+    }
     if (!permCheck.permitted) {
       appendAuditLog({
         type: "authorization_denied",
@@ -1414,6 +1444,21 @@ export class LinkNode {
     const key = (name: string): string =>
       name.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
     let store: Map<string, PairedDevice> | undefined = pairedDevices;
+    // True when `name` sits under another device's `<device>.` prefix. Kept apart from "taken"
+    // because the remedy differs: a taken name gets a suffix, but a suffix cannot leave a
+    // namespace (`laptop.x@1a2b3c` is still under `laptop.`), so appending one would never end.
+    // One lazy read for both questions below; the hello path passes the store in, so on that
+    // path nothing is read here at all.
+    const devices = (): Map<string, PairedDevice> => (store ??= loadPairedDevices(this.customOmpDir));
+    const inForeignNamespace = (name: string): boolean => {
+      const wanted = key(name);
+      for (const [fp, device] of devices()) {
+        if (fp === canonicalFp) continue;
+        const owned = key(device.deviceName);
+        if (owned.length > 0 && wanted.startsWith(`${owned}.`)) return true;
+      }
+      return false;
+    };
     const isTaken = (name: string): boolean => {
       const wanted = key(name);
       // The hub is in the room under its own name, and routing reads that name as "the hub":
@@ -1425,19 +1470,42 @@ export class LinkNode {
           return true;
         }
       }
-      store ??= loadPairedDevices(this.customOmpDir);
-      for (const [fp, device] of store) {
+      for (const [fp, device] of devices()) {
         if (fp !== canonicalFp && key(device.deviceName) === wanted) return true;
       }
       return false;
     };
+
+    // `<device>.` is that device's namespace for its own agents (`scopedAgentName`). Device names
+    // may contain dots, so without this a newcomer could be stored as `laptop.claude-web` while
+    // the laptop's agent of that name is away, and collect its mail when it returns suffixed.
+    // A name asked for inside someone else's namespace is moved out of every namespace: its dots
+    // become dashes, and the result is then made unique like any other name.
+    if (inForeignNamespace(preferred)) {
+      const moved = preferred.replace(/\./g, "-");
+      appendAuditLog({
+        type: "display_name_collision",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        principalId: peerCert.principalId,
+        agentInstanceId,
+        requested: preferred,
+        assigned: moved,
+      });
+      preferred = moved;
+    }
     if (!isTaken(preferred)) return preferred;
 
     // Siblings share the fingerprint, so the stub alone repeats for a third terminal of the
     // same device; a counter keeps it unique among the names in use.
     const stub = `${preferred}@${canonicalFp.replace(/:/g, "").slice(0, 6)}`;
     let assigned = stub;
-    for (let n = 2; isTaken(assigned); n++) assigned = `${stub}-${n}`;
+    // Bounded on purpose: this runs on the hub's event loop during a handshake, and a naming rule
+    // that can never be satisfied must cost a peer its pretty name, not the hub its liveness.
+    for (let n = 2; isTaken(assigned); n++) {
+      assigned = n <= 64 ? `${stub}-${n}` : `${stub}-${crypto.randomBytes(4).toString("hex")}`;
+      if (n > 72) break;
+    }
     appendAuditLog({
       type: "display_name_collision",
       timestamp: Date.now(),
@@ -1448,6 +1516,27 @@ export class LinkNode {
       assigned,
     });
     return assigned;
+  }
+
+  /**
+   * The routed name of one agent on a device this hub already knows.
+   *
+   * Invariant 22 stands: the device part is the name stored on THIS machine when the device was
+   * approved, never the one on the wire. What a known device may add is a label under its own
+   * name, `<device>.<label>`, so two agents on one joined machine are `laptop.claude-web` and
+   * `laptop.codex-api` instead of `laptop` and `laptop@1a2b3c`. The label alphabet has no dot
+   * and no `@`, so the device part cannot be forged, extended or made to look like a collision
+   * suffix; the result still goes through `uniqueDisplayName`, so it cannot land on a name any
+   * other device or connection holds. A label equal to the device name adds nothing and is
+   * dropped, which keeps a device with one terminal on its plain name.
+   */
+  private scopedAgentName(deviceName: string, label: string | undefined): string {
+    const clean = sanitizeAgentLabel(label);
+    if (!clean || clean === deviceName) return deviceName;
+    const scoped = `${deviceName}.${clean}`;
+    // Names are routing keys with a length ceiling at the wire boundary; a device name already
+    // near it keeps its plain name rather than a truncated, ambiguous label.
+    return sanitizeDisplayName(scoped) === scoped ? scoped : deviceName;
   }
 
   private handleHubClientHello(
@@ -1499,7 +1588,7 @@ export class LinkNode {
       }
     }
     ctx.displayName = this.uniqueDisplayName(
-      knownDevice?.deviceName || msg.displayName,
+      knownDevice?.deviceName ? this.scopedAgentName(knownDevice.deviceName, msg.agentLabel) : msg.displayName,
       socket,
       peerCert,
       msg.agentInstanceId,
@@ -1526,7 +1615,10 @@ export class LinkNode {
           fingerprint: canonicalFp,
           certPem: peerCert.certPem,
           deviceName: ctx.displayName,
-          permissions: { ...NO_PERMISSIONS, message: true },
+          // ...unless the host decided, when it minted this invite, that it also admits read
+          // access or the file inbox (`up --grant`, `invite --grant`). That is the same owner
+          // decision taken earlier, bounded by INVITE_GRANTABLE; exec is never in it.
+          permissions: { ...NO_PERMISSIONS, message: true, ...sanitizeInviteGrant(inviteRes.invite?.grant) },
           pairedAt: Date.now(),
           lastSeen: Date.now(),
           lastAddress: ctx.remoteAddress,
@@ -1703,7 +1795,10 @@ export class LinkNode {
           fingerprint: canonicalFp,
           certPem: peerCert.certPem,
           deviceName: displayName,
-          permissions: DEFAULT_PERMISSIONS,
+          // Same owner-decided grant as the hello path above. (That path consumes a valid
+          // invite first, so this one is reached only by a secret that was already refused;
+          // it is kept consistent rather than left to diverge.)
+          permissions: { ...DEFAULT_PERMISSIONS, ...sanitizeInviteGrant(inviteRes.invite?.grant) },
           pairedAt: Date.now(),
           lastSeen: Date.now(),
           lastAddress: ctx.remoteAddress,
@@ -2104,6 +2199,7 @@ export class LinkNode {
     thread.stoppedAt = Date.now();
     this.journalThreadMessage(held.msg, "denied", "owner");
     this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: the owner stopped this thread");
+    this.sendHoldNotice(held.msg, "was not released by the room owner and will not arrive");
     appendAuditLog({
       type: "message_denied",
       timestamp: Date.now(),
@@ -2177,6 +2273,7 @@ export class LinkNode {
     thread.held = 0;
     this.journalThreadMessage(held.msg, "denied", "expired");
     this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, "not delivered: held message expired");
+    this.sendHoldNotice(held.msg, "expired before the room owner released it and will not arrive");
     appendAuditLog({
       type: "message_hold_expired",
       timestamp: Date.now(),
@@ -2268,11 +2365,22 @@ export class LinkNode {
     const updated = updateDevicePermissions(fingerprintOrPrincipal, updates, this.customOmpDir);
     if (!updated) return false;
 
+    // `fingerprintOrPrincipal` may be a principal id or a device name, neither of which is a
+    // fingerprint; `normalizeFingerprint` throws on those. Comparing must never throw here: the
+    // store is already written, and a throw would leave every live connection on its old rights.
+    const sameFingerprint = (a: string, b: string): boolean => {
+      try {
+        return normalizeFingerprint(a) === normalizeFingerprint(b);
+      } catch {
+        return false;
+      }
+    };
+
     // Update active connection context immediately
     for (const [_, ctx] of this.hubConnections) {
       const matchesFp = ctx.peerCert && (
         ctx.peerCert.principalId === fingerprintOrPrincipal ||
-        normalizeFingerprint(ctx.peerCert.fingerprint) === normalizeFingerprint(fingerprintOrPrincipal)
+        sameFingerprint(ctx.peerCert.fingerprint, fingerprintOrPrincipal)
       );
       const matchesName = ctx.displayName === fingerprintOrPrincipal;
       if (matchesFp || matchesName) {
@@ -2289,7 +2397,7 @@ export class LinkNode {
       const stored = getPairedDevice(this.clientContext.principalId, this.customOmpDir);
       const matchesClientHub = stored && (
         stored.principalId === fingerprintOrPrincipal ||
-        normalizeFingerprint(stored.fingerprint) === normalizeFingerprint(fingerprintOrPrincipal) ||
+        sameFingerprint(stored.fingerprint, fingerprintOrPrincipal) ||
         stored.deviceName === fingerprintOrPrincipal
       );
       if (matchesClientHub) this.applyStoredHubPermissions();
@@ -2423,6 +2531,7 @@ export class LinkNode {
       });
       this.journalThreadMessage(msg, "held");
       this.sendReceipt(senderSocket, senderCtx, msg, "held for the owner");
+      this.sendHoldNotice(msg, "is waiting for the room owner to release it. Nothing is needed from you; it arrives if the owner releases it");
       appendAuditLog({
         type: "message_held",
         timestamp: Date.now(),
@@ -2459,6 +2568,37 @@ export class LinkNode {
       inReplyTo: inReplyTo.id,
       ts: Date.now(),
     } as DirectMsg);
+  }
+
+  /**
+   * Tell the intended recipient of a held message that it exists and what became of it.
+   *
+   * Invariant 32 is untouched: the held frame itself is never dispatched and never reaches
+   * `onMessage`. This is a separate, hub-authored message that carries the sender's name and
+   * nothing of the body, so an agent blocked on a reply learns why none has come instead of
+   * waiting out its timeout in silence. It goes straight to the recipient's socket, outside the
+   * thread gate, so it is never counted, held or journaled as part of the pair's conversation.
+   * A recipient that is the hub itself, or is not connected, gets nothing.
+   */
+  private sendHoldNotice(heldMsg: ApplicationMessage, outcome: string): void {
+    const to = heldMsg.to;
+    if (!to || to === "*" || to === this.terminalName) return;
+    for (const [socket, ctx] of this.hubConnections) {
+      if (ctx.phase !== "authenticated" || ctx.displayName !== to) continue;
+      if (heldMsg.toPrincipalId && ctx.principalId !== heldMsg.toPrincipalId) continue;
+      this.trySendApplicationFrame(socket, ctx, {
+        type: "direct_message",
+        version: PROTOCOL_VERSION,
+        id: crypto.randomUUID(),
+        from: this.terminalName,
+        originPrincipalId: this.identity.principalId,
+        to: ctx.displayName,
+        toPrincipalId: ctx.principalId,
+        text: `[owner gate] A message to you from "${sanitizePeerText(String(heldMsg.from ?? "a peer"))}" ${outcome}.`,
+        ts: Date.now(),
+      } as DirectMsg);
+      return;
+    }
   }
 
   /** Get-or-create the counters for an unordered pair of names, enforcing MAX_THREADS. */
@@ -2548,6 +2688,13 @@ export class LinkNode {
       ...(reason !== undefined ? { reason } : {}),
       ...(heldId !== undefined ? { heldId } : {}),
     });
+    // The same decision, as an event for whoever embeds this hub: who, to whom, how long and
+    // what became of it. Never the text (invariant 31): the body stays in the 0600 journal.
+    if (this.onRouted) {
+      try {
+        this.onRouted({ from, to, chars: typeof msg.text === "string" ? msg.text.length : 0, outcome });
+      } catch {}
+    }
   }
 
   /**
@@ -3016,6 +3163,7 @@ export class LinkNode {
         || req.action === "pairing_accept"
         || req.action === "pairing_deny"
         || req.action === "device_revoke"
+        || req.action === "device_permissions"
         || req.action === "message_send";
       if (ownerAction) {
         const ownerOnly = this.role === "hub"
@@ -3138,7 +3286,9 @@ export class LinkNode {
           if (req.action === "invite_create") {
             // The secret is the credential and travels only inside this sibling reply, never in
             // any `--json` snapshot or audit line (S5b); createInvite defaults to 5 minutes.
-            const invite = createInvite(this.identity);
+            // `grant` is the owner's own decision, made at this terminal; sanitised to the
+            // invite-grantable set inside createInvite.
+            const invite = createInvite(this.identity, { grant: sanitizeInviteGrant(req.params?.grant) });
             const endpoint = `${hubAdvertisedHost(this)}:${this.port}`;
             sendRes(true, {
               code: invite.secret,
@@ -3149,6 +3299,7 @@ export class LinkNode {
               // The local label (`serve --room`), so the joiner's link.json can carry the same
               // name. It reaches only this sibling caller; the operator decides to pass it on.
               room: this.currentSessionId,
+              grant: Object.keys(invite.grant ?? {}),
             });
             return;
           }
@@ -3198,6 +3349,48 @@ export class LinkNode {
             } else {
               sendRes(false, undefined, `no pending pairing request with id "${sanitizePeerText(String(id))}"`);
             }
+            return;
+          }
+
+          if (req.action === "device_permissions") {
+            // The terminal form of `/link devices allow|deny`. Same owner gate as revocation;
+            // `updatePeerPermissions` writes the store under its lock, updates every live
+            // connection of that device and audits `permissions_updated`.
+            const target = typeof req.params?.device === "string" ? req.params.device.trim() : "";
+            const fields = (v: unknown): (keyof DevicePermissions)[] | null => {
+              if (v === undefined) return [];
+              if (!Array.isArray(v) || v.length > 16) return null;
+              const out: (keyof DevicePermissions)[] = [];
+              for (const item of v) {
+                if (typeof item !== "string" || !(item in NO_PERMISSIONS)) return null;
+                out.push(item as keyof DevicePermissions);
+              }
+              return out;
+            };
+            const allow = fields(req.params?.allow);
+            const deny = fields(req.params?.deny);
+            if (!target || target.length > 256 || !allow || !deny || allow.length + deny.length === 0) {
+              sendRes(false, undefined, "device_permissions params: {device, allow?: string[], deny?: string[]}");
+              return;
+            }
+            const device = getPairedDevice(target, this.customOmpDir);
+            if (!device) {
+              sendRes(false, undefined, `no paired device "${sanitizePeerText(target)}"`);
+              return;
+            }
+            const updates: Partial<DevicePermissions> = {};
+            for (const f of allow) updates[f] = true;
+            for (const f of deny) updates[f] = false; // a capability named on both sides ends denied
+            if (!this.updatePeerPermissions(device.principalId, updates)) {
+              sendRes(false, undefined, `could not update "${sanitizePeerText(device.deviceName)}"`);
+              return;
+            }
+            const after = getPairedDevice(device.principalId, this.customOmpDir);
+            sendRes(true, {
+              deviceName: device.deviceName,
+              principalId: device.principalId,
+              permissions: after?.permissions ?? null,
+            });
             return;
           }
 
@@ -3605,6 +3798,7 @@ export class LinkNode {
           inviteSecret,
           host: os.hostname(),
           cwd: process.cwd(),
+          ...(this.agentLabel ? { agentLabel: this.agentLabel } : {}),
         };
 
         this.helloCarriedInviteSecret = !!inviteSecret;

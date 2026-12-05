@@ -179,6 +179,8 @@ export interface McpServerOptions {
   customOmpDir?: string;
   /** Overrides the `-mcp` name derived from `link.json`/hostname. */
   terminalName?: string;
+  /** Sent to the hub as this agent's label; a hub that knows the device routes `<device>.<label>`. */
+  agentLabel?: string;
   /** Attach on start. Off only for tests that drive the protocol without a link. */
   attach?: boolean;
 }
@@ -275,6 +277,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   const node = new LinkNode({
     networkMode,
     terminalName,
+    agentLabel: options.agentLabel,
     customOmpDir: options.customOmpDir,
     sessionId: getCurrentRoom(options.customOmpDir)?.label || "link",
     roomId: getCurrentRoom(options.customOmpDir)?.roomId,

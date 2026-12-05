@@ -85,6 +85,8 @@ export interface PairingInvite {
   protocolVersion: number;
   sessionId?: string;
   used: boolean;
+  /** Capabilities, beyond `message`, the host decided this invite admits a device with. */
+  grant?: Partial<DevicePermissions>;
 }
 
 export const PAIRED_DEVICES_SCHEMA_VERSION = 3;
@@ -1285,9 +1287,33 @@ export function deriveLocalSas(
 
 const activeInvites = new Map<string, PairingInvite>();
 
+/**
+ * The capabilities an invite may hand out on top of `message`. An invite admits a device with no
+ * confirmation on the host's side, so the ceiling is deliberate: read access to what the host
+ * shares, and the file inbox. `execRequest` and `compact` are never grantable this way; they stay
+ * decisions an owner takes about a device that is already known.
+ */
+export const INVITE_GRANTABLE: readonly (keyof DevicePermissions)[] = [
+  "observe",
+  "inspectMetadata",
+  "readContent",
+  "readDiff",
+  "fileInbox",
+];
+
+/** Keep only grantable, true-valued capabilities. Anything else in the input is dropped. */
+export function sanitizeInviteGrant(grant: unknown): Partial<DevicePermissions> {
+  const out: Partial<DevicePermissions> = {};
+  if (typeof grant !== "object" || grant === null) return out;
+  for (const key of INVITE_GRANTABLE) {
+    if ((grant as Record<string, unknown>)[key] === true) out[key] = true;
+  }
+  return out;
+}
+
 export function createInvite(
   hubIdentity: DeviceIdentity,
-  options: { expiresInMs?: number; endpoint?: string; sessionId?: string } = {},
+  options: { expiresInMs?: number; endpoint?: string; sessionId?: string; grant?: Partial<DevicePermissions> } = {},
 ): PairingInvite {
   const expiresInMs = options.expiresInMs || 300_000;
   const secret = crypto.randomBytes(32).toString("hex");
@@ -1302,6 +1328,7 @@ export function createInvite(
     protocolVersion: 5,
     sessionId: options.sessionId,
     used: false,
+    grant: sanitizeInviteGrant(options.grant),
   };
   activeInvites.set(secret, invite);
   return invite;

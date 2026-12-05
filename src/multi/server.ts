@@ -574,11 +574,12 @@ export function createMultiRuntime(
           // Two different causes, two different fixes: a live collision is suffixed "@<hex>"; a
           // device that joined by invite keeps the name the host stored for it at join.
           const routed = String(renamed.routedAs);
-          lines.push(
-            routed.includes("@")
-              ? `Note: the name "${renamed.terminalName}" is already in use in ${renamed.room}, so peers reach this agent as "${routed}". Give each agent its own name (--name, or "name" in .agentlinx.json).`
-              : `Note: peers reach this agent as "${routed}", the name the host of ${renamed.room} stored for this device when it joined (not "${renamed.terminalName}").`,
-          );
+          if (routed.includes("@")) {
+            lines.push(`Note: the name "${renamed.terminalName}" is already in use in ${renamed.room}, so peers reach this agent as "${routed}". Give each agent its own name (--name, or "name" in .agentlinx.json).`);
+          } else if (!routed.endsWith(`.${renamed.terminalName}`)) {
+            // `<device>.<label>` needs no note: it is this agent's name under its machine's.
+            lines.push(`Note: peers reach this agent as "${routed}", the name the host of ${renamed.room} stored for this device when it joined (not "${renamed.terminalName}").`);
+          }
         }
         lines.push(
           slots[0].room.workspace
