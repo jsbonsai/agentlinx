@@ -118,7 +118,7 @@ by `Listening on 127.0.0.1:9900 only: other machines cannot join. …` — fine 
 one machine, useless for B.
 
 In `lan` mode the IP comes from `getNetworkInfo().lanIps[0]` (`src/discovery.ts`), which only
-collects non-internal IPv4 in `10.`, `192.168.` or `172.` ranges. If none exists the endpoint
+collects non-internal IPv4 in the private ranges `10.`, `192.168.` and `172.16` to `172.31`. If none exists the endpoint
 reads `127.0.0.1:9900`. In `tailscale` mode the hub binds the `100.x` address instead.
 
 Check the card:

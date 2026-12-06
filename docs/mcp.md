@@ -210,7 +210,7 @@ Other states, and what each one says:
 |---|---|
 | Room is hosted by this machine but nothing is hosting it now | Start it by running `/link on` in an omp or pi terminal on this machine; this MCP server never opens a listening port by itself |
 | Host is unreachable | Could not reach room "<label>" at `<endpoint>`: `<message>`. Check the room is hosted (`/link on` in an omp or pi terminal on the host), then call any link tool again |
-| Host has not approved this device | Compare the 4-word code on BOTH screens, then approve it there with `/link accept <id> <code>`. Nothing is shared until the host approves |
+| Host has not approved this device | A room run by `agentlinx up` admits new devices only by join line: its owner runs `agentlinx invite` and you run the line it prints. A room run in omp or Pi: compare the 4-word code on BOTH screens, then the host approves with `/link accept <id> <code>`. Nothing is shared until the host admits the device |
 | Pinned identity changed | `<endpoint>` no longer matches the identity pinned for room "<label>". No application data was sent to it. Verify the new identity with the host operator, then re-pair by running `/link join <endpoint>` in an omp or pi terminal on this machine |
 
 No stack trace ever reaches these strings; a regression test asserts it.

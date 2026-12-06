@@ -92,8 +92,8 @@ export function localHubProbePort(
   return DEFAULT_PORT;
 }
 
-export function getNetworkInfo(): NetworkInfo {
-  const nets = os.networkInterfaces();
+/** `nets` is for tests; the default is this machine's interface table. */
+export function getNetworkInfo(nets: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()): NetworkInfo {
   let tailscaleIp: string | null = null;
   const lanIps: string[] = [];
   const broadcastIps: string[] = [];
@@ -107,9 +107,8 @@ export function getNetworkInfo(): NetworkInfo {
             tailscaleIp = net.address;
           }
         } else if (
-          net.address.startsWith("10.") ||
-          net.address.startsWith("192.168.") ||
-          net.address.startsWith("172.")
+          // RFC 1918 only: 172.16.0.0/12 is private, the rest of 172.x is not (172.217.x is public).
+          /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(net.address)
         ) {
           lanIps.push(net.address);
           if (net.netmask) {

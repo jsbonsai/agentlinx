@@ -197,7 +197,8 @@ next to it. `--scenario boot` boots one VM and stops, to check the plumbing.
 Alpine's release key, by fingerprint, before it uses them. If the signature does not verify, the
 lab stops.
 
-**Cleaning up:** stopping the run stops the VMs, and with them everything inside. The run
+**Cleaning up:** the VMs die with the lab however it ends, even on SIGKILL (QEMU runs with
+`-run-with exit-with-parent=on`), and everything inside them goes too. The run
 directory keeps only the evidence. `rm -rf ~/.cache/agentlinx-vm` removes the downloads, the
 QEMU tree and every report.
 

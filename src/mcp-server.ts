@@ -472,7 +472,9 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         attach = {
           phase: "pairing",
           sasCode: outcome.sasCode,
-          detail: `Waiting to be verified by the host at ${endpoint}. Compare this code on BOTH screens: ${outcome.sasCode}, then approve it there with \`/link accept <id> ${outcome.sasCode}\`. Nothing is shared until the host approves.`,
+          // Two kinds of host send this: a room run by `agentlinx up`, which has no approve verb
+          // and admits new devices only by join line (F26), and omp or Pi, which approve by code.
+          detail: `Waiting to be verified by the host at ${endpoint}. Nothing is shared until the host admits this device. If the room runs on \`agentlinx up\`, ask its owner to run \`agentlinx invite\` and paste the join line it prints here. If it runs in omp or Pi, compare this code on BOTH screens: ${outcome.sasCode}, then the host approves with \`/link accept <id> ${outcome.sasCode}\`.`,
         };
         logStderr(attach.detail);
         void watchForAdmission();

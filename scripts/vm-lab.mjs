@@ -142,6 +142,8 @@ class Vm extends EventEmitter {
       ...(t.share ? ["-L", t.share] : []),
       "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "1024", "-smp", "2",
       "-nodefaults", "-no-user-config", "-display", "none",
+      // The VM dies with the lab, however the lab ends (even SIGKILL): no orphaned VMs.
+      "-run-with", "exit-with-parent=on",
       "-kernel", files.kernel, "-initrd", files.initrd, "-append", cmdline,
       "-serial", `file:${path.join(OUT, `${this.name}.console.log`)}`,
       "-netdev", "user,id=wan", "-device", `virtio-net-pci,netdev=wan,mac=52:54:00:aa:00:${String(this.index).padStart(2, "0")}`,
@@ -234,7 +236,7 @@ for (let i = 0; i < 50 && !fs.existsSync(path.join(OUT, "switch", "ctl")); i++) 
 const roles = SCENARIO === "boot" ? [["hub", "10.77.0.10"]] : [["hub", "10.77.0.10"], ["laptop", "10.77.0.11"], ["stranger", "10.77.0.12"]];
 const vms = roles.map(([name, ip], i) => new Vm(name, i + 1, ip));
 const cleanup = () => { for (const v of vms) v.stop(); try { switchProc.kill("SIGKILL"); } catch {} server.close(); };
-process.on("SIGINT", () => { cleanup(); process.exit(130); });
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => { cleanup(); process.exit(code); });
 const started = Date.now();
 let fatal = null;
 try {

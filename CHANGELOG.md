@@ -18,6 +18,12 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 - package.json names the repository, homepage and issue tracker, so the npm page links to them.
 - When an unknown device asks to join, the room's log now says to run `agentlinx invite` and paste
   the join line on that device; it used to give omp's `/link invite` and `/link join` (F26).
+  An agent whose device the room does not know is told the same, with omp's `/link accept`
+  kept for rooms run in omp or Pi.
+- **Security: `--network lan` binds only a private address.** Every 172.x address counted as
+  private, but only 172.16 to 172.31 is; a host with a public 172.x address (172.217.x, for one)
+  on an interface could have had its LAN room bound to it.
+  tests/regression/lan-private-range.test.mjs fails on the old check.
 
 - **Launch gate and wire trace.** `scripts/launch-gate.mjs` runs every check that decides a release
   in one order with one report (CI and smoke per Node, the real home untouched, committed builds

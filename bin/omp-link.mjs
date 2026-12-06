@@ -308,7 +308,7 @@ function subnetBroadcasts() {
     for (const list of Object.values(networkInterfaces())) {
       for (const net of list || []) {
         if (net.family !== "IPv4" || net.internal || !net.netmask) continue;
-        if (!/^(10\.|192\.168\.|172\.)/.test(net.address)) continue;
+        if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(net.address)) continue; // RFC 1918 only
         const ip = net.address.split(".").map(Number);
         const mask = net.netmask.split(".").map(Number);
         out.push(ip.map((b, i) => (b | (~mask[i] & 255)) >>> 0).join("."));
