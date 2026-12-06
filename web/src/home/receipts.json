@@ -1,18 +1,18 @@
 {
-  "run": "rc-1",
+  "run": "rc-2",
   "verdict": "PASS",
   "scope": "full",
   "counts": {
     "PASS": 86
   },
-  "recordedAt": "2026-12-06T20:08:07.990Z",
-  "repoCommit": "8257627fcdbc5ca452179f57856e7b1f06fda5ab",
+  "recordedAt": "2026-12-06T21:52:38.402Z",
+  "repoCommit": "53b14d2a95e9b217a0079f84adc9a25d9b81c85b",
   "repoDirty": 0,
-  "tarballSha256": "b5e30e9cd820e25102262e0c2e8d40fcea80dbd6a7153b9cd877b45cebf3b9a6",
+  "tarballSha256": "fd72e461e61b775a40c92e85cc52ce009b293572751aafa990aed9c374e28229",
   "apps": {
     "claude": "2.1.337 (Claude Code)",
     "codex": "codex-cli 0.172.0",
-    "omp": "omp/19.4.1",
+    "omp": "omp/19.4.7",
     "antigravity": "1.5.25"
   },
   "pairs": {
@@ -24,7 +24,7 @@
     "claude→omp": {
       "k": 3,
       "n": 3,
-      "recovered": 2
+      "recovered": 0
     },
     "claude→antigravity": {
       "k": 3,
@@ -39,7 +39,7 @@
     "codex→omp": {
       "k": 3,
       "n": 3,
-      "recovered": 2
+      "recovered": 0
     },
     "codex→antigravity": {
       "k": 3,
@@ -49,17 +49,17 @@
     "omp→claude": {
       "k": 3,
       "n": 3,
-      "recovered": 3
+      "recovered": 1
     },
     "omp→codex": {
       "k": 3,
       "n": 3,
-      "recovered": 2
+      "recovered": 0
     },
     "omp→antigravity": {
       "k": 3,
       "n": 3,
-      "recovered": 3
+      "recovered": 0
     },
     "antigravity→claude": {
       "k": 3,
@@ -74,7 +74,7 @@
     "antigravity→omp": {
       "k": 3,
       "n": 3,
-      "recovered": 1
+      "recovered": 0
     }
   },
   "reads": [
