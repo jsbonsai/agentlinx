@@ -19,12 +19,12 @@ of OMP/Pi: [mcp.md](mcp.md).
 
 ## 1. Install
 
-Node ≥ 18 is a hard requirement (`setup.sh` step 2). There is no build step: OMP/Pi loads
+Node 22.18 or later is a hard requirement (`setup.sh` step 2). There is no build step: OMP/Pi loads
 `index.ts` directly and the CLI files are hand-written `.mjs`.
 
 ```bash
-git clone https://github.com/jsbonsai/omp-link.git
-cd omp-link
+git clone https://github.com/jsbonsai/agentlinx.git
+cd agentlinx
 npm install && ./setup.sh
 ```
 

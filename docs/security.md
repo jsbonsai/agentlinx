@@ -206,7 +206,10 @@ Refusal paths and what the peer learns:
 | No exporter support | `pairing_aborted_no_channel_binding` | close `4409 Pairing unsupported on this runtime` |
 | `pairingWindowMs` elapsed (60 s by default) | — | close `4408 Pairing request timed out after <n>s` |
 
-Rate limits protect the queue: 60 connections/min, 10 pairing attempts/min per source, where a
+Rate limits protect the queue: 60 connections/min per address for keys the hub does not know (a
+paired device or the hub's own key, proved over mutual TLS, has a budget of its own, so a flood of
+unknown keys from a shared address such as the hub's own machine or a NAT cannot lock it out),
+10 pairing attempts/min per source, where a
 source is either the local machine (all loopback addresses are one class) or one remote address
 (`4429 Pairing rate limit exceeded`) — invite submissions 5/min per address on a bucket of their
 own (`4429 Invite rate limit exceeded`) — and the pairing queue is capped at 16

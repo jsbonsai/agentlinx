@@ -5,6 +5,14 @@
   "type": "module",
   "author": "jsbonsai",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jsbonsai/agentlinx.git"
+  },
+  "homepage": "https://jsbonsai.github.io/agentlinx/",
+  "bugs": {
+    "url": "https://github.com/jsbonsai/agentlinx/issues"
+  },
   "bin": {
     "agentlinx": "bin/agentlinx.mjs",
     "agentlinx-mcp": "bin/agentlinx-mcp.mjs",

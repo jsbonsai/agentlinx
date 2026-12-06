@@ -404,5 +404,6 @@ connection. An authenticated connection is then held to the liveness deadlines a
 Close codes you will see in logs: `4400` schema/protocol, `4403` authorization/phase/SAS,
 `4408` timeout (handshake, pairing, or a peer that stopped answering), `4409` frame too
 large, pairing unsupported, or a connection superseded by the same agent reconnecting,
-`4429` rate limit (60 connections/min per IP, 10 pairings/min per IP, 5 invite submissions/min
+`4429` rate limit (60 connections/min per IP for keys the hub does not know, and 60/min per key
+for paired devices and the hub's own key, 10 pairings/min per IP, 5 invite submissions/min
 per IP, pairing queue capped at 16).

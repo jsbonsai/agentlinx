@@ -12,6 +12,7 @@ and what none of it covers.
 | Unit, integration, fuzz and regression tests | `npm run ci` | Behaviour of the CLI, the MCP servers and the node, against real TLS nodes and real child processes (no mocks) | Each security regression test fails on the code before its fix (for example `tests/regression/search-secrets.test.mjs` fails 4 of 4 on the old `src/inspection.ts`) |
 | Smoke | `npm run smoke` | The packed CLI starts, wires a throwaway home and answers over MCP | |
 | Real-app harness | `node scripts/verify-real-apps.mjs --lifecycle <tgz>` | Real Claude Code, Codex, Antigravity and omp sessions load the server, deliver round trips both ways with a fresh random code per trial (judged from the hub's journal and each app's own trace), read a peer's file, and uninstall cleanly | A trial whose receiver does not exist must fail every oracle; `--self-test <run>` replays the oracles on recorded evidence and shows each one able to fail |
+| VM lab | `node scripts/vm-lab.mjs --tarball <tgz>` | The packed package across three computers (Alpine VMs from RAM, each its own kernel, keys and IP) on a private LAN with no internet: `up --network lan` binds only the LAN address and loopback, the printed join line works from another machine, messages and `link_exec` reads go both ways, `.env` is refused, the key exchange between the two kernels is X25519MLKEM768, a used join line is refused on a third machine, and floods of unknown keys do not keep the owner's agents out (F25) | rc-1, which predates the F25 fix, fails exactly the two F25 checks and passes the other 36 (`lan-rc1-control-2`); a package without the F26 fix fails the wording check |
 | Wire trace | `AGENTLINX_DEBUG_LOG=<file>` on an MCP server | The exact JSON-RPC frames an app received, independent of what its transcript shows | `tests/regression/wire-trace.test.mjs`: no file appears when the variable is unset; the test fails if outbound frames are not traced |
 | Launch gate | `node scripts/launch-gate.mjs` | All of the above that does not need a model, in a fixed order, plus the homepage: it builds exactly what is committed, renders with no console errors and no third-party requests, and every checkable claim on it matches the code and the run data | `--self-test` breaks a copy of the page eleven ways (wrong tool count, hold wording, Node floor, lifetime, banned phrases, an unknown flag, an extra tick, and so on) and every claim check must catch its mutation; it also runs a command that leaks a background process and one that hangs, which must be flagged and killed with everything under them; the render detector is checked against a control page with a third-party request, a console error and a 404 in every run |
 
@@ -66,11 +67,12 @@ These are on the homepage and cannot be checked by code. Sources, read 2026-12-0
 
 ## Not covered
 
-- Two physical computers. Cross-computer behaviour is tested with two homes on one machine over
-  real TLS (`tests/regression/quickstart-truth.test.mjs`), not across a real network.
+- Two physical computers. The VM lab gives each "computer" its own kernel, keys and address on a
+  virtual LAN; it does not cover Wi-Fi, NAT between the machines, firewalls, or a host whose
+  first private address is a container bridge or VPN rather than the LAN.
 - macOS and Windows. Everything above runs on Linux.
 - Tailscale mode on a machine without a running tailnet (the launch machine): its bind test is
-  an allowed skip there.
+  an allowed skip there, and the VM lab has no Tailscale scenario yet.
 - OpenCode, Pi, Claude Desktop and Grok Build: `up` wires them, no real session of them is tested.
 - The model's judgement. The harness proves the tools work when called; whether an agent calls
   them well is the skills' job and is not measured.
@@ -100,3 +102,14 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
    failure, and the pinned core had been under every timing-sensitive test since (open flake
    F27). Hence the process-group rule above. The gate's leak detector itself first missed a leaked
    child that held the output pipe; its self-test caught that.
+6. F25: a flood of unknown keys locked the owner's own agents out of their room. The hub's
+   per-address connection budget (60 a minute) came before the certificate check, and every
+   process on the hub's machine shares one address. `tests/regression/known-device-admission.test.mjs`
+   reproduced it (the paired device got `4429`), and so did the VM lab on rc-1 (the owner's new
+   agent stayed "detached"); both pass on the fix, which gives paired devices and the hub's own
+   key a budget no stranger can spend.
+7. The VM lab's first runs lost a VM at random: its guest agent opened the virtio-serial port
+   twice, and the kernel allows one open per port, so whichever open came second failed. Seen as
+   a VM that never said hello in one run and two that never read a request in another (97 bytes,
+   the first request, queued unread on their sockets). The port is now opened once, and the host
+   asks for the hello instead of only waiting for it.

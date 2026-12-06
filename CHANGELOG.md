@@ -8,6 +8,17 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Launch hardening (2026-12-06)
 
+- **Security (availability): a flood of unknown keys can no longer lock out your own agents.**
+  The hub's per-address connection budget (60 a minute) was taken before the client certificate
+  was looked at, so paired devices and strangers shared it, and every process on the hub's own
+  machine shares one address: a local flood of unknown keys got the owner's agents refused
+  ("Hub closed the connection before admitting this agent"). The budget now binds unknown keys;
+  a paired device or the hub's own key gets a budget of its own.
+  tests/regression/known-device-admission.test.mjs reproduces it (fails on the old code).
+- package.json names the repository, homepage and issue tracker, so the npm page links to them.
+- When an unknown device asks to join, the room's log now says to run `agentlinx invite` and paste
+  the join line on that device; it used to give omp's `/link invite` and `/link join` (F26).
+
 - **Launch gate and wire trace.** `scripts/launch-gate.mjs` runs every check that decides a release
   in one order with one report (CI and smoke per Node, the real home untouched, committed builds
   current, the homepage rendered and its claims checked against the code), and `--self-test`

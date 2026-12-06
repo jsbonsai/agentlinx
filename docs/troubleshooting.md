@@ -972,7 +972,7 @@ Seen in `ws` close events and in `parseWireMessage` results.
 | `4403` | Authorization / phase / SAS | `Mutual TLS client certificate required`, `Message "…" forbidden in phase "tls-connected" (expected hello)`, `Application traffic strictly prohibited before device pairing approval`, `SAS verification mismatch`, `Device pairing revoked`, `Pairing denied` |
 | `4408` | Timeout | `Handshake timeout (<n>s)` (`handshakeTimeoutMs`, 10 s by default), `Pairing request timed out after <n>s` (`pairingWindowMs`, 60 s), `No response for <n>s` (liveness sweep, 30 s) |
 | `4409` | Oversized frame, unpairable runtime, or superseded connection | `Frame exceeds maximum permissible size of 2097152 bytes`, `Pairing unsupported on this runtime`, `Superseded by a newer connection from the same agent` |
-| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP), `Pairing rate limit exceeded` (10/min/IP), `Invite rate limit exceeded` (5/min/IP), `Pairing queue full (maximum 16 requests)`. Both pairing limits audit `pairing_rate_limited` |
+| `4429` | Rate limit | `Connection rate limit exceeded` (60/min/IP for unknown keys; a paired device or the hub's own key has 60/min of its own), `Pairing rate limit exceeded` (10/min/IP), `Invite rate limit exceeded` (5/min/IP), `Pairing queue full (maximum 16 requests)`. Both pairing limits audit `pairing_rate_limited` |
 
 A `4403 Mutual TLS client certificate required` at connect time means the client presented
 no certificate — check that its `<OMP_DIR>/identity/` exists and is readable.

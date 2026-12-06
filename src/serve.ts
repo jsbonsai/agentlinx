@@ -305,8 +305,8 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     note(
       `pairing request #${req.id} from "${displayName}" at ${host} (${shortFp})\n`
       + `  Compare this code on BOTH screens: ${req.sasCode}\n`
-      + `  No approve verb exists yet; this request expires in ${seconds} s. Pair the device by invite`
-      + ` from a terminal (/link invite there, then /link join on the device).`,
+      + `  No approve verb exists yet; this request expires in ${seconds} s. To add a device, run`
+      + ` \`agentlinx invite\` here and paste the join line it prints on that device.`,
     );
     // The code appears on stderr only, in both modes, like link_status publishes sasAvailable
     // and not the code itself — nothing here puts the SAS on the wire, in a file or on stdout.

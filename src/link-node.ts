@@ -480,6 +480,8 @@ export class LinkNode {
 
   // Rate limiting maps: IP -> timestamp[]
   private connectionRateMap = new Map<string, number[]>();
+  /** Per-key connection budget for paired devices and this hub's own key (F25). */
+  private knownDeviceConnectionRateMap = new Map<string, number[]>();
   private pairingRateMap = new Map<string, number[]>();
   /**
    * Separate, tighter bucket for invite-secret submissions. The invite path completes pairing
@@ -1140,13 +1142,24 @@ export class LinkNode {
   private handleHubInboundConnection(socket: any, req: any): void {
     const remoteAddress = req.socket?.remoteAddress || "unknown";
 
-    // Rate limit connections per IP (max 60/min)
+    const peerCert = extractPeerCertificate(req.socket);
+
+    // Rate limit connections per IP (max 60/min). That budget is for keys this hub does not
+    // know: every process on the hub's own machine shares one address, and so does every device
+    // behind one NAT, so a flood of unknown keys spent the budget the owner's agents need and
+    // they were refused (F25). A key that has proved over mutual TLS that it is a paired device
+    // or this hub itself gets a budget of its own, which no stranger can spend. The store read
+    // happens only once an address is over budget, so normal admissions cost what they did.
     if (!this.checkRateLimit(this.connectionRateMap, remoteAddress, 60)) {
-      closeSocket(socket, 4429, "Connection rate limit exceeded");
-      return;
+      const fp = peerCert ? normalizeFingerprint(peerCert.fingerprint) : null;
+      const known = fp !== null
+        && (fp === normalizeFingerprint(this.identity.fingerprint) || loadPairedDevices(this.customOmpDir).has(fp));
+      if (!known || !this.checkRateLimit(this.knownDeviceConnectionRateMap, fp!, 60)) {
+        closeSocket(socket, 4429, "Connection rate limit exceeded");
+        return;
+      }
     }
 
-    const peerCert = extractPeerCertificate(req.socket);
     if (!peerCert) {
       // Mutual TLS required
       closeSocket(socket, 4403, "Mutual TLS client certificate required");
