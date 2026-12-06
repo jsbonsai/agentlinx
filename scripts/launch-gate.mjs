@@ -7,7 +7,7 @@
 //   node scripts/launch-gate.mjs --group code        CI and smoke on each Node, home and build checks
 //   node scripts/launch-gate.mjs --group site        homepage build, render and claim checks
 //   node scripts/launch-gate.mjs --self-test         the claim checks against a page broken on purpose
-//   options: --out <dir>  --nodes <bin dir,bin dir>  --ack-stray <pid,pid>
+//   options: --out <dir>  --nodes <bin dir,bin dir>  --ack-stray <pid,pid>  --no-network-tests
 //            --rc-run <verify run dir> --rc-tarball <file>   (adds the release-candidate checks)
 //
 // Contract: every check is PASS or FAIL, never "skipped"; anything that cannot be checked is a
@@ -179,6 +179,24 @@ function homeSnapshot() {
 }
 
 // ── CI and smoke on each Node ────────────────────────────────────────────────────────────────
+// A skipped test is not a passed one. The suite skips the tests that listen off loopback unless
+// OMP_LINK_TEST_NETWORK=1 (they cover `--network lan`, which the homepage offers), so the gate sets
+// it; --no-network-tests turns that off and those skips then fail. Every other skip must be one of
+// these platform exceptions, each named in the report; any other skip fails.
+const PLATFORM_SKIPS = [
+  [/tailnet hub binds the 100\.x address/, "needs a running tailnet on this host (tailscale mode untested here)"],
+  [/case-insensitive filesystem/, "needs a case-insensitive filesystem (macOS, Windows); the comparison itself is tested"],
+  [/serve refuses lan with no LAN address/, "needs a host without a LAN address; the opposite case runs"],
+];
+// Node 24+ prints the spec reporter (`﹣ name (1ms) # reason`) even into a pipe; Node 22 falls back
+// to TAP there (`ok 3 - name # SKIP reason`). Both are read; the count is checked against the
+// runner's own summary, so a third format would fail the gate rather than hide skips.
+function skippedTests(log) {
+  const plain = log.replace(/\x1b\[[0-9;]*m/g, "");
+  const spec = [...plain.matchAll(/^\s*﹣ (.+?) \([\d.]+m?s\)(?: # (.*))?$/gm)].map((m) => ({ name: m[1], reason: m[2] ?? "" }));
+  const tap = [...plain.matchAll(/^\s*ok \d+ - (.+?) # SKIP\b ?(.*)$/gm)].map((m) => ({ name: m[1], reason: m[2] ?? "" }));
+  return [...spec, ...tap];
+}
 function nodeVersion(dir) {
   const r = spawnSync(path.join(dir, "node"), ["-p", "process.version + ' OpenSSL ' + process.versions.openssl"], { encoding: "utf8" });
   return r.status === 0 ? r.stdout.trim() : null;
@@ -187,7 +205,7 @@ async function ciOnEachNode() {
   for (const dir of NODES) {
     const ver = nodeVersion(dir);
     if (!record("ci", `Node at ${dir} runs`, !!ver, ver ?? "no node binary there")) continue;
-    const env = { ...process.env, PATH: `${dir}:/usr/bin:/bin` };
+    const env = { ...process.env, PATH: `${dir}:/usr/bin:/bin`, ...(argv["no-network-tests"] ? {} : { OMP_LINK_TEST_NETWORK: "1" }) };
     const tag = ver.split(" ")[0];
     const ciLog = path.join(OUT, `ci-${tag}.log`);
     const ci = await sh("npm", ["run", "ci"], { env, log: ciLog, timeoutMs: 60 * 60_000 });
@@ -196,6 +214,12 @@ async function ciOnEachNode() {
     record("ci", `npm run ci on ${tag}`, ci.code === 0 && sum.fail === 0 && sum.tests > 0 && !ci.timedOut,
       `exit ${ci.code}${ci.timedOut ? " (timed out: killed)" : ""}; tests ${sum.tests}, pass ${sum.pass}, fail ${sum.fail}, skipped ${sum.skipped}${sum.tests === 0 ? " (no test summary found: the log format changed?)" : ""}`, [rel(ciLog)]);
     record("ci", `npm run ci on ${tag} left no process running`, !ci.leftover, ci.leftover ? "processes of the run were still alive after it exited (killed)" : "");
+    const skips = skippedTests(ci.out);
+    const known = skips.map((t) => ({ ...t, why: PLATFORM_SKIPS.find(([re]) => re.test(t.name))?.[1] }));
+    const unknown = known.filter((t) => !t.why);
+    record("ci", `every test skipped on ${tag} is a listed platform exception`, unknown.length === 0 && skips.length === sum.skipped,
+      [...unknown.map((t) => `NOT ALLOWED: ${t.name} (${t.reason})`), ...known.filter((t) => t.why).map((t) => `allowed: ${t.name}: ${t.why}`),
+        skips.length !== sum.skipped ? `parsed ${skips.length} skipped tests but the summary says ${sum.skipped}` : ""].filter(Boolean).join("\n"));
     const smokeLog = path.join(OUT, `smoke-${tag}.log`);
     const smoke = await sh("npm", ["run", "smoke"], { env, log: smokeLog, timeoutMs: 15 * 60_000 });
     record("ci", `npm run smoke on ${tag}`, smoke.code === 0 && !smoke.timedOut, `exit ${smoke.code}${smoke.timedOut ? " (timed out: killed)" : ""}`, [rel(smokeLog)]);
@@ -476,6 +500,11 @@ async function selfTest() {
   await new Promise((r) => setTimeout(r, 300));
   const survivor = spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim();
   record("selftest", "a timed-out run is killed with everything under it", hang.timedOut === true && survivor === "", `timedOut ${hang.timedOut}; survivors ${survivor || "none"}`);
+  const sample = "\x1b[33m  ﹣ a tailnet hub binds the 100.x address and prints the exposure warning (2.7ms) # no tailnet\x1b[39m\n  ﹣ something new (0.1ms) # SKIP\n  ✔ a passing test (1ms)\n"
+    + "    ok 4 - serve refuses lan with no LAN address instead of binding 0.0.0.0 # SKIP this host has a LAN address\n    ok 5 - another new one # SKIP\n    ok 6 - a passing TAP test\n";
+  const parsed = skippedTests(sample);
+  const allowed = parsed.filter((t) => PLATFORM_SKIPS.some(([re]) => re.test(t.name)));
+  record("selftest", "the skip parser finds every skipped test (spec and TAP) and allows only listed platform exceptions", parsed.length === 4 && allowed.length === 2, JSON.stringify(parsed));
   const clean = await sh("sh", ["-c", "exit 0"]);
   record("selftest", "a clean run is not flagged", clean.leftover === false && clean.timedOut === false);
   const src = path.join(REPO, "site");

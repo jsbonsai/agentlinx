@@ -18,7 +18,12 @@ and what none of it covers.
 ## Contracts
 
 - **No skips.** A check that cannot run is a FAIL that says why (no browser, no Node at a path, no
-  tools/list answer). "Not checked" is never a pass.
+  tools/list answer). "Not checked" is never a pass. The same holds inside the test suite: the
+  gate runs it with `OMP_LINK_TEST_NETWORK=1`, so the tests that bind a LAN address (they cover
+  `--network lan`) run too, parses every skipped test by name, and fails unless each one is a
+  listed platform exception (`PLATFORM_SKIPS`: no tailnet on the host, a case-sensitive
+  filesystem, a host that has a LAN address). The report names each allowed skip. On the launch
+  machine the tailnet test is one of them, so `--network tailscale` is not exercised there.
 - **The real home directory is evidence.** The gate hashes every path AgentLinx or its tests could
   write under `$HOME` before and after the test suites; any change fails. Tests run with a
   throwaway home (`tests/helpers/isolate-env.mjs`).
@@ -62,6 +67,8 @@ These are on the homepage and cannot be checked by code. Sources, read 2026-12-0
 - Two physical computers. Cross-computer behaviour is tested with two homes on one machine over
   real TLS (`tests/regression/quickstart-truth.test.mjs`), not across a real network.
 - macOS and Windows. Everything above runs on Linux.
+- Tailscale mode on a machine without a running tailnet (the launch machine): its bind test is
+  an allowed skip there.
 - OpenCode, Pi, Claude Desktop and Grok Build: `up` wires them, no real session of them is tested.
 - The model's judgement. The harness proves the tools work when called; whether an agent calls
   them well is the skills' job and is not measured.
