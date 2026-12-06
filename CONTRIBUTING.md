@@ -179,7 +179,9 @@ The run checks each of the following, PASS or FAIL with evidence:
   new agents out (finding F25).
 
 The report lands in `~/.cache/agentlinx-vm/runs/<time>/report.md`, with every command's output
-next to it. `--scenario boot` boots one VM and stops, to check the plumbing.
+next to it. Each VM's serial console is kept as `<vm>.console.log`, including the guest agent's
+own log (`lab-agent` lines: every request it received and finished), so a VM that goes silent
+still shows what it last did. A run stopped by a signal writes its report as ABORTED. `--scenario boot` boots one VM and stops, to check the plumbing.
 
 **Requirements:**
 

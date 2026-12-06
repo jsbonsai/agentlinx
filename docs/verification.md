@@ -113,3 +113,13 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
    a VM that never said hello in one run and two that never read a request in another (97 bytes,
    the first request, queued unread on their sockets). The port is now opened once, and the host
    asks for the hello instead of only waiting for it.
+8. After that fix, one VM in twelve still went silent mid-run (rc-2's first lab run: the laptop
+   stopped answering right after its internet was cut; its console showed no panic and no OOM).
+   The evidence could not tell a dead agent from a dead channel, so the apparatus was changed
+   rather than guessed at: the guest agent now reads with an explicit loop that logs and retries
+   a zero-byte read (a read stream treats one as end of file and stops for good, and a virtio port
+   returns zero bytes while the host side is not connected), its diagnostics go to the serial
+   console the host records, a request that times out is followed by a hello probe that says
+   which of the two failed, and a run stopped by a signal still writes its report (ABORTED).
+   It has not recurred in the six VMs since (rc-2 39/39, rc-1 control 36/39, no zero-byte read
+   logged), so its cause is still unknown; the next occurrence will say which side failed.

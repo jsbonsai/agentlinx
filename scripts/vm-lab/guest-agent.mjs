@@ -18,6 +18,11 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import { StringDecoder } from "node:string_decoder";
+
+// Diagnostics go to stderr, which lab.start sends to the serial console: the host keeps that as
+// <vm>.console.log, so a channel that dies still leaves a trace of what the agent last saw.
+const diag = (s) => process.stderr.write(`lab-agent ${new Date().toISOString()} ${s}\n`);
 
 function findPort() {
   for (const entry of fs.readdirSync("/sys/class/virtio-ports")) {
@@ -33,7 +38,7 @@ function findPort() {
 // for reading and once for writing made the lab lose a VM at random, whichever open came second.
 const dev = findPort();
 const fd = fs.openSync(dev, "r+");
-const fail = (what) => (err) => { process.stderr.write(`guest-agent: ${what}: ${err?.stack ?? err}\n`); process.exit(1); };
+const fail = (what) => (err) => { diag(`${what} failed: ${err?.stack ?? err}`); process.exit(1); };
 const out = fs.createWriteStream(null, { fd, autoClose: false }).on("error", fail("write"));
 const hello = () => ({ hello: os.hostname(), node: process.version, openssl: process.versions.openssl, kernel: os.release() });
 const send = (obj) => out.write(`${JSON.stringify(obj)}\n`);
@@ -43,7 +48,8 @@ const cap = (s) => (s.length > CAP ? `${s.slice(0, CAP)}\n…[truncated ${s.leng
 
 function run(msg) {
   const started = Date.now();
-  if (msg.op === "hello") { send(hello()); return; }
+  if (msg.op === "hello") { diag("hello requested"); send(hello()); return; }
+  diag(`recv id=${msg.id} op=${msg.op}${msg.name ? ` name=${msg.name}` : ""}`);
   if (msg.op === "write") {
     fs.mkdirSync(msg.path.replace(/\/[^/]+$/, "") || "/", { recursive: true });
     fs.writeFileSync(msg.path, Buffer.from(msg.b64, "base64"), { mode: msg.mode ?? 0o644 });
@@ -81,23 +87,49 @@ function run(msg) {
   const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} }, msg.timeoutMs ?? 120_000);
   child.on("close", (code, signal) => {
     clearTimeout(timer);
+    diag(`done id=${msg.id} code=${code} signal=${signal ?? ""} ms=${Date.now() - started}`);
     send({ id: msg.id, done: true, code: code ?? (signal ? 128 : -1), signal, stdout: cap(stdout), stderr: cap(stderr), ms: Date.now() - started });
   });
 }
 
+// An explicit read loop, not fs.createReadStream: a stream takes a zero-byte read as end of file
+// and stops reading for good, and a virtio port returns zero bytes whenever the host side is not
+// connected. Here a zero-byte read is logged and retried; nothing else ends the loop.
 let pending = "";
-fs.createReadStream(null, { fd, autoClose: false }).on("error", fail("read")).on("data", (chunk) => {
-  pending += chunk;
-  let i;
-  while ((i = pending.indexOf("\n")) >= 0) {
-    const line = pending.slice(0, i);
-    pending = pending.slice(i + 1);
-    if (!line.trim()) continue;
-    let msg;
-    try { msg = JSON.parse(line); } catch { continue; }
-    try { run(msg); } catch (err) { send({ id: msg.id, done: true, code: -1, stdout: "", stderr: String(err?.stack ?? err), ms: 0 }); }
-  }
-});
+const decoder = new StringDecoder("utf8");
+const buf = Buffer.alloc(1 << 16);
+let emptyReads = 0;
+function onLine(line) {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { diag(`unparsable line (${line.length} chars)`); return; }
+  try { run(msg); } catch (err) { send({ id: msg.id, done: true, code: -1, stdout: "", stderr: String(err?.stack ?? err), ms: 0 }); }
+}
+function readLoop() {
+  fs.read(fd, buf, 0, buf.length, null, (err, n) => {
+    if (err) {
+      if (err.code === "EAGAIN" || err.code === "EINTR") { setTimeout(readLoop, 50); return; }
+      fail("read")(err);
+      return;
+    }
+    if (n === 0) {
+      if (emptyReads++ % 50 === 0) diag(`zero-byte read #${emptyReads} (host side not connected?)`);
+      setTimeout(readLoop, 200);
+      return;
+    }
+    if (emptyReads) { diag(`reading again after ${emptyReads} zero-byte reads`); emptyReads = 0; }
+    pending += decoder.write(buf.subarray(0, n));
+    let i;
+    while ((i = pending.indexOf("\n")) >= 0) {
+      const line = pending.slice(0, i);
+      pending = pending.slice(i + 1);
+      onLine(line);
+    }
+    readLoop();
+  });
+}
+readLoop();
+diag(`started on ${dev}`);
 
 // Announce, and answer {"op":"hello"} too: the host asks once when it connects, so the hello
 // arrives whichever side came up first.

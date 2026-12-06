@@ -115,7 +115,7 @@ function overlay(name, lanIp) {
   w("etc/apk/repositories", `${MIRROR}/${ALPINE.branch}/main\n${MIRROR}/${ALPINE.branch}/community\n`);
   w("etc/apk/world", "alpine-base\nnodejs\ngit\nopenssl\n");
   w("etc/.default_boot_services", "");
-  w("etc/local.d/lab.start", "#!/bin/sh\nnode /etc/agentlinx-lab/guest-agent.mjs >/var/log/lab-agent.log 2>&1 &\n", 0o755);
+  w("etc/local.d/lab.start", "#!/bin/sh\nnode /etc/agentlinx-lab/guest-agent.mjs >/dev/console 2>&1 &\n", 0o755);
   w("etc/agentlinx-lab/guest-agent.mjs", fs.readFileSync(path.join(REPO, "scripts", "vm-lab", "guest-agent.mjs")));
   for (const [level, svc] of [["boot", "networking"], ["default", "local"]]) {
     const link = path.join(root, "etc", "runlevels", level, svc);
@@ -186,7 +186,12 @@ class Vm extends EventEmitter {
   request(msg, timeoutMs = 300_000) {
     const id = this.nextId++;
     return new Promise((resolve) => {
-      const t = setTimeout(() => { this.waiting.delete(id); resolve({ id, done: true, code: -1, stdout: "", stderr: `no answer from ${this.name} in ${timeoutMs} ms` }); }, timeoutMs + 5_000);
+      const t = setTimeout(async () => {
+        this.waiting.delete(id);
+        // Tell a hung command from a dead channel: does the agent still answer a hello?
+        const alive = await Promise.race([new Promise((r) => { this.once("hello", () => r(true)); this.conn.write(`${JSON.stringify({ op: "hello" })}\n`); }), new Promise((r) => setTimeout(() => r(false), 10_000))]);
+        resolve({ id, done: true, code: -1, stdout: "", stderr: `no answer from ${this.name} in ${timeoutMs} ms; its agent ${alive ? "still answers hello (the command hung)" : "does not answer hello either (control channel dead; see its console log)"}` });
+      }, timeoutMs + 5_000);
       this.waiting.set(id, (m) => { clearTimeout(t); resolve(m); });
       this.conn.write(`${JSON.stringify({ id, timeoutMs, ...msg })}\n`);
     });
@@ -236,8 +241,9 @@ for (let i = 0; i < 50 && !fs.existsSync(path.join(OUT, "switch", "ctl")); i++) 
 const roles = SCENARIO === "boot" ? [["hub", "10.77.0.10"]] : [["hub", "10.77.0.10"], ["laptop", "10.77.0.11"], ["stranger", "10.77.0.12"]];
 const vms = roles.map(([name, ip], i) => new Vm(name, i + 1, ip));
 const cleanup = () => { for (const v of vms) v.stop(); try { switchProc.kill("SIGKILL"); } catch {} server.close(); };
-for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => { cleanup(); process.exit(code); });
 const started = Date.now();
+// A run stopped by a signal still writes its report, marked ABORTED, so a timeout leaves evidence.
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => { cleanup(); writeReport(`ABORTED (${sig})`); process.exit(code); });
 let fatal = null;
 try {
   for (const v of vms) served.set(`/ovl/${v.name}.tar.gz`, overlay(v.name, v.lanIp));
@@ -256,8 +262,12 @@ try {
 } finally {
   cleanup();
 }
+const verdict = writeReport();
+process.exit(verdict === "PASS" ? 0 : 1);
+
+function writeReport(aborted = null) {
 const failed = results.filter((r) => r.status === "FAIL");
-const verdict = failed.length === 0 ? "PASS" : "FAIL";
+const verdict = aborted ?? (failed.length === 0 ? "PASS" : "FAIL");
 const report = { verdict, scenario: SCENARIO, minutes: Number(((Date.now() - started) / 60_000).toFixed(1)), tarball: tarball ? { file: path.basename(tarball), sha256: sha256(tarball) } : null, alpine: ALPINE.version, results };
 fs.writeFileSync(path.join(OUT, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
 fs.writeFileSync(path.join(OUT, "report.md"), [
@@ -267,4 +277,5 @@ fs.writeFileSync(path.join(OUT, "report.md"), [
   ...results.map((r) => `| ${r.stage} | ${r.check} | ${r.status} | ${r.detail.replace(/\n/g, "<br>").replace(/\|/g, "\\|").slice(0, 500)} |`), "",
 ].join("\n"));
 log(`\n${verdict}: ${results.length} checks, ${failed.length} failed. Report: ${path.join(OUT, "report.md")}`);
-process.exit(verdict === "PASS" ? 0 : 1);
+return verdict;
+}
