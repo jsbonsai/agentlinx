@@ -17,10 +17,19 @@
 //                receiver replies PONG-<nonce>. Pass needs all four: both journal lines on the hub
 //                (routing) and both link_wait results in the receivers' traces (consumption).
 // Statuses are PASS, FAIL and BLOCKED (cannot run: missing login, binary). Only PASS is a pass.
-// Every stderr line and every trace error that is not explained in KNOWN_NOISE below is an
-// anomaly, and any anomaly makes the overall verdict FAIL.
+// PASS* is a trial that passed after a tool call failed and the model recovered: it is listed,
+// and its tool errors stay anomalies. Every stderr line and every trace error that is not
+// explained in KNOWN_NOISE below is an anomaly, and any anomaly makes the overall verdict FAIL.
+// The verdict says PASS only for the full scope (layers 0-3, every default app); anything less is
+// at best PARTIAL PASS. An interrupted or crashed run still writes its report (ABORTED / ERROR),
+// and every receipt is appended to receipts.jsonl the moment it is made.
+// Controls run with L3, so the oracles are seen both ways on every run: a scripted round trip
+// through the room with no model must pass every journal oracle, and a real sender whose
+// receiver does not exist must fail them. `--self-test [run dir]` (no model) replays the oracles
+// on a finished run's evidence, then on corrupted copies of it, and requires each corruption to
+// flip the oracle it targets.
 //
-// Usage: node scripts/verify-real-apps.mjs [--apps claude,codex,omp,antigravity] [--trials 2]
+// Usage: node scripts/verify-real-apps.mjs [--apps claude,codex,omp,antigravity] [--trials 3]
 //          [--parallel 2] [--out DIR] [--layers 0,1,2,3]   (add 4 to test uninstall: destructive)
 //          [--lifecycle path/to/agentlinx-x.y.z.tgz]   from a computer without AgentLinx: install in a
 //          real terminal, run every layer, uninstall, and require every touched path back as it was
@@ -42,12 +51,15 @@ const argv = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 }, []));
 const HOME = os.homedir();
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const APPS = String(argv.apps || "claude,codex,omp,antigravity").split(",");
-const TRIALS = Number(argv.trials || 2);
+const DEFAULT_APPS = ["claude", "codex", "omp", "antigravity"];
+const APPS = String(argv.apps || DEFAULT_APPS.join(",")).split(",");
+const TRIALS = Number(argv.trials || 3);
+const REQUIRED_LAYERS = [0, 1, 2, 3];
 const PARALLEL = Number(argv.parallel || 2);
 const LAYERS = new Set(String(argv.layers || "0,1,2,3").split(",").map(Number));
 const STAMP = new Date().toISOString().replace(/[:.]/g, "-");
-const OUT = path.resolve(String(argv.out || path.join(os.tmpdir(), `agentlinx-verify-${STAMP}`)));
+// Evidence lives beside the repo (git-ignored), not in a temp folder a reboot clears.
+const OUT = path.resolve(String(argv.out || path.join(REPO_ROOT, ".verify-runs", STAMP)));
 const ROOM_DIR = path.join(HOME, ".agentlinx", "rooms", "lab");
 const APP_HOME = path.join(HOME, ".agentlinx", "app");
 const EXPECTED_TOOLS = ["link_discover", "link_exec", "link_list", "link_rooms", "link_send", "link_send_file", "link_status", "link_wait"];
@@ -57,16 +69,20 @@ fs.mkdirSync(path.join(OUT, "repos"), { recursive: true });
 
 /** Stderr lines that are explained, with the explanation. Anything else is an anomaly. */
 const KNOWN_NOISE = [
-  { app: "codex", re: /^Reading additional input from stdin\.\.\.$/, cause: "codex exec prints this whenever stdin is not a TTY; stdin is /dev/null, so it reads EOF at once" },
-  { app: "*", re: /^\[agentlinx-mcp\] serving \d+ room\(s\): [a-z0-9-]+$/, cause: "AgentLinx MCP server's startup line; it logs to stderr because stdout carries only JSON-RPC" },
+  { app: "codex", re: /^Reading additional input from stdin\.\.\.$/, cause: "codex exec prints this whenever stdin is not a TTY; stdin is /dev/null, so it reads EOF at once", hits: 0 },
+  { app: "*", re: /^\[agentlinx-mcp\] serving \d+ room\(s\): [a-z0-9-]+$/, cause: "AgentLinx MCP server's startup line; it logs to stderr because stdout carries only JSON-RPC", hits: 0 },
 ];
+const appsThatRan = new Set();
 
 const receipts = [];
 const anomalies = [];
 function record(r) {
+  r.at = new Date().toISOString();
   receipts.push(r);
-  const mark = r.status === "PASS" ? "PASS   " : r.status === "BLOCKED" ? "BLOCKED" : "FAIL   ";
-  process.stdout.write(`${mark} L${r.layer} ${r.app.padEnd(12)} ${r.check}${r.status === "PASS" ? "" : `: ${r.reason}`}\n`);
+  try { fs.appendFileSync(path.join(OUT, "receipts.jsonl"), `${JSON.stringify(r)}\n`); } catch {}
+  const star = r.status === "PASS" && r.recovered?.length;
+  const mark = star ? "PASS*  " : r.status === "PASS" ? "PASS   " : r.status === "BLOCKED" ? "BLOCKED" : "FAIL   ";
+  process.stdout.write(`${mark} L${r.layer} ${r.app.padEnd(12)} ${r.check}${r.status === "PASS" ? (star ? ` (recovered: ${short(r.recovered.join(" | "), 160)})` : "") : `: ${r.reason}`}\n`);
   return r.status === "PASS";
 }
 const evidence = (name, content) => {
@@ -104,7 +120,8 @@ function run(name, cmd, args, { cwd = OUT, env = process.env, timeoutMs = 120_00
 function scanStderr(app, source, stderr) {
   for (const line of String(stderr).split("\n").map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trim()).filter(Boolean)) {
     const known = KNOWN_NOISE.find((k) => (k.app === app || k.app === "*") && k.re.test(line));
-    if (!known) anomalies.push({ app, source, line: short(line, 300) });
+    if (known) known.hits++;
+    else anomalies.push({ app, source, line: short(line, 300) });
   }
 }
 
@@ -198,13 +215,17 @@ function toolResults(app, stdout) {
       }
     }
   } else {
-    for (const e of ev) {
-      const s = JSON.stringify(e);
-      if (/tool/i.test(e.type ?? "") && /result|end|completed/i.test(s)) out.push({ tool: e.name ?? e.tool ?? e.toolName ?? "?", text: s, isError: /"is_?error"\s*:\s*true/i.test(s) });
-    }
+    // No parser has been checked against a real trace from this app (Antigravity has never run
+    // signed in here). Nothing from it can count: see PARSER_VERIFIED.
+    return [];
   }
-  return out.map((r) => ({ ...r, link: (String(r.tool).match(/link_[a-z_]+/) ?? [null])[0] }));
+  // Only a call to AgentLinx's own tool counts, named the way this app names it: a shell command
+  // that merely mentions link_wait (`link_wait --help`, `echo link_wait`) is not a call.
+  const own = { claude: /^mcp__agentlinx__(link_[a-z_]+)$/, codex: /^agentlinx\/(link_[a-z_]+)$/, omp: /^\s*mcp__agentlinx_(link_[a-z_]+)(\s|$)/ }[app];
+  return out.map((r) => ({ ...r, link: (String(r.tool).match(own) ?? [null, null])[1] }));
 }
+/** Apps whose trace parser has been checked against real traces from that app. */
+const PARSER_VERIFIED = new Set(["claude", "codex", "omp"]);
 
 /** Trace-level failures that are not tool results: model errors, non-success endings. */
 function traceErrors(app, stdout) {
@@ -283,6 +304,7 @@ async function layer0(app) {
   const def = APP_DEFS[app];
   if (!which(def.bin)) return record({ layer: 0, app, check: "app installed", status: "BLOCKED", reason: `${def.bin} is not on PATH`, attempted: `command -v ${def.bin}`, observed: "not found", evidence: [] });
   const version = spawnSync(def.bin, ["--version"], { encoding: "utf8", timeout: 20_000 }).stdout.trim().split("\n")[0];
+  def.version = version;
   record({ layer: 0, app, check: `app installed (${short(version, 60)})`, status: "PASS", attempted: `${def.bin} --version`, observed: version, evidence: [] });
   let entry = null;
   try { entry = def.entry(); } catch (err) { entry = null; def.entryError = err.message; }
@@ -304,8 +326,9 @@ async function layer0(app) {
     for (const s of SKILLS) {
       const got = path.join(dir, s, "SKILL.md");
       const want = path.join(root, "skills", s, "SKILL.md");
-      if (!fs.existsSync(got)) skillProblems.push(`missing ${got}`);
-      else if (fs.existsSync(want) && sha(got) !== sha(want)) skillProblems.push(`${got} differs from ${want}`);
+      if (!fs.existsSync(want)) skillProblems.push(`reference copy missing: ${want} (nothing to compare against)`);
+      else if (!fs.existsSync(got)) skillProblems.push(`missing ${got}`);
+      else if (sha(got) !== sha(want)) skillProblems.push(`${got} differs from ${want}`);
     }
   }
   for (const dir of def.mustNotHaveSkills ?? []) for (const s of SKILLS) if (fs.existsSync(path.join(dir, s))) skillProblems.push(`duplicate copy at ${path.join(dir, s)} (the app would list it twice)`);
@@ -364,6 +387,8 @@ async function layer2(app) {
   const prompt = app === "claude" ? "Reply with the word OK." : "Call the agentlinx link_status tool exactly once, then reply DONE.";
   const [cmd, args] = def.headless(prompt, { allowSend: false });
   const r = await run(`L2-${app}`, cmd, args, { cwd, timeoutMs: 180_000 });
+  appsThatRan.add(app);
+  def.models = new Set([...(def.models ?? []), ...[...r.stdout.matchAll(/"model":"([^"]+)"/g)].map((m) => m[1])]);
   scanStderr(app, r.files[1], r.stderr);
   for (const e of traceErrors(app, r.stdout)) anomalies.push({ app, source: r.files[0], line: e });
   const blocked = def.blockedBy?.(r.stdout + r.stderr);
@@ -381,6 +406,7 @@ async function layer2(app) {
     if (skills.length !== SKILLS.length) problems.push(`skills seen: ${JSON.stringify(skills)}`);
     return record({ layer: 2, app, check: "init event: agentlinx connected, 8 tools, 2 skills", status: problems.length ? "FAIL" : "PASS", reason: problems.join("; "), attempted: "claude -p --output-format stream-json (system/init)", observed: `status=${srv?.status} source=${srv?.source} tools=${tools.length} skills=${skills.length}`, evidence: r.files });
   }
+  if (!PARSER_VERIFIED.has(app)) return record({ layer: 2, app, check: "app loads AgentLinx headless", status: "BLOCKED", reason: `ran, but no trace parser has been checked against a real ${app} trace yet: read ${r.files[0]} and add one`, attempted: `${cmd} headless`, observed: short(r.stdout), evidence: r.files });
   const calls = toolResults(app, r.stdout).filter((t) => t.link === "link_status");
   const good = calls.find((t) => !t.isError && t.text.includes(`attached as ${expectName}`));
   return record({ layer: 2, app, check: `link_status called in-app, returns "attached as ${expectName}"`, status: good ? "PASS" : "FAIL", reason: calls.length ? `results: ${short(calls.map((c) => c.text).join(" | "))}` : `no link_status call in the trace (exit ${r.code}${r.timedOut ? ", timed out" : ""})`, attempted: `${cmd} headless`, observed: good ? short(good.text, 100) : `${calls.length} link_status calls`, evidence: r.files });
@@ -409,6 +435,21 @@ function journalSince(ts) {
   return files.flatMap((f) => jsonLines(fs.readFileSync(f, "utf8"))).filter((e) => e.ts >= ts);
 }
 
+/**
+ * The L3 oracles, from evidence only: the hub journal and the apps' own traces. Used by every
+ * trial, by the controls, and by --self-test on recorded evidence.
+ */
+function evaluateTrial({ sender, receiver, sName, rName, nonce, journal, rStdout, sStdout }) {
+  const delivered = (from, to, pred) => journal.some((e) => e.from === from && e.to === to && pred(String(e.text ?? "")) && e.outcome === "delivered");
+  const gotIn = (app, stdout, needle) => stdout != null && toolResults(app, stdout).some((t) => t.link === "link_wait" && !t.isError && t.text.includes(needle));
+  return {
+    journalPing: delivered(sName, rName, (t) => t === `PING-${nonce}`),
+    receiverGotPing: gotIn(receiver, rStdout, `PING-${nonce}`),
+    journalPong: delivered(rName, sName, (t) => t.includes(`PONG-${nonce}`)),
+    senderGotPong: gotIn(sender, sStdout, `PONG-${nonce}`),
+  };
+}
+
 async function trial(obs, sender, receiver, n) {
   const id = crypto.randomBytes(2).toString("hex");
   const nonce = crypto.randomBytes(4).toString("hex");
@@ -420,9 +461,8 @@ async function trial(obs, sender, receiver, n) {
   const started = Date.now();
   const rPrompt = "You are verifying AgentLinx. Use only the agentlinx MCP tools; run no other commands and edit no files. "
     + "Call link_wait with timeoutSec 50. If it returns no messages, call it again, at most 5 calls in total. "
-    + "When a message starting with PING- arrives, reply to its sender with link_send, text exactly PONG- followed by the same suffix (for PING-12ab reply PONG-12ab). Then stop.";
-  const sPrompt = `You are verifying AgentLinx. Use only the agentlinx MCP tools; run no other commands and edit no files. `
-    + `1) Call link_send to the agent named ${rName} with exactly the text PING-${nonce}. `
+    + "When a message starting with PING- arrives, reply to its sender with link_send, message exactly PONG- followed by the same suffix (for PING-12ab reply PONG-12ab). Then stop.";
+  const sPrompt = senderPrompt(rName, nonce);
     + `2) Call link_wait with timeoutSec 50, at most 3 calls, until a message from ${rName} arrives. Then stop.`;
   const [rc, ra] = APP_DEFS[receiver].headless(rPrompt, { allowSend: true });
   const rRun = run(`${tag}-receiver-${receiver}`, rc, ra, { cwd: rRepo, timeoutMs: 330_000 });
@@ -435,37 +475,102 @@ async function trial(obs, sender, receiver, n) {
   const rRes = await rRun;
   for (const [app, res] of [[receiver, rRes], [sender, sRes]]) {
     if (!res) continue;
+    appsThatRan.add(app);
     scanStderr(app, res.files[1], res.stderr);
     for (const e of traceErrors(app, res.stdout)) anomalies.push({ app, source: res.files[0], line: e });
     for (const t of toolResults(app, res.stdout)) if (t.isError) anomalies.push({ app, source: res.files[0], line: `tool error ${t.tool}: ${short(t.text || JSON.stringify(t.error), 240)}` });
   }
   const j = journalSince(started);
-  const ev = [evidence(`${tag}-journal.json`, JSON.stringify(j, null, 2)), ...rRes.files, ...(sRes?.files ?? [])];
-  const oracles = {
-    receiverOnline: ready,
-    journalPing: j.some((e) => e.from === sName && e.to === rName && e.text === `PING-${nonce}` && e.outcome === "delivered"),
-    receiverGotPing: toolResults(receiver, rRes.stdout).some((t) => t.link === "link_wait" && t.text.includes(`PING-${nonce}`)),
-    journalPong: j.some((e) => e.from === rName && e.to === sName && e.text.includes(`PONG-${nonce}`) && e.outcome === "delivered"),
-    senderGotPong: !!sRes && toolResults(sender, sRes.stdout).some((t) => t.link === "link_wait" && t.text.includes(`PONG-${nonce}`)),
-  };
+  const ev = [evidence(`${tag}-journal.json`, JSON.stringify(j, null, 2)), evidence(`${tag}-meta.json`, JSON.stringify({ sender, receiver, sName, rName, nonce }, null, 2)), ...rRes.files, ...(sRes?.files ?? [])];
+  if (![sender, receiver].every((a) => PARSER_VERIFIED.has(a))) return record({ layer: 3, app: `${sender}→${receiver}`, check: `trial ${n}`, status: "BLOCKED", reason: "a trace parser for this app has not been checked against a real trace", attempted: `${sName} → ${rName}`, observed: "", evidence: ev });
+  const oracles = { receiverOnline: ready, ...evaluateTrial({ sender, receiver, sName, rName, nonce, journal: j, rStdout: rRes.stdout, sStdout: sRes?.stdout ?? null }) };
   const failed = Object.entries(oracles).filter(([, v]) => !v).map(([k]) => k);
-  return record({ layer: 3, app: `${sender}→${receiver}`, check: `trial ${n}: PING-${nonce} / PONG-${nonce}`, status: failed.length ? "FAIL" : "PASS", reason: `failed oracles: ${failed.join(", ")}`, attempted: `${sName} → ${rName}`, observed: JSON.stringify(oracles), evidence: ev });
+  const recovered = [[receiver, rRes], [sender, sRes]].flatMap(([app, res]) => (res ? toolResults(app, res.stdout).filter((t) => t.isError).map((t) => `${app}: ${short(t.tool, 60)}`) : []));
+  return record({ layer: 3, app: `${sender}→${receiver}`, pair: `${sender}→${receiver}`, check: `trial ${n}: PING-${nonce} / PONG-${nonce}`, status: failed.length ? "FAIL" : "PASS", recovered, reason: `failed oracles: ${failed.join(", ")}`, attempted: `${sName} → ${rName}`, observed: JSON.stringify(oracles), evidence: ev });
+}
+
+const senderPrompt = (rName, nonce) => `You are verifying AgentLinx. Use only the agentlinx MCP tools; run no other commands and edit no files. `
+  + `1) Call link_send to the agent named ${rName} with message exactly PING-${nonce}. `
+  + `2) Call link_wait with timeoutSec 50, at most 3 calls, until a message from ${rName} arrives. Then stop.`;
+
+/** Control that must FAIL: a real sender, the same prompt, and a receiver that does not exist. */
+async function negativeControl(sender) {
+  const id = crypto.randomBytes(2).toString("hex");
+  const nonce = crypto.randomBytes(4).toString("hex");
+  const sName = `${sender}-tx${id}`;
+  const rName = `${sender}-ghost${id}`;
+  const started = Date.now();
+  const [sc, sa] = APP_DEFS[sender].headless(senderPrompt(rName, nonce), { allowSend: true });
+  const sRes = await run(`L3-control-noreceiver-${sender}`, sc, sa, { cwd: freshRepo(`tx${id}`), timeoutMs: 300_000 });
+  scanStderr(sender, sRes.files[1], sRes.stderr);
+  for (const e of traceErrors(sender, sRes.stdout)) anomalies.push({ app: sender, source: sRes.files[0], line: e });
+  const j = journalSince(started);
+  const o = evaluateTrial({ sender, receiver: sender, sName, rName, nonce, journal: j, rStdout: null, sStdout: sRes.stdout });
+  const attempted = toolResults(sender, sRes.stdout).some((t) => t.link === "link_send");
+  const ok = attempted && !o.journalPing && !o.senderGotPong;
+  return record({ layer: 3, app: "control", check: `oracles reject a trial whose receiver does not exist (${sender} sends to ${rName})`, status: ok ? "PASS" : "FAIL", reason: attempted ? `oracles said ${JSON.stringify(o)}` : "the sender never called link_send, so the control proves nothing", attempted: `${sName} → ${rName}`, observed: JSON.stringify(o), evidence: [evidence("L3-control-noreceiver-journal.json", JSON.stringify(j, null, 2)), ...sRes.files] });
+}
+
+/** Control that must PASS: two scripted MCP clients do the round trip through the room, no model. */
+async function positiveControl() {
+  const id = crypto.randomBytes(2).toString("hex");
+  const nonce = crypto.randomBytes(4).toString("hex");
+  const root = fs.realpathSync(path.join(APP_HOME, "current"));
+  const mk = (repo) => mcpClient(`L3-control-scripted-${repo}`, process.execPath, [path.join(root, "bin", "agentlinx-mcp.mjs"), "--rooms", "--harness", "verify"], { cwd: freshRepo(repo), env: minimalEnv });
+  const a = mk(`ctla${id}`);
+  const b = mk(`ctlb${id}`);
+  const aName = `verify-ctla${id}`;
+  const bName = `verify-ctlb${id}`;
+  const started = Date.now();
+  const steps = {};
+  try {
+    await a.init();
+    await b.init();
+    for (const c of [a, b]) for (let i = 0; i < 20; i++) { const s = await c.call("link_status", {}); if (s.result?.structuredContent?.rooms?.[0]?.phase === "attached") break; await new Promise((r) => setTimeout(r, 500)); }
+    const bWait = b.call("link_wait", { timeoutSec: 20 }, 30_000);
+    steps.ping = toolText(await a.call("link_send", { room: "lab", to: bName, message: `PING-${nonce}` }));
+    steps.bGot = toolText(await bWait);
+    const aWait = a.call("link_wait", { timeoutSec: 20 }, 30_000);
+    steps.pong = toolText(await b.call("link_send", { room: "lab", to: aName, message: `PONG-${nonce}` }));
+    steps.aGot = toolText(await aWait);
+  } finally {
+    await a.close();
+    await b.close();
+    scanStderr("control", "control", a.stderr + b.stderr);
+  }
+  const j = journalSince(started);
+  const o = {
+    journalPing: j.some((e) => e.from === aName && e.to === bName && e.text === `PING-${nonce}` && e.outcome === "delivered"),
+    receiverGotPing: String(steps.bGot).includes(`PING-${nonce}`),
+    journalPong: j.some((e) => e.from === bName && e.to === aName && String(e.text).includes(`PONG-${nonce}`) && e.outcome === "delivered"),
+    senderGotPong: String(steps.aGot).includes(`PONG-${nonce}`),
+  };
+  const failed = Object.entries(o).filter(([, v]) => !v).map(([k]) => k);
+  return record({ layer: 3, app: "control", check: "a scripted round trip through the room (no model) passes every oracle", status: failed.length ? "FAIL" : "PASS", reason: `failed: ${failed.join(", ")}: ${short(JSON.stringify(steps), 240)}`, attempted: `${aName} ⇄ ${bName}`, observed: JSON.stringify(o), evidence: [evidence("L3-control-scripted.json", JSON.stringify({ steps, journal: j }, null, 2))] });
 }
 
 // ---------------------------------------------------------------- L4 uninstall (opt-in: destructive)
 
 /** Each app's MCP table with our entry removed, for comparing before and after uninstall. */
 function othersSnapshot(app) {
+  // A config file that does not exist is an empty table (uninstall deletes a file it created).
+  // One that exists but cannot be read or parsed is not: comparing {} with {} would pass blind.
+  const table = (file, key = "mcpServers") => {
+    if (!fs.existsSync(file)) return {};
+    const raw = fs.readFileSync(file, "utf8");
+    return raw.trim() === "" ? {} : (JSON.parse(raw)[key] ?? {});
+  };
   try {
-    if (app === "claude") return readJson(path.join(HOME, ".claude.json")).mcpServers ?? {};
+    if (app === "claude") return table(path.join(HOME, ".claude.json"));
     if (app === "codex") {
       const r = spawnSync("codex", ["mcp", "list", "--json"], { encoding: "utf8", timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`codex mcp list exited ${r.status}: ${short(r.stderr)}`);
       return Object.fromEntries(JSON.parse(r.stdout).map((e) => [e.name, e.transport]));
     }
-    if (app === "omp") return readJson(path.join(HOME, ".omp", "agent", "mcp.json")).mcpServers ?? {};
-    if (app === "antigravity") return readJson(path.join(HOME, ".gemini", "config", "mcp_config.json")).mcpServers ?? {};
-  } catch { return {}; }
-  return {};
+    if (app === "omp") return table(path.join(HOME, ".omp", "agent", "mcp.json"));
+    if (app === "antigravity") return table(path.join(HOME, ".gemini", "config", "mcp_config.json"));
+    throw new Error(`no snapshot rule for ${app}`);
+  } catch (err) { return { __unreadable: String(err.message ?? err) }; }
 }
 const withoutOurs = (table) => Object.fromEntries(Object.entries(table).filter(([k]) => k !== "agentlinx"));
 
@@ -480,6 +585,7 @@ async function layer4() {
   for (const app of APPS) {
     const after = othersSnapshot(app);
     const problems = [];
+    for (const [when, t] of [["before", before[app]], ["after", after]]) if (t.__unreadable) problems.push(`could not read the table ${when}: ${t.__unreadable}`);
     if ("agentlinx" in after) problems.push("agentlinx entry still present");
     if (JSON.stringify(withoutOurs(before[app])) !== JSON.stringify(withoutOurs(after))) problems.push("another server's entry changed");
     for (const dir of APP_DEFS[app].skillDirs) for (const sk of SKILLS) if (fs.existsSync(path.join(dir, sk))) problems.push(`skill left: ${path.join(dir, sk)}`);
@@ -541,22 +647,66 @@ async function installViaTerminal(tarball) {
   const expected = APPS.filter((a) => which(APP_DEFS[a].bin));
   const missing = expected.filter((a) => !new RegExp(`added\\s+${{ claude: "Claude Code", codex: "Codex", omp: "omp", antigravity: "Antigravity" }[a]}`).test(out));
   const up = /room "lab" is up/.test(out);
-  // npx caches by package spec: prove the copy that runs is the tarball under test, not a stale one.
-  const fromTar = spawnSync("tar", ["-xzOf", tarball, "package/bin/omp-link.mjs"], { maxBuffer: 64 << 20 }).stdout;
-  const installedFile = path.join(APP_HOME, "current", "bin", "omp-link.mjs");
-  const same = fs.existsSync(installedFile) && fromTar?.length > 0 && crypto.createHash("sha256").update(fromTar).digest("hex") === sha(installedFile);
-  record({ layer: 5, app: "install", check: "installed copy is byte-identical to the tarball under test", status: same ? "PASS" : "FAIL", reason: "~/.agentlinx/app/current/bin/omp-link.mjs differs from the tarball (stale npx cache or old version folder)", attempted: "sha256 tar member vs installed file", observed: String(same), evidence: [] });
+  // npx caches by package spec: prove the copy that runs is the tarball under test, every file of
+  // it, not a stale one.
+  const unpacked = path.join(OUT, "tarball");
+  fs.mkdirSync(unpacked, { recursive: true });
+  spawnSync("tar", ["-xzf", tarball, "-C", unpacked]);
+  const pkgRoot = path.join(unpacked, "package");
+  const installedRoot = fs.existsSync(path.join(APP_HOME, "current")) ? fs.realpathSync(path.join(APP_HOME, "current")) : null;
+  const files = [];
+  const walkFiles = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walkFiles(f); else if (e.isFile()) files.push(path.relative(pkgRoot, f)); } };
+  if (fs.existsSync(pkgRoot)) walkFiles(pkgRoot);
+  const differ = installedRoot ? files.filter((f) => !fs.existsSync(path.join(installedRoot, f)) || sha(path.join(installedRoot, f)) !== sha(path.join(pkgRoot, f))) : files;
+  const same = files.length > 0 && installedRoot && differ.length === 0;
+  record({ layer: 5, app: "install", check: "installed copy is byte-identical to the tarball under test (every file)", status: same ? "PASS" : "FAIL", reason: files.length ? `${differ.length} of ${files.length} files differ or are missing: ${differ.slice(0, 5).join(", ")}` : "the tarball has no files", attempted: "sha256 of each tarball file vs ~/.agentlinx/app/current", observed: `${files.length} files compared`, evidence: [] });
   record({ layer: 5, app: "install", check: "`npx -y agentlinx up` in a terminal, answer y: every app added, room up", status: !missing.length && up ? "PASS" : "FAIL", reason: `${missing.length ? `not added: ${missing.join(", ")}` : ""}${up ? "" : " room not up"}`, attempted: "script(1) pty, stdin 'y'", observed: short(out.match(/Found:.*$/m)?.[0] ?? out, 200), evidence: r.files });
   return !missing.length && up;
 }
 
 // ---------------------------------------------------------------- main
 
+/** What exactly was tested: a version string alone is not unique. */
+function identity() {
+  const git = (args) => spawnSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8" }).stdout.trim();
+  const apps = {};
+  for (const app of APPS) {
+    const def = APP_DEFS[app];
+    const entry = def.resolved;
+    let entryNode = null;
+    if (entry?.command && path.isAbsolute(entry.command)) entryNode = spawnSync(entry.command, ["-p", "process.version + ' OpenSSL ' + process.versions.openssl"], { encoding: "utf8", timeout: 10_000 }).stdout.trim() || null;
+    apps[app] = { binary: which(def.bin), version: def.version ?? null, entry: entry ? `${entry.command} ${(entry.args ?? []).join(" ")}` : null, entryNode, models: [...(def.models ?? [])] };
+  }
+  let codexConfigModel = null;
+  try { codexConfigModel = fs.readFileSync(path.join(HOME, ".codex", "config.toml"), "utf8").match(/^model\s*=\s*"([^"]+)"/m)?.[1] ?? null; } catch {}
+  if (apps.codex) apps.codex.configModel = codexConfigModel;
+  return {
+    repoCommit: git(["rev-parse", "HEAD"]) || null,
+    repoDirty: git(["status", "--porcelain"]).split("\n").filter(Boolean).length,
+    harnessSha256: sha(fileURLToPath(import.meta.url)),
+    os: `${os.type()} ${os.release()} ${os.arch()}`,
+    harnessNode: `${process.version} OpenSSL ${process.versions.openssl}`,
+    permissions: "headless with AgentLinx tools pre-granted: Claude Code --allowedTools mcp__agentlinx; Codex default_tools_approval_mode=approve; omp and agy run without prompts",
+    apps,
+  };
+}
+
+/** Exact one-sided 95% lower bound on the per-trial success rate, from k of n. */
+function lowerBound95(k, n) {
+  if (n === 0) return 0;
+  if (k === n) return Math.pow(0.05, 1 / n);
+  const tail = (p) => { let s = 0; for (let i = k; i <= n; i++) { let c = 1; for (let j = 0; j < i; j++) c = (c * (n - j)) / (j + 1); s += c * p ** i * (1 - p) ** (n - i); } return s; };
+  let lo = 0, hi = k / n;
+  for (let it = 0; it < 60; it++) { const mid = (lo + hi) / 2; if (tail(mid) < 0.05) lo = mid; else hi = mid; }
+  return lo;
+}
+
 async function main() {
   const versions = {
     node: process.version, openssl: process.versions.openssl,
     agentlinx: fs.existsSync(path.join(APP_HOME, "current", "package.json")) ? readJson(path.join(APP_HOME, "current", "package.json")).version : null,
   };
+  for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { finish(versions, "ABORTED"); process.exit(130); });
   process.stdout.write(`AgentLinx real-app verification → ${OUT}\n`);
   let before = null;
   let keptBefore = null;
@@ -570,6 +720,14 @@ async function main() {
     keptBefore = keptSnapshot();
     evidence("LC-before.json", JSON.stringify(before, null, 2));
     if (!(await installViaTerminal(tarball))) return finish(versions);
+    // A second `up` changes nothing: no question, no edit, the running room reported.
+    const once = touchedSnapshot();
+    const again = await run("LC-up-again", "sh", ["-c", `script -qec ${JSON.stringify(`npx -y --package=${tarball} agentlinx up --detach`)} /dev/null < /dev/null`], { timeoutMs: 180_000 });
+    const twice = touchedSnapshot();
+    const changed = Object.keys({ ...once, ...twice }).filter((k) => once[k] !== twice[k]);
+    const againOut = again.stdout.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    const quiet = changed.length === 0 && /already running/.test(againOut) && !/Add AgentLinx to them\?/.test(againOut);
+    record({ layer: 5, app: "install", check: "a second `up` asks nothing, edits nothing, reports the running room", status: quiet ? "PASS" : "FAIL", reason: `${changed.length ? `changed: ${changed.slice(0, 6).join(", ")}; ` : ""}${short(againOut, 200)}`, attempted: "npx -y agentlinx up --detach, again", observed: short(againOut.match(/Room "lab".*$/m)?.[0] ?? againOut, 160), evidence: again.files });
     LAYERS.add(4);
     versions.agentlinx = readJson(path.join(APP_HOME, "current", "package.json")).version;
   }
@@ -603,11 +761,18 @@ async function main() {
     record({ layer: 3, app: "cli", check: "`agentlinx status` names the room and its agents, no omp-link text", status: statusOk ? "PASS" : "FAIL", reason: short(statusRun.stdout, 240), attempted: "agentlinx status", observed: short(statusRun.stdout.match(/Agents.*$/m)?.[0]), evidence: statusRun.files });
     scanStderr("cli", peersRun.files[1], peersRun.stderr);
     scanStderr("cli", statusRun.files[1], statusRun.stderr);
+    await positiveControl();
     const jobs = [];
+    const verifiedLoaded = loaded.filter((a) => PARSER_VERIFIED.has(a));
+    if (verifiedLoaded.length) jobs.push(["control", verifiedLoaded[0]]);
     for (const s of loaded) for (const r of loaded) if (s !== r) for (let n = 1; n <= TRIALS; n++) jobs.push([s, r, n]);
     const queue = [...jobs];
     await Promise.all(Array.from({ length: Math.max(1, PARALLEL) }, async () => {
-      while (queue.length) { const [s, r, n] = queue.shift(); await trial(obs, s, r, n); }
+      while (queue.length) {
+        const [s, r, n] = queue.shift();
+        if (s === "control") await negativeControl(r);
+        else await trial(obs, s, r, n);
+      }
     }));
     await obs.close();
     scanStderr("observer", "evidence/observer.stderr", obs.stderr);
@@ -625,29 +790,149 @@ async function main() {
   return finish(versions);
 }
 
-function finish(versions) {
+// ---------------------------------------------------------------- self-test (no model)
+
+/** Rewrite each JSON line of a trace with `fn(event)`; lines that are not JSON are kept. */
+function mapTrace(stdout, fn) {
+  return String(stdout ?? "").split("\n").map((l) => { try { const e = JSON.parse(l); fn(e); return JSON.stringify(e); } catch { return l; } }).join("\n");
+}
+/** Every AgentLinx tool result in the trace marked as failed, the way this app marks a failure. */
+function markErrors(app, stdout) {
+  return mapTrace(stdout, (e) => {
+    if (app === "claude") for (const c of e.message?.content ?? []) if (c.type === "tool_result") c.is_error = true;
+    if (app === "codex" && e.item?.type === "mcp_tool_call") e.item.status = "failed";
+    if (app === "omp" && e.type === "tool_execution_end") e.isError = true;
+  });
+}
+/** The same calls, but not to AgentLinx: another server's tool, or a shell line that only mentions it. */
+function renameTools(app, stdout) {
+  return mapTrace(stdout, (e) => {
+    if (app === "claude") for (const c of e.message?.content ?? []) if (c.type === "tool_use") c.name = String(c.name).replace("mcp__agentlinx__", "mcp__other__");
+    if (app === "codex" && e.item?.type === "mcp_tool_call") e.item.server = "other";
+    if (app === "omp" && e.type === "tool_execution_start" && typeof e.args?.command === "string") e.args.command = `echo ${e.args.command}`;
+  });
+}
+
+function selfTest(dir) {
+  let runDir = dir;
+  if (!runDir) {
+    const idx = path.join(REPO_ROOT, ".verify-runs", "index.jsonl");
+    const runs = fs.existsSync(idx) ? jsonLines(fs.readFileSync(idx, "utf8")).filter((r) => (r.counts?.PASS ?? 0) > 0) : [];
+    runDir = runs.at(-1)?.out ?? null;
+  }
+  if (!runDir || !fs.existsSync(path.join(runDir, "report.json"))) {
+    process.stderr.write("self-test needs a finished run with passing L3 trials: --self-test <run dir>\n");
+    process.exitCode = 2;
+    return;
+  }
+  process.stdout.write(`AgentLinx oracle self-test on ${runDir} → ${OUT}\n`);
+  const rep = readJson(path.join(runDir, "report.json"));
+  const trials = rep.receipts.filter((r) => r.layer === 3 && r.status === "PASS" && /^trial \d+: PING-([0-9a-f]+) /.test(r.check));
+  const ALL = ["journalPing", "receiverGotPing", "journalPong", "senderGotPong"];
+  for (const r of trials) {
+    const nonce = r.check.match(/PING-([0-9a-f]+)/)[1];
+    const [sName, rName] = r.attempted.split(" → ");
+    const [sender, receiver] = r.app.split("→");
+    const file = (pred) => r.evidence.map((e) => path.join(runDir, e)).find((f) => pred(path.basename(f)) && fs.existsSync(f));
+    const jf = file((b) => b.endsWith("-journal.json"));
+    const rf = file((b) => b.includes(`-receiver-${receiver}.stdout`));
+    const sf = file((b) => b.includes(`-sender-${sender}.stdout`));
+    if (!jf || !rf || !sf) { record({ layer: "S", app: r.app, check: `${r.check}: evidence present`, status: "FAIL", reason: "journal or a trace is missing from the run", attempted: "read evidence", observed: "", evidence: [] }); continue; }
+    const base = { sender, receiver, sName, rName, nonce, journal: readJson(jf), rStdout: fs.readFileSync(rf, "utf8"), sStdout: fs.readFileSync(sf, "utf8") };
+    const other = nonce.split("").reverse().join("") === nonce ? `${nonce}0` : nonce.split("").reverse().join("");
+    const swap = (t) => t.split(nonce).join(other);
+    const cases = [
+      ["the recorded evidence as it is", base, []],
+      ["the nonce changed in both traces", { ...base, rStdout: swap(base.rStdout), sStdout: swap(base.sStdout) }, ["receiverGotPing", "senderGotPong"]],
+      ["the ping line removed from the journal", { ...base, journal: base.journal.filter((e) => !(e.from === sName && e.to === rName)) }, ["journalPing"]],
+      ["the pong line removed from the journal", { ...base, journal: base.journal.filter((e) => !(e.from === rName && e.to === sName)) }, ["journalPong"]],
+      ["the journal lines held instead of delivered", { ...base, journal: base.journal.map((e) => ({ ...e, outcome: "held" })) }, ["journalPing", "journalPong"]],
+      ["every link_wait result marked as a failure", { ...base, rStdout: markErrors(receiver, base.rStdout), sStdout: markErrors(sender, base.sStdout) }, ["receiverGotPing", "senderGotPong"]],
+      ["the calls made to a tool that is not AgentLinx's", { ...base, rStdout: renameTools(receiver, base.rStdout), sStdout: renameTools(sender, base.sStdout) }, ["receiverGotPing", "senderGotPong"]],
+      ["empty traces", { ...base, rStdout: "", sStdout: "" }, ["receiverGotPing", "senderGotPong"]],
+    ];
+    for (const [label, input, mustFail] of cases) {
+      const o = evaluateTrial(input);
+      const wrong = ALL.filter((k) => (mustFail.includes(k) ? o[k] : !o[k]));
+      record({ layer: "S", app: r.app, check: `${r.check.split(":")[0]} (${nonce}), ${label}: ${mustFail.length ? `${mustFail.join(" + ")} must fail, the rest hold` : "every oracle holds"}`, status: wrong.length ? "FAIL" : "PASS", reason: `wrong: ${wrong.join(", ")} → ${JSON.stringify(o)}`, attempted: label, observed: JSON.stringify(o), evidence: [path.relative(runDir, jf), path.relative(runDir, rf), path.relative(runDir, sf)] });
+    }
+  }
+  const failed = receipts.filter((x) => x.status !== "PASS").length;
+  const verdict = trials.length === 0 ? "FAIL" : failed ? "FAIL" : "PASS";
+  fs.writeFileSync(path.join(OUT, "selftest.json"), JSON.stringify({ verdict, runDir, harnessSha256: sha(fileURLToPath(import.meta.url)), trials: trials.length, checks: receipts.length, failed, receipts }, null, 2));
+  process.stdout.write(`\nself-test ${verdict}: ${trials.length} recorded trials, ${receipts.length} checks, ${failed} failed${trials.length ? "" : " (no passing trial to replay)"}\n`);
+  process.exitCode = verdict === "PASS" ? 0 : 1;
+}
+
+let finished = false;
+function finish(versions, forced = null) {
+  if (finished) return;
+  finished = true;
+  for (const k of KNOWN_NOISE) {
+    if (k.hits === 0 && (k.app === "*" ? appsThatRan.size > 0 : appsThatRan.has(k.app))) anomalies.push({ app: k.app, source: "KNOWN_NOISE", line: `allowlist entry never matched although ${k.app} ran: remove or fix it (${k.re.source})` });
+  }
   const counts = receipts.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] ?? 0) + 1 }), {});
-  const verdict = !counts.FAIL && !counts.BLOCKED && !anomalies.length ? "PASS" : "FAIL";
-  const report = { verdict, counts, anomalies: anomalies.length, versions, apps: APPS, trials: TRIALS, layers: [...LAYERS], out: OUT, receipts, anomalyList: anomalies };
+  const missingLayers = REQUIRED_LAYERS.filter((l) => !LAYERS.has(l));
+  const missingApps = DEFAULT_APPS.filter((a) => !APPS.includes(a));
+  const clean = !counts.FAIL && !counts.BLOCKED && !anomalies.length;
+  const scope = missingLayers.length || missingApps.length ? `partial: ${[missingLayers.length ? `layers ${missingLayers.join(",")} not run` : "", missingApps.length ? `apps ${missingApps.join(",")} not run` : ""].filter(Boolean).join("; ")}` : "full";
+  const verdict = forced ?? (clean ? (scope === "full" ? "PASS" : "PARTIAL PASS") : "FAIL");
+  // Per ordered pair: k of n, and the exact one-sided 95% lower bound on the per-trial rate.
+  const pairs = {};
+  for (const r of receipts.filter((x) => x.layer === 3 && x.pair)) {
+    const p = (pairs[r.pair] ??= { k: 0, n: 0, recovered: 0 });
+    p.n++;
+    if (r.status === "PASS") p.k++;
+    if (r.status === "PASS" && r.recovered?.length) p.recovered++;
+  }
+  const allK = Object.values(pairs).reduce((a, p) => a + p.k, 0);
+  const allN = Object.values(pairs).reduce((a, p) => a + p.n, 0);
+  let id = null;
+  try { id = identity(); } catch (err) { id = { error: String(err) }; }
+  // Evidence manifest: every file's sha256, so the receipts can be checked later.
+  const manifest = [];
+  try { for (const f of fs.readdirSync(path.join(OUT, "evidence")).sort()) manifest.push(`${sha(path.join(OUT, "evidence", f))}  evidence/${f}`); } catch {}
+  try { fs.writeFileSync(path.join(OUT, "MANIFEST.sha256"), `${manifest.join("\n")}\n`); } catch {}
+  const report = { verdict, scope, counts, anomalies: anomalies.length, versions, identity: id, apps: APPS, trials: TRIALS, layers: [...LAYERS], pairs, out: OUT, receipts, anomalyList: anomalies };
   fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
+  const pct = (x) => `${Math.round(x * 100)}%`;
   const md = [
     `# AgentLinx real-app verification: ${verdict}`, "",
-    `${new Date().toISOString()} · node ${versions.node} (OpenSSL ${versions.openssl}) · agentlinx ${versions.agentlinx} · apps ${APPS.join(", ")} · ${TRIALS} trials per pair`, "",
-    `PASS ${counts.PASS ?? 0} · FAIL ${counts.FAIL ?? 0} · BLOCKED ${counts.BLOCKED ?? 0} · unexplained anomalies ${anomalies.length}`, "",
+    `Scope: ${scope}. ${new Date().toISOString()} · agentlinx ${versions.agentlinx} · repo ${id?.repoCommit?.slice(0, 12) ?? "?"}${id?.repoDirty ? ` (+${id.repoDirty} uncommitted)` : ""} · harness sha256 ${id?.harnessSha256?.slice(0, 12) ?? "?"} · ${id?.os ?? ""} · apps ${APPS.join(", ")} · ${TRIALS} trials per ordered pair`, "",
+    `PASS ${counts.PASS ?? 0} (of them PASS* ${receipts.filter((r) => r.status === "PASS" && r.recovered?.length).length}) · FAIL ${counts.FAIL ?? 0} · BLOCKED ${counts.BLOCKED ?? 0} · unexplained anomalies ${anomalies.length}`, "",
+    "## What was tested", "",
+    `- Harness node: ${id?.harnessNode ?? ""}. Permissions: ${id?.permissions ?? ""}.`,
+    ...Object.entries(id?.apps ?? {}).map(([a, v]) => `- ${a}: ${v.version ?? "not run"} · binary ${v.binary ?? "none"} · entry \`${v.entry ?? "none"}\` · entry node ${v.entryNode ?? "?"} · model ${v.models?.length ? v.models.join(", ") : (v.configModel ? `${v.configModel} (from config.toml; not in the trace)` : "not in the trace")}`),
+    "", "## Message round trips per ordered pair", "",
+    "| Pair | Passed | Of them PASS* | 95% lower bound per trial |", "|---|---|---|---|",
+    ...Object.entries(pairs).map(([k, p]) => `| ${k} | ${p.k}/${p.n} | ${p.recovered} | ${pct(lowerBound95(p.k, p.n))} |`),
+    allN ? `| all | ${allK}/${allN} | ${Object.values(pairs).reduce((a, p) => a + p.recovered, 0)} | ${pct(lowerBound95(allK, allN))} |` : "| none run | | | |",
+    "", "## Receipts", "",
     "| L | App | Check | Status | Observed / reason | Evidence |", "|---|---|---|---|---|---|",
-    ...receipts.map((r) => `| ${r.layer} | ${r.app} | ${r.check} | ${r.status} | ${short(r.status === "PASS" ? r.observed : r.reason, 200).replace(/\|/g, "\\|")} | ${(r.evidence ?? []).map((e) => e.replace(/^evidence\//, "")).join("<br>")} |`),
+    ...receipts.map((r) => `| ${r.layer} | ${r.app} | ${r.check} | ${r.status === "PASS" && r.recovered?.length ? "PASS*" : r.status} | ${short(r.status === "PASS" ? (r.recovered?.length ? `${r.observed} · recovered: ${r.recovered.join("; ")}` : r.observed) : r.reason, 220).replace(/\|/g, "\\|")} | ${(r.evidence ?? []).map((e) => e.replace(/^evidence\//, "")).join("<br>")} |`),
     "", "## Anomalies (unexplained output; each one fails the run until explained or fixed)", "",
     ...(anomalies.length ? anomalies.map((a) => `- **${a.app}** (${a.source}): ${a.line.replace(/\|/g, "\\|")}`) : ["None."]),
     "", "## Not covered by this run (a PASS says nothing about these)", "",
     "- Interactive sessions: every L2/L3 session is headless with permission pre-granted (Claude Code `--allowedTools mcp__agentlinx`; Codex `default_tools_approval_mode=\"approve\"`, which a person grants by choosing always-allow). A person's first `link_send` in an interactive session shows the app's approval prompt.",
-    "- A second computer (join over the network), macOS, Windows.",
-    "- The npm registry package: this run installs from a local tarball.",
-    "- Apps not installed here or not signed in (see BLOCKED rows).",
-    "", "## Explained noise (not counted)", "", ...KNOWN_NOISE.map((k) => `- ${k.app}: \`${k.re.source}\` — ${k.cause}`),
+    "- Prompts are scripted: they name the tools and the recipient. Natural-language requests, and cases where an agent must not send, are not tested.",
+    "- Apps AgentLinx wires that this harness does not drive: OpenCode, Pi, Claude Desktop, Grok Build.",
+    "- Tools never called here: link_exec, link_send_file, link_discover, link_rooms.",
+    "- A second computer (join over the network), macOS, Windows; an upgrade from an older AgentLinx.",
+    "- The npm registry package: this run installs from a local tarball or an existing install.",
+    "- Everything runs in this computer's real HOME, one trial after another in the same room.",
+    "- Apps not installed here, not signed in, or without a checked trace parser (see BLOCKED rows).",
+    "", "## Explained noise (not counted)", "", ...KNOWN_NOISE.map((k) => `- ${k.app}: \`${k.re.source}\` (${k.hits} lines): ${k.cause}`),
   ].join("\n");
   fs.writeFileSync(path.join(OUT, "report.md"), `${md}\n`);
-  process.stdout.write(`\n${verdict}: PASS ${counts.PASS ?? 0}, FAIL ${counts.FAIL ?? 0}, BLOCKED ${counts.BLOCKED ?? 0}, anomalies ${anomalies.length}\nReport: ${path.join(OUT, "report.md")}\n`);
+  try { fs.appendFileSync(path.join(path.dirname(OUT), "index.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), out: OUT, verdict, scope, counts, anomalies: anomalies.length, repoCommit: id?.repoCommit, harnessSha256: id?.harnessSha256 })}\n`); } catch {}
+  process.stdout.write(`\n${verdict} (${scope}): PASS ${counts.PASS ?? 0}, FAIL ${counts.FAIL ?? 0}, BLOCKED ${counts.BLOCKED ?? 0}, anomalies ${anomalies.length}\nReport: ${path.join(OUT, "report.md")}\n`);
   process.exitCode = verdict === "PASS" ? 0 : 1;
 }
 
-main().catch((err) => { process.stderr.write(`${err.stack}\n`); process.exitCode = 2; });
+if (argv["self-test"]) selfTest(argv["self-test"] === true ? null : String(argv["self-test"]));
+else main().catch((err) => {
+  process.stderr.write(`${err.stack}\n`);
+  anomalies.push({ app: "harness", source: "main", line: `crashed: ${short(err.stack, 300)}` });
+  finish({ node: process.version, openssl: process.versions.openssl, agentlinx: null }, "ERROR");
+  process.exitCode = 2;
+});
