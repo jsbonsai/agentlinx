@@ -174,7 +174,27 @@ describe("CONCURRENCY: several real terminals on one machine", () => {
   // supposed to join the winner's hub. The loss has to be a rejected promise on a live process
   // (R1), and the loser has to remain a usable terminal afterwards — a survivor that cannot join
   // is the same outage as a crash, one level quieter.
+  // freePort() frees its port before the racers bind it, and on a busy machine another socket can
+  // take that number in between (a client connection's source port comes from the same range).
+  // Then every racer loses with EADDRINUSE and the losers' joins are refused, because nothing
+  // listens there. That cannot come from this race itself: a loopback hub binds one listener, so
+  // one racer always wins. Such a round is run again on a fresh port, at most twice more; a real
+  // fault repeats on every port and still fails. Seen on GitHub's 4-core Ubuntu runner, 2026-12-06.
   async function runStartRace(contenders) {
+    for (let attempt = 1; ; attempt++) {
+      const round = await startRaceRound(contenders);
+      const takenFromOutside = round.procs.every((p) => p.find("LOST:") === "LOST:EADDRINUSE" && /ECONNREFUSED/.test(p.find("JOIN_FAILED:") ?? ""));
+      if (takenFromOutside && attempt < 3) {
+        process.stderr.write(`C1: port ${round.port} was held by another socket before the race (every racer EADDRINUSE, nothing listening); new round on a fresh port\n`);
+        fs.writeFileSync(round.release, "go");
+        await Promise.all(round.procs.map((p) => p.closed));
+        continue;
+      }
+      return checkStartRace(contenders, round);
+    }
+  }
+
+  async function startRaceRound(contenders) {
     const dir = newStateDir("start-race");
     const port = await freePort();
     const barrier = path.join(dir, "barrier");
@@ -197,7 +217,10 @@ describe("CONCURRENCY: several real terminals on one machine", () => {
       15_000,
     );
     assert.ok(settled, `Race never settled: ${procs.map((p) => p.describe()).join(" | ")}`);
+    return { dir, port, release, procs };
+  }
 
+  async function checkStartRace(contenders, { dir, port, release, procs }) {
     const winners = procs.filter((p) => p.find("WON:"));
     const losers = procs.filter((p) => p.find("LOST:"));
     const detail = procs.map((p) => p.describe()).join(" | ");
