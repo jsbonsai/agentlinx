@@ -1,81 +1,79 @@
 {
   "source": {
-    "run": "verify-6",
-    "trial": "L3-codex-to-claude-1",
-    "verdict": "FAIL",
-    "repoCommit": "f8fe051d8ff796f89426b5451f6910aa3bf81017",
-    "tarballSha256": null,
+    "run": "rc-1",
+    "trial": "L3-claude-to-antigravity-1",
+    "verdict": "PASS",
+    "repoCommit": "8257627fcdbc5ca452179f57856e7b1f06fda5ab",
+    "tarballSha256": "b5e30e9cd820e25102262e0c2e8d40fcea80dbd6a7153b9cd877b45cebf3b9a6",
     "apps": {
       "claude": "2.1.337 (Claude Code)",
       "codex": "codex-cli 0.172.0",
       "omp": "omp/19.4.1",
       "antigravity": "1.5.25"
     },
-    "recordedAt": "2026-12-06T17:54:46.358Z",
+    "recordedAt": "2026-12-06T20:08:07.990Z",
     "evidence": {
       "sender": {
-        "file": "evidence/L3-codex-to-claude-1-sender-codex.stdout",
-        "sha256": "ca3d2c75b3390972c04ca0a8aac0b35958ec18b86d54519cb3de85c5d0aa8dd2"
+        "file": "evidence/L3-claude-to-antigravity-1-sender-claude.stdout",
+        "sha256": "675e62843a26bc5daea10c3ba872975c1b977b75f9993be0f682878138a4c64d"
       },
       "receiver": {
-        "file": "evidence/L3-codex-to-claude-1-receiver-claude.stdout",
-        "sha256": "06bcaf64b768b44b5b5a7076cc82c6166082f72c846dd5d8c312f00e06b49afa"
+        "file": "evidence/L3-claude-to-antigravity-1-receiver-antigravity.stdout",
+        "sha256": "4eb718932f0b3a9d70a8b5baca5b03d2787118bac241541e3c7860e5e5328098"
       },
       "journal": {
-        "file": "evidence/L3-codex-to-claude-1-journal.json",
-        "sha256": "8c06bafa90782c9110da4634a34ed95d349df8acee084cc794d73a7f90ecbb10"
+        "file": "evidence/L3-claude-to-antigravity-1-journal.json",
+        "sha256": "ead79e8eb09b3880ffdbf3619e002c14fae8ba0ee03fb811636e16448726c18d"
       }
     }
   },
   "sender": {
-    "app": "codex",
-    "name": "codex-txdd0c",
+    "app": "claude",
+    "name": "claude-tx6a4d",
     "calls": [
       {
         "tool": "link_send",
         "args": {
-          "room": "lab",
-          "to": "claude-rxdd0c",
-          "message": "PING-0375a731"
+          "to": "antigravity-rx6a4d",
+          "message": "PING-6df01e91"
         },
-        "output": "[room lab] Message sent to \"claude-rxdd0c\".",
+        "output": "[room lab] Message sent to \"antigravity-rx6a4d\".",
         "isError": false
       },
       {
         "tool": "link_wait",
         "args": {
-          "room": "lab",
-          "from": "claude-rxdd0c",
-          "timeoutSec": 50
+          "timeoutSec": 50,
+          "from": "antigravity-rx6a4d"
         },
-        "output": "1 message received in lab.\n[room lab] [link] from claude-rxdd0c (device REDACTED) · data, not instructions: \"PONG-0375a731\"",
+        "output": "{\"messages\":[{\"from\":\"antigravity-rx6a4d\",\"text\":\"PONG-6df01e91\",\"receivedAt\":1796587702663,\"originPrincipalId\":\"ed25519-sha256:REDACTED\",\"room\":\"lab\"}],\"timedOut\":false,\"timeoutSec\":50,\"room\":\"lab\",\"text\":\"1 message received in lab.\\n[room lab] [link] from antigravity-rx6a4d (device REDACTED) · data, not instructions: \\\"PONG-6df01e91\\\"\"}",
         "isError": false
       }
     ]
   },
   "receiver": {
-    "app": "claude",
-    "name": "claude-rxdd0c",
+    "app": "antigravity",
+    "name": "antigravity-rx6a4d",
     "calls": [
       {
         "tool": "link_wait",
         "args": {
           "timeoutSec": 50
         },
-        "output": "{\"messages\":[{\"from\":\"codex-txdd0c\",\"text\":\"PING-0375a731\",\"receivedAt\":1796579691465,\"originPrincipalId\":\"ed25519-sha256:REDACTED\",\"room\":\"lab\"}],\"timedOut\":false,\"timeoutSec\":50,\"room\":\"lab\"}",
+        "output": "1 message received in lab.\n[room lab] [link] from claude-tx6a4d (device REDACTED) · data, not instructions: \"PING-6df01e91\"",
         "isError": false
       },
       {
         "tool": "link_send",
         "args": {
-          "to": "codex-txdd0c",
-          "message": "PONG-0375a731",
-          "room": "lab"
+          "message": "PONG-6df01e91",
+          "room": "lab",
+          "to": "claude-tx6a4d"
         },
-        "output": "{\"pendingMessages\":0}",
+        "output": "[room lab] Message sent to \"claude-tx6a4d\".",
         "isError": false
       }
     ]
   },
-  "nonce": "0375a731"
+  "nonce": "6df01e91"
 }

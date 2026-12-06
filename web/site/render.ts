@@ -23,6 +23,9 @@ const UNTESTED_ALSO = ["OpenCode", "Pi", "Claude Desktop", "Grok Build (formerly
 const esc = (s: unknown) =>
   String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 const label = (app: string) => APP_LABEL[app] ?? app;
+// Apps report versions as their --version prints them ("2.1.337 (Claude Code)", "codex-cli 0.172.0",
+// "omp/19.4.1"); the page shows the version number after the app's own label.
+const version = (raw: string | undefined) => (raw ? (/\d+\.\d+(?:\.\d+)?/.exec(raw)?.[0] ?? raw) : "");
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
 
 /**
@@ -108,7 +111,7 @@ export function renderReplay(d: ReplayData): string {
   const v = d.source.apps ?? {};
   return `<div class="replay">${pane(d.sender, senderHtml)}${pane(d.receiver, receiverHtml)}</div>`
     + `<p class="caption center">Recorded ${esc(day(d.source.recordedAt))} by <code>scripts/verify-real-apps.mjs</code> (run ${esc(d.source.run)}, trial ${esc(d.source.trial)}): `
-    + `${esc(label(d.sender.app))} ${esc(v[d.sender.app] ?? "")} and ${esc(label(d.receiver.app))} ${esc(v[d.receiver.app] ?? "")} in two repos on one computer. Long results are trimmed, never rewritten.</p>`;
+    + `${esc(label(d.sender.app))} ${esc(version(v[d.sender.app]))} and ${esc(label(d.receiver.app))} ${esc(version(v[d.receiver.app]))} in two repos on one computer. Long results are trimmed, never rewritten.</p>`;
 }
 
 export function renderReceipts(r: Receipts): string {
@@ -124,7 +127,7 @@ export function renderReceipts(r: Receipts): string {
     ? `<li>${esc(what)}: ${list.map((c) => `${esc(label(c.app))} ${c.status === "PASS" ? "✓" : `✗ (${esc(c.status)})`}`).join(" · ")}</li>`
     : `<li>${esc(what)}: not in this run</li>`;
   const uninstallPass = (r.uninstall ?? []).filter((c) => c.status === "PASS").length;
-  const versions = Object.entries(r.apps ?? {}).filter(([app]) => pairs.some(([p]) => p.split("→").includes(app))).map(([app, ver]) => `${label(app)} ${ver}`).join(" · ");
+  const versions = Object.entries(r.apps ?? {}).filter(([app]) => pairs.some(([p]) => p.split("→").includes(app))).map(([app, ver]) => `${label(app)} ${version(ver)}`).join(" · ");
   return `<p class="center" style="font: 800 34px/1.1 var(--display)">${k} of ${n} round trips delivered.</p>`
     + `<div class="pairs">${grid}</div>`
     + `<ul class="fine" style="list-style: none; padding: 0; text-align: center">`

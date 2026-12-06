@@ -1,13 +1,14 @@
 {
-  "run": "verify-6",
-  "verdict": "FAIL",
+  "run": "rc-1",
+  "verdict": "PASS",
   "scope": "full",
   "counts": {
-    "PASS": 62,
-    "BLOCKED": 2
+    "PASS": 86
   },
-  "recordedAt": "2026-12-06T17:54:46.358Z",
-  "repoCommit": "f8fe051d8ff796f89426b5451f6910aa3bf81017",
+  "recordedAt": "2026-12-06T20:08:07.990Z",
+  "repoCommit": "8257627fcdbc5ca452179f57856e7b1f06fda5ab",
+  "repoDirty": 0,
+  "tarballSha256": "b5e30e9cd820e25102262e0c2e8d40fcea80dbd6a7153b9cd877b45cebf3b9a6",
   "apps": {
     "claude": "2.1.337 (Claude Code)",
     "codex": "codex-cli 0.172.0",
@@ -23,6 +24,11 @@
     "claude→omp": {
       "k": 3,
       "n": 3,
+      "recovered": 2
+    },
+    "claude→antigravity": {
+      "k": 3,
+      "n": 3,
       "recovered": 0
     },
     "codex→claude": {
@@ -33,20 +39,62 @@
     "codex→omp": {
       "k": 3,
       "n": 3,
-      "recovered": 3
+      "recovered": 2
     },
-    "omp→claude": {
+    "codex→antigravity": {
       "k": 3,
       "n": 3,
       "recovered": 0
     },
+    "omp→claude": {
+      "k": 3,
+      "n": 3,
+      "recovered": 3
+    },
     "omp→codex": {
+      "k": 3,
+      "n": 3,
+      "recovered": 2
+    },
+    "omp→antigravity": {
+      "k": 3,
+      "n": 3,
+      "recovered": 3
+    },
+    "antigravity→claude": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "antigravity→codex": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "antigravity→omp": {
       "k": 3,
       "n": 3,
       "recovered": 1
     }
   },
-  "reads": [],
+  "reads": [
+    {
+      "app": "claude",
+      "status": "PASS"
+    },
+    {
+      "app": "codex",
+      "status": "PASS"
+    },
+    {
+      "app": "omp",
+      "status": "PASS"
+    },
+    {
+      "app": "antigravity",
+      "status": "PASS"
+    }
+  ],
   "loads": [
     {
       "app": "claude",
@@ -62,7 +110,7 @@
     },
     {
       "app": "antigravity",
-      "status": "BLOCKED"
+      "status": "PASS"
     }
   ],
   "uninstall": [
