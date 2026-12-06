@@ -146,7 +146,14 @@ describe("one command: up", () => {
       fs.mkdirSync(path.join(home, ".omp", "agent"), { recursive: true });
       fs.mkdirSync(path.join(home, ".claude"));
       // Claude Desktop installed but never configured: AgentLinx creates its config file.
-      const desktopFile = path.join(home, ".config", "Claude", "claude_desktop_config.json");
+      // Where Claude Desktop keeps its config on this platform, the same rule as agentApps() in
+      // bin/omp-link.mjs. Hard-coding the Linux path failed every macOS CI job.
+      const desktopDir = process.platform === "darwin"
+        ? path.join(home, "Library", "Application Support", "Claude")
+        : process.platform === "win32"
+          ? path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude")
+          : path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "Claude");
+      const desktopFile = path.join(desktopDir, "claude_desktop_config.json");
       fs.mkdirSync(path.dirname(desktopFile), { recursive: true });
       const geminiFile = path.join(geminiDir, "mcp_config.json");
       const opencodeFile = path.join(opencodeDir, "opencode.json");
