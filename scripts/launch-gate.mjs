@@ -464,10 +464,37 @@ async function releaseCandidate() {
   const s = sha(fs.readFileSync(tarball));
   record("rc", "the run tested this exact package (sha256)", report.identity?.tarball?.sha256 === s, `${report.identity?.tarball?.sha256 ?? "not recorded"} vs ${s}`);
   record("rc", "the run started from a clean tree", report.identity?.repoDirty === 0, `uncommitted ${report.identity?.repoDirty}`);
-  const at = report.identity?.repoCommit;
-  const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", at ?? "x", "HEAD"], { cwd: REPO }).status === 0;
-  const shipped = ancestor ? spawnSync("git", ["diff", "--name-only", at, "HEAD", "--", "src", "bin", "skills", "ui-dist", "package.json", "index.ts"], { cwd: REPO, encoding: "utf8" }).stdout.trim() : "";
-  record("rc", "nothing that ships changed since the commit the run tested", ancestor && shipped === "", ancestor ? shipped || `run at ${at?.slice(0, 12)}` : `${at} is not an ancestor of HEAD`);
+  // The tree under test must pack to exactly the package the run tested. A list of "shipped"
+  // paths missed README, CHANGELOG, setup.sh and the plugin manifest, which the package also
+  // carries; packing is the definition of what ships. npm pack is byte-reproducible here, so the
+  // sha256 must match; on a mismatch the differing files are named.
+  const packDir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-pack-"));
+  const packed = await sh("npm", ["pack", "--silent", "--pack-destination", packDir], { timeoutMs: 5 * 60_000 });
+  const fresh = fs.readdirSync(packDir).find((f) => f.endsWith(".tgz"));
+  let packDetail = `exit ${packed.code}`;
+  let same = false;
+  if (fresh) {
+    const freshSha = sha(fs.readFileSync(path.join(packDir, fresh)));
+    same = freshSha === s;
+    packDetail = same ? `${fresh} packs to ${s.slice(0, 16)}…` : `${fresh} packs to ${freshSha.slice(0, 16)}…, not ${s.slice(0, 16)}…`;
+    if (!same) {
+      const list = (tgz) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-unpack-"));
+        spawnSync("tar", ["-xzf", tgz, "-C", dir]);
+        const out = new Map();
+        const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p2 = path.join(d, e.name); if (e.isDirectory()) walk(p2); else out.set(path.relative(dir, p2), sha(fs.readFileSync(p2))); } };
+        walk(dir);
+        fs.rmSync(dir, { recursive: true, force: true });
+        return out;
+      };
+      const a = list(path.join(packDir, fresh));
+      const b = list(tarball);
+      const differ = [...new Set([...a.keys(), ...b.keys()])].filter((f) => a.get(f) !== b.get(f));
+      packDetail += `; files that differ: ${differ.slice(0, 12).join(", ") || "none (metadata only)"}`;
+    }
+  }
+  fs.rmSync(packDir, { recursive: true, force: true });
+  record("rc", "the tree under test packs to exactly the package the run tested", same, packDetail);
   const apps = Object.keys(report.identity?.apps ?? {});
   record("rc", "all four apps took part", ["claude", "codex", "antigravity", "omp"].every((a) => apps.includes(a)), apps.join(", "));
   const selfLog = path.join(OUT, "rc-self-test.log");

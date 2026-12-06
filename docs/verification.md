@@ -45,9 +45,11 @@ and what none of it covers.
   delivered, its in-app load check passed and its read of a peer's file passed. The page's renderer
   (`web/site/render.ts`) and the gate compute this independently and must agree.
 - **A release candidate is one package.** `--rc-run <run> --rc-tarball <tgz>` checks that the run
-  tested that exact file (sha256), started from a clean tree, included all four apps, passed its
-  own self-test, and that nothing that ships (`src`, `bin`, `skills`, `ui-dist`, `package.json`)
-  changed between the commit it tested and HEAD.
+  tested that exact file (sha256), started from a clean tree, included all four apps and passed its
+  own self-test, and that the tree under test still packs to exactly that file (`npm pack` is
+  byte-reproducible; a mismatch names the differing files). Packing is the definition of what
+  ships: an earlier list of "shipped" paths missed README, CHANGELOG, setup.sh and the plugin
+  manifest.
 
 ## Claims about other products
 
