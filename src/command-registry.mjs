@@ -451,6 +451,9 @@ export const COMMANDS = Object.freeze([
     maxArgs: 0,
     details: [
       "One command to start (`npx -y agentlinx up`).",
+      "First offers, once, to add AgentLinx to the agent apps it finds (same as `connect --apply`;",
+      "skip with --no-connect; --yes answers for you). Running `up` again on a running room",
+      "reports it instead of starting a second one.",
       "Starts the mutual-TLS hub, registers the room in ~/.config/agentlinx/rooms.json, mints a",
       "5-minute single-use invite, and prints: how to wire this machine's agents, and one line",
       "to paste on another machine. --detach keeps the room up after this terminal closes;",
@@ -477,6 +480,7 @@ export const COMMANDS = Object.freeze([
       flag("--token", "value", "Bearer token for HTTPS MCP (default: random 256-bit hex)", "secret"),
       flag("--file", "value", "Rooms file to register the room in (default ~/.config/agentlinx/rooms.json)", "path"),
       flag("--allow-any-interface", "boolean", "Permit a 0.0.0.0/:: bind"),
+      flag("--no-connect", "boolean", "Do not offer to add AgentLinx to this computer's agent apps"),
     ],
   }),
   command({
@@ -498,19 +502,34 @@ export const COMMANDS = Object.freeze([
   command({
     name: "connect",
     surface: "cli",
-    usage: "connect [--apply] [--harness claude|cursor|codex|pi]",
-    summary: "Detect local AI harnesses (Claude Code, Cursor, Codex, Pi/omp) and wire AgentLinx into them",
+    usage: "connect [--apply] [--harness <app>]",
+    summary: "Add AgentLinx to this computer's agent apps (Claude Code, Codex, Antigravity, OpenCode, Pi, omp, Claude Desktop, Grok Build)",
     maxArgs: 0,
     details: [
-      "Scans this machine for Claude Code, Cursor IDE, Codex CLI, and Pi / Oh-My-Pi.",
-      "Without --apply, prints what was found and the exact changes it would make.",
-      "With --apply, registers the MCP server for every directory (Claude Code user scope,",
-      "~/.cursor/mcp.json, `codex mcp add`) and installs the AgentLinx skills. Anything it",
-      "cannot do itself is reported as a manual step, never as done.",
+      "Without --apply, prints which agent apps were found and what would change.",
+      "With --apply, copies AgentLinx to ~/.agentlinx/app (from npm; a checkout is used in place),",
+      "adds one MCP server entry to each app found, by absolute path, and copies the two agent",
+      "skills where each app reads skills. Re-running changes nothing that is already set.",
+      "Anything it cannot do itself is reported as a manual step with the entry to paste.",
     ],
     flags: [
-      flag("--apply", "boolean", "Apply detected harness configurations (default: preview only)"),
-      flag("--harness", "value", "Limit to one harness: claude, cursor, codex, or pi", "name"),
+      flag("--apply", "boolean", "Make the changes (default: preview only)"),
+      flag("--harness", "value", "Limit to one app: claude, codex, antigravity, opencode, pi, omp, claude-desktop, cursor", "app"),
+    ],
+  }),
+  command({
+    name: "uninstall",
+    surface: "cli",
+    usage: "uninstall [--purge] [--yes]",
+    summary: "Remove AgentLinx from every agent app, stop this computer's rooms, delete ~/.agentlinx/app",
+    maxArgs: 0,
+    details: [
+      "Takes the MCP server entry and the skill copies out of every agent app `connect` wires,",
+      "stops the rooms this computer hosts, and deletes the copy in ~/.agentlinx/app.",
+      "Device keys, pinned computers and room transcripts stay unless --purge.",
+    ],
+    flags: [
+      flag("--purge", "boolean", "Also delete ~/.agentlinx and ~/.config/agentlinx (keys, pins, transcripts)"),
     ],
   }),
   command({

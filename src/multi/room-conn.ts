@@ -15,6 +15,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** A room this server serves: a name the agent uses, and the link state dir that holds it. */
 export interface Room {
@@ -134,6 +135,16 @@ const EVENTS_CAPABILITY = "agentlinxEvents";
 const EVENT_MESSAGES = "notifications/agentlinx/messages";
 const EVENT_CHANGED = "notifications/agentlinx/changed";
 
+/** How guidance names the CLI: `agentlinx` in a source checkout, else `npx -y agentlinx` (mirrors `src/mcp-server.ts`). */
+const AGENTLINX_CLI = (() => {
+  try {
+    const root = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
+    return fs.existsSync(path.join(root, ".git")) ? "agentlinx" : "npx -y agentlinx";
+  } catch {
+    return "npx -y agentlinx";
+  }
+})();
+
 export type LinkPhase = "starting" | "attached" | "detached" | "dead";
 
 export class LinkConn {
@@ -144,6 +155,8 @@ export class LinkConn {
   roster: string[] = [];
   /** The name the hub actually routes this agent by (differs from `name` after a collision). */
   routedAs = "";
+  /** The key exchange the child's connection to the room negotiated (e.g. X25519MLKEM768), or null. */
+  keyExchange: string | null = null;
   hasWait = false;
   /** The child accepted the push-events capability: messages and changes arrive as notifications. */
   hasEvents = false;
@@ -234,7 +247,7 @@ export class LinkConn {
     // Never create an identity: a state dir without one is a room nobody has created or joined
     // yet (that is a human step). The server retries later.
     if (!fs.existsSync(path.join(this.room.dir, "identity"))) {
-      this.detail = `No link identity in ${this.room.dir} yet: create or join the room there first.`;
+      this.detail = `No room has been started or joined in ${this.room.dir} yet. A human runs \`${AGENTLINX_CLI} up\` to start one on this computer, or pastes a host's AGENTLINX_TICKET= line to join one; then call any link tool again.`;
       this.onExit();
       return;
     }
@@ -475,6 +488,7 @@ export class LinkConn {
     const names = peers.map((p) => (isRecord(p) ? (str(p.name) ?? "") : "")).filter((n) => n.length > 0);
     this.roster = names;
     this.routedAs = str(d.routedAs) ?? str(d.terminalName) ?? this.name;
+    this.keyExchange = usable ? (str(d.keyExchange) ?? null) : null;
     this.hooks.onRoster(this.room, names);
     this.takeMessages(d);
     this.noteChange();

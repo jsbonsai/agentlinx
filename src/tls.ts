@@ -25,9 +25,11 @@ export interface PeerCertificateInfo {
 
 /**
  * Hybrid post-quantum key exchange preference list for TLS 1.3.
- * OpenSSL 3.5+ (Node 24+) negotiates `X25519MLKEM768` (NIST FIPS 203 ML-KEM-768 + X25519 hybrid),
- * protecting mesh traffic against Harvest-Now-Decrypt-Later quantum attacks while gracefully
- * falling back to `X25519` / `P-256` on older OpenSSL 3.0 (Node 22) or Bun/BoringSSL peers.
+ * OpenSSL 3.5+ negotiates `X25519MLKEM768` (NIST FIPS 203 ML-KEM-768 + X25519 hybrid), protecting
+ * mesh traffic against Harvest-Now-Decrypt-Later quantum attacks, and falls back to `X25519` /
+ * `P-256` with an older OpenSSL or Bun/BoringSSL peers. Official Node builds bundle OpenSSL 3.5
+ * from 22.20.0 and 24.5.0 on (nodejs.org/dist/index.json); Node 20, and distro builds linked to an
+ * older system OpenSSL, do not. The runtime probe below is the truth, not the Node major.
  */
 export const HYBRID_PQ_ECDH_CURVES = "X25519MLKEM768:X25519:P-256";
 export const CLASSICAL_ECDH_CURVES = "X25519:P-256";
@@ -90,11 +92,30 @@ export function tryTailscaleCert(stateDir: string): TailscaleCertInfo | null {
   }
 }
 
-/** Report the negotiated TLS key-exchange group (e.g. `X25519MLKEM768` or `X25519`) when exposed by the socket. */
+/**
+ * Report the negotiated TLS key-exchange group (e.g. `X25519MLKEM768` or `X25519`) of a client
+ * socket.
+ *
+ * Node 24 names the hybrid group. Node 22 with OpenSSL 3.5 negotiates it too but reports an empty
+ * object for any group that is not plain ECDH, while still naming `X25519` or `P-256` when one of
+ * those was chosen. Every group this module offers is ECDH except `X25519MLKEM768`, so on a TLS 1.3
+ * socket that offered the hybrid list, "ephemeral but not ECDH" can only be `X25519MLKEM768`.
+ */
 export function getNegotiatedKeyExchange(socket: TLSSocket | null | undefined): string | null {
   try {
     const info = socket?.getEphemeralKeyInfo?.() as { type?: string; name?: string } | null | undefined;
-    return info && typeof info.name === "string" && info.name.length > 0 ? info.name : null;
+    if (info && typeof info.name === "string" && info.name.length > 0) {
+      // OpenSSL's names for the NIST curves; show the names people know.
+      return ({ prime256v1: "P-256", secp384r1: "P-384", secp521r1: "P-521" } as Record<string, string>)[info.name] ?? info.name;
+    }
+    if (
+      info && typeof info === "object" && Object.keys(info).length === 0
+      && socket?.getProtocol?.() === "TLSv1.3"
+      && getPreferredEcdhCurve() === HYBRID_PQ_ECDH_CURVES
+    ) {
+      return "X25519MLKEM768";
+    }
+    return null;
   } catch {
     return null;
   }

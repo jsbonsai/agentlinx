@@ -410,10 +410,20 @@ describe("quickstart truth: a room that outlives its terminal", () => {
       assert.strictEqual(fs.readFileSync(path.join(dir, "serve.pid"), "utf8").trim(), String(pid));
       assert.strictEqual(fs.statSync(info.logFile).mode & 0o777, 0o600);
 
-      // A second `up` for the same room is refused, not stacked, and the reason is shown.
+      // A second `up` for the same room is not stacked and does not fail on a port in use: it
+      // reports the room that is running (re-running the one setup command must be safe).
       const again = await runCli(["up", "--detach", "--room", "bg", "--port", "0", "--mcp-port", "0", "--dir", dir, "--file", path.join(root, "rooms.json")], env);
-      assert.notStrictEqual(again.status, 0);
-      assert.ok(again.stderr.trim().length > 0, "the failure is explained on stderr");
+      assert.strictEqual(again.status, 0, again.stderr);
+      assert.match(again.stdout, /already running/);
+      assert.match(again.stdout, new RegExp(`pid ${pid}`));
+      assert.strictEqual(fs.readFileSync(path.join(dir, "serve.pid"), "utf8").trim(), String(pid), "nothing was restarted");
+      const againJson = await runCli(["up", "--json", "--room", "bg", "--dir", dir, "--file", path.join(root, "rooms.json")], env);
+      assert.strictEqual(againJson.status, 0, againJson.stderr);
+      const report = JSON.parse(againJson.stdout);
+      assert.strictEqual(report.alreadyRunning, true);
+      assert.strictEqual(report.pid, pid);
+      assert.ok(report.hub && typeof report.hub.endpoint === "string", "the running room's address is reported");
+      assert.ok(!JSON.stringify(report).includes("AGENTLINX_TICKET"), "a later up never repeats a single-use invite");
 
       const down = await runCli(["down", "--dir", dir, "--json"], env);
       assert.strictEqual(down.status, 0, down.stderr);
@@ -447,24 +457,23 @@ describe("quickstart truth: connect, team file, event bus", () => {
       const cursor = run(["--harness", "cursor", "--apply"]);
       assert.strictEqual(cursor.applied[0].status, "done");
       const entry = JSON.parse(fs.readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8")).mcpServers.agentlinx;
-      // From a source checkout the launcher is this checkout under the running node; from an
-      // installed package it is `npx -y agentlinx mcp`. Neither is ever `agentlinx-mcp` via npx.
+      // The running node by absolute path, and the launcher by absolute path: this checkout from
+      // source, ~/.agentlinx/app/current from an installed package. Never bare node or npx, which
+      // desktop apps and editors often cannot find.
       assert.deepStrictEqual(entry.args.slice(-3), ["--rooms", "--harness", "cursor"]);
-      assert.ok(
-        (entry.command === process.execPath && entry.args[0] === path.join(REPO_ROOT, "bin", "agentlinx-mcp.mjs"))
-        || (entry.command === "npx" && entry.args.slice(0, 3).join(" ") === "-y agentlinx mcp"),
-        JSON.stringify(entry),
-      );
+      assert.strictEqual(entry.command, process.execPath, JSON.stringify(entry));
+      assert.strictEqual(entry.args[0], path.join(REPO_ROOT, "bin", "agentlinx-mcp.mjs"), JSON.stringify(entry));
 
-      const pi = run(["--harness", "pi", "--apply"]);
-      assert.strictEqual(pi.applied[0].status, "manual");
-      assert.strictEqual(pi.applied[0].ok, false, "a step the user still has to do is not reported as done");
+      fs.mkdirSync(path.join(home, ".claude"));
+      const claude = run(["--harness", "claude", "--apply"]);
+      assert.strictEqual(claude.applied[0].status, "manual");
+      assert.strictEqual(claude.applied[0].ok, false, "a step the user still has to do is not reported as done");
 
-      // A user's config we cannot parse is left exactly as it was.
+      // A user's config we cannot parse is left exactly as it was, and the entry to paste is given.
       fs.writeFileSync(path.join(home, ".cursor", "mcp.json"), "{ not json");
       const broken = spawnSync(process.execPath, [AGENTLINX_BIN, "connect", "--json", "--harness", "cursor", "--apply"], { env, encoding: "utf8" });
-      assert.strictEqual(JSON.parse(broken.stdout).applied[0].status, "failed");
-      assert.strictEqual(broken.status, 1);
+      assert.strictEqual(JSON.parse(broken.stdout).applied[0].status, "manual");
+      assert.match(JSON.parse(broken.stdout).applied[0].detail, /mcpServers/);
       assert.strictEqual(fs.readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8"), "{ not json");
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

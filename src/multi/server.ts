@@ -267,12 +267,13 @@ export function resolveLaunchWorkspace(cwd: string, explicit: string | undefined
   return { dir, reason: "" };
 }
 
-const HARNESS = /^[a-z][a-z0-9]{0,15}$/;
+/** An agent app id, as `connect` passes it: `claude`, `codex`, `claude-desktop`... */
+const HARNESS = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /** `claude-myrepo`, `myrepo`, `claude-<host>` or `<host>-mcp`: the most specific name available. */
 export function deriveTerminalName(harness: string | undefined, workspace: string | undefined, hostname: string): string {
   const clean = (v: string) => v.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9_]+/, "").replace(/-+$/, "");
-  const h = harness && HARNESS.test(harness) ? harness : "";
+  const h = harness && harness.length <= 24 && HARNESS.test(harness) ? harness : "";
   const repo = workspace ? clean(path.basename(workspace)).slice(0, 40) : "";
   const host = clean(hostname.split(".")[0] ?? "").slice(0, 40) || "agent";
   const name = repo ? (h ? `${h}-${repo}` : repo) : h ? `${h}-${host}` : `${host}-mcp`;
@@ -422,6 +423,23 @@ export function createMultiRuntime(
   }
   for (const slot of slots) startSlot(slot);
 
+  /**
+   * A tool call is the moment an agent needs its room, so a slot waiting out its restart backoff
+   * is retried now. A room started by `agentlinx up` after this session opened then attaches on
+   * the agent's next call, not up to a minute later. Nothing ticks while no tool is called.
+   */
+  async function retryDeadSlots(): Promise<void> {
+    const kicked: LinkConn[] = [];
+    for (const slot of slots) {
+      if (stopping || !slot.restartTimer || slot.conn?.phase !== "dead") continue;
+      clearTimeout(slot.restartTimer);
+      slot.restartTimer = null;
+      startSlot(slot);
+      if (slot.conn) kicked.push(slot.conn);
+    }
+    await Promise.all(kicked.map((conn) => conn.whenReady()));
+  }
+
   function take(match: (m: Queued) => boolean): Queued[] {
     const out: Queued[] = [];
     for (let i = 0; i < queue.length; ) {
@@ -473,6 +491,8 @@ export function createMultiRuntime(
       detail: c?.detail ?? "",
       peers: c?.roster ?? [],
       waiting: queue.filter((m) => m.room === slot.room.name).length,
+      keyExchange: c?.keyExchange ?? null,
+      postQuantum: /MLKEM|KYBER/i.test(c?.keyExchange ?? ""),
     };
     if (!options.redactHostPaths) view.dir = slot.room.dir;
     return view;
@@ -561,6 +581,7 @@ export function createMultiRuntime(
   }
 
   async function runTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    if (name !== "link_wait") await retryDeadSlots();
     switch (name) {
       case "link_rooms": {
         const rooms = slots.map(roomView);
@@ -598,7 +619,12 @@ export function createMultiRuntime(
         const names = new Set(targets.map((s) => s.room.name));
         const messages = take((m) => names.has(m.room));
         const rooms = targets.map(roomView);
-        const lines = rooms.map((r) => `${r.room}: ${r.phase} as ${r.terminalName}; peers: ${(r.peers as string[]).join(", ") || "none"}`);
+        const lines = rooms.map((r) => {
+          const kx = typeof r.keyExchange === "string"
+            ? r.postQuantum ? `; post-quantum key exchange (${r.keyExchange})` : `; classic key exchange (${r.keyExchange}): post-quantum needs Node 24+ here and on the host`
+            : "";
+          return `${r.room}: ${r.phase} as ${r.terminalName}; peers: ${(r.peers as string[]).join(", ") || "none"}${kx}`;
+        });
         lines.push(`${messages.length} message${messages.length === 1 ? "" : "s"} delivered.`, ...frame(messages));
         return text(lines.join("\n"), { rooms, messages });
       }

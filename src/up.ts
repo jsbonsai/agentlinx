@@ -28,7 +28,7 @@ import { DEFAULT_HTTP_MCP_PORT, startHttpMcpServer, type HttpMcpHandle } from ".
 import { EventBus } from "./events.js";
 import { startServe, type ServeEvent, type ServeHandle } from "./serve.js";
 import { encodeJoinTicket } from "./ticket.js";
-import { tryTailscaleCert } from "./tls.js";
+import { getPreferredEcdhCurve, HYBRID_PQ_ECDH_CURVES, tryTailscaleCert } from "./tls.js";
 import { startUpUi, type UpUiHandle } from "./up-ui.js";
 
 const SAFE_ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
@@ -112,15 +112,18 @@ export function renderUpText(info: UpInfo): string {
     `AgentLinx v${info.version} — room "${info.room}" is up`,
     `  hub    ${info.hub.endpoint}   reach: ${reach}`,
     ...(info.ui ? [`  ui     ${info.ui.url}`] : []),
+    getPreferredEcdhCurve() === HYBRID_PQ_ECDH_CURVES
+      ? `  tls    1.3, mutual auth, post-quantum key exchange (X25519MLKEM768) with computers that support it`
+      : `  tls    1.3, mutual auth, classic key exchange only: this Node's OpenSSL ${process.versions.openssl} has no ML-KEM (official Node 22.20+ or 24.5+ builds do)`,
     "",
-    "Agents on this machine (Claude Code, Codex, Cursor) — run once, works in every repo:",
-    `  ${info.snippets.localConnect}`,
+    "Open your agent in any repo: it joins this room as <app>-<repo>.",
+    `  Agent app not wired yet? ${info.snippets.localConnect}`,
     "",
   ];
   if (info.hub.loopbackOnly) {
     lines.push(
       "Other machines cannot reach this room yet. Restart with:",
-      "  agentlinx up --network tailscale     (or --network lan)",
+      `  ${cliInvocation()} down && ${cliInvocation()} up --network tailscale     (or --network lan)`,
       "",
     );
   } else {
@@ -400,6 +403,27 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     process.stdout.write(options.json === true ? `${JSON.stringify(info)}\n` : `${renderUpText(info)}Ctrl-C stops the room.\n\n`);
   }
 
+  // What a later `up` shows instead of failing on a port in use: the room's address and the
+  // dashboard URL, never the single-use invite or the MCP bearer token. 0600 in the room's own
+  // state dir, which already holds the device key, so it widens nothing.
+  const upFile = path.join(stateDir, "up.json");
+  try {
+    atomicWriteSecureFile(upFile, `${JSON.stringify({
+      room,
+      version: info.version,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hub: { endpoint, networkMode: info.hub.networkMode, listen: info.hub.listen, loopbackOnly: info.hub.loopbackOnly, fingerprint },
+      ui: info.ui,
+    }, null, 2)}\n`);
+  } catch {}
+  const forgetUpFile = (): void => {
+    try {
+      const saved = JSON.parse(fs.readFileSync(upFile, "utf8")) as { pid?: unknown };
+      if (saved.pid === process.pid) fs.unlinkSync(upFile);
+    } catch {}
+  };
+
   let stopped = false;
   async function stop(reason = "stop"): Promise<void> {
     if (stopped) return;
@@ -408,6 +432,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
     await httpMcp.stop().catch(() => {});
     await serve.stop(reason);
     events.close();
+    forgetUpFile();
   }
 
   const done = serve.done.then(async (code) => {
@@ -417,6 +442,7 @@ export async function startUp(options: UpOptions): Promise<UpHandle> {
       await httpMcp.stop().catch(() => {});
       events.close();
     }
+    forgetUpFile();
     return code;
   });
 

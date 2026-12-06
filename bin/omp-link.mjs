@@ -8,7 +8,8 @@
 // codes all come from src/command-registry.mjs — this file never invents a
 // verb or a help line of its own.
 
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
@@ -2200,7 +2201,7 @@ async function runJoin(flags, positionals) {
       // The common way to get here: pasting the join line on the machine that hosts the room, or
       // on one that already joined. Neither needs a join.
       console.error(`This machine is already in room "${plainLine(roomLabel, 80)}" (${ompDir}).`);
-      console.error("Its agents only need wiring: agentlinx connect --apply");
+      console.error(`Its agents only need wiring: ${cliPrefix()} connect --apply`);
       console.error("To join again from scratch, move that directory aside first.");
       return EXIT.REFUSED;
     }
@@ -2243,6 +2244,9 @@ async function runJoin(flags, positionals) {
       console.error("Joined but the hub's identity is not readable; nothing was recorded.");
       return EXIT.ERROR;
     }
+    // What this connection actually negotiated, read from the live TLS socket.
+    const keyExchange = typeof node.getNegotiatedKeyExchange === "function" ? node.getNegotiatedKeyExchange() : null;
+    const postQuantum = typeof keyExchange === "string" && /MLKEM|KYBER/i.test(keyExchange);
     // Remember the room the way /link create and serve do, so a later /link on or the MCP
     // attach resumes it from DIR.
     const loaded = configMod.loadConfig(ompDir);
@@ -2295,11 +2299,16 @@ async function runJoin(flags, positionals) {
     }
     if (flags.json === true) {
       emitJson({
-        ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: label,
+        ok: true, roomId: node.roomId, endpoint: target, ompDir, name: storedName, room: label, keyExchange, postQuantum,
         ...(finish ? { roomsFile: registered, connect: wiring, granted: granted ?? [] } : {}),
       });
     } else {
       emit(`Joined ${plainLine(target, 128)} as "${plainLine(storedName, 80)}". State and pinned host recorded in ${ompDir}.`);
+      if (keyExchange) {
+        emit(postQuantum
+          ? `Connection: TLS 1.3, mutual authentication, post-quantum key exchange (${keyExchange}).`
+          : `Connection: TLS 1.3, mutual authentication, classic key exchange (${keyExchange}). Post-quantum needs OpenSSL 3.5 on both computers: official Node 22.20+ or 24.5+ builds.`);
+      }
       if (!finish) {
         emit(`  Add to multi-room MCP: agentlinx rooms add ${label} ${ompDir}`);
         emit(`  Or run directly      : agentlinx mcp --room ${label}=${ompDir} --name ${plainLine(storedName, 80)}`);
@@ -2512,6 +2521,18 @@ async function runUp(flags) {
   const room = roomName || "lab";
   const stateDir = customOmpDir ? resolve(customOmpDir) : join(homedir(), ".agentlinx", "rooms", room);
 
+  // Wiring first, also when the room is already running: re-running `up` is how a human picks up
+  // an agent app installed since. Quiet when every app already has AgentLinx.
+  if (process.env.AGENTLINX_UP_CHILD !== "1" && flags.json !== true && flags.noConnect !== true) {
+    await offerWiring(flags);
+  }
+  if (process.env.AGENTLINX_UP_CHILD !== "1") {
+    const running = runningHub(stateDir);
+    if (running.pid && !running.notHub) {
+      return reportAlreadyRunning({ room, stateDir, pid: running.pid, json: flags.json === true, networkMode });
+    }
+  }
+
   const { loadTypeScript } = await import("./ts-loader.mjs");
   const upMod = await loadTypeScript(new URL("../src/up.ts", import.meta.url).href, "agentlinx up");
 
@@ -2605,9 +2626,69 @@ async function runUpDetached({ room, stateDir, json, renderUpText }) {
   } else {
     emit(renderUpText(info));
     emit(`Running in the background (pid ${info.pid}). Log: ${logFile}`);
-    emit(`Stop it with: agentlinx down${room === "lab" ? "" : ` --room ${room}`}`);
+    emit(`Stop it with: ${cliPrefix()} down${room === "lab" ? "" : ` --room ${room}`}`);
   }
   return EXIT.OK;
+}
+
+/**
+ * The pid of the hub serving `stateDir`, or 0. A pid file can outlive its process and the number
+ * can be reused, so where the platform lets us look, only a process that is recognisably a hub
+ * counts. `notHub` reports a live pid that is something else, so `down` can refuse to signal it.
+ */
+function runningHub(stateDir) {
+  const pidFile = join(stateDir, "serve.pid");
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(pidFile, "utf8").trim());
+  } catch {}
+  if (!Number.isInteger(pid) || pid <= 1 || !pidAlive(pid)) return { pid: 0, pidFile, notHub: false };
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    if (!/\0(up|serve)(\0|$)/.test(cmdline)) return { pid, pidFile, notHub: true };
+  } catch {}
+  return { pid, pidFile, notHub: false };
+}
+
+/**
+ * `up` on a room that is already running: say so and show how to reach it, instead of failing on
+ * a port in use. The running hub left `up.json` (0600, its own state dir) with what it printed at
+ * start, minus the single-use join line, which a later `up` cannot honestly repeat.
+ */
+function reportAlreadyRunning({ room, stateDir, pid, json, networkMode }) {
+  let saved = null;
+  try {
+    const parsed = JSON.parse(readFileSync(join(stateDir, "up.json"), "utf8"));
+    if (parsed && parsed.pid === pid) saved = parsed;
+  } catch {}
+  const cli = cliPrefix();
+  const roomFlag = room === "lab" ? "" : ` --room ${room}`;
+  const runningMode = saved?.hub?.networkMode ?? null;
+  const wantsOther = networkMode !== undefined && runningMode !== null && networkMode !== runningMode;
+  if (json) {
+    emitJson({ ok: true, event: "up", alreadyRunning: true, room, pid, stateDir, hub: saved?.hub ?? null, ui: saved?.ui ?? null, version: saved?.version ?? null, networkMismatch: wantsOther ? { running: runningMode, requested: networkMode } : null });
+    return EXIT.OK;
+  }
+  emit(`Room "${room}" is already running on this computer (pid ${pid}). Nothing was restarted.`);
+  if (saved?.hub) {
+    const reach = saved.hub.loopbackOnly ? "this computer only" : `${saved.hub.networkMode} (${(saved.hub.listen || []).join(", ")})`;
+    emit(`  hub    ${saved.hub.endpoint}   reach: ${reach}`);
+  }
+  if (saved?.ui?.url) emit(`  ui     ${saved.ui.url}`);
+  if (wantsOther) {
+    emit("");
+    emit(`It is running with --network ${runningMode}. To switch to ${networkMode}, stop it and start it again:`);
+    emit(`  ${cli} down${roomFlag} && ${cli} up${roomFlag} --network ${networkMode}`);
+    emit("Agents that are already open reconnect by themselves on their next link tool call.");
+  }
+  emit("");
+  emit(`Stop it with: ${cli} down${roomFlag}`);
+  return EXIT.OK;
+}
+
+/** How printed commands name this CLI: `agentlinx` in a source checkout, else `npx -y agentlinx`. */
+function cliPrefix() {
+  return existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx";
 }
 
 async function runDown(flags) {
@@ -2620,25 +2701,16 @@ async function runDown(flags) {
     ? flags.dir.trim()
     : (typeof flags.ompDir === "string" && flags.ompDir.trim() ? flags.ompDir.trim() : "");
   const stateDir = custom ? resolve(custom) : join(homedir(), ".agentlinx", "rooms", roomName);
-  const pidFile = join(stateDir, "serve.pid");
-  let pid = 0;
-  try {
-    pid = Number(readFileSync(pidFile, "utf8").trim());
-  } catch {}
-  if (!Number.isInteger(pid) || pid <= 1 || !pidAlive(pid)) {
+  const { pid, pidFile, notHub } = runningHub(stateDir);
+  if (!pid) {
     if (flags.json === true) emitJson({ ok: false, room: roomName, error: "not running", reason: "no-hub" });
     else console.error(`Room "${roomName}" is not running on this machine (${pidFile}).`);
     return EXIT.UNAVAILABLE;
   }
-  // A pid file can outlive its process and the number can be reused. Where the platform lets us
-  // look, only signal something that is recognisably a hub.
-  try {
-    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-    if (!/\0(up|serve)(\0|$)/.test(cmdline)) {
-      console.error(`${pidFile} names pid ${pid}, which is not an AgentLinx hub. Nothing was signalled; remove the stale pid file.`);
-      return EXIT.REFUSED;
-    }
-  } catch {}
+  if (notHub) {
+    console.error(`${pidFile} names pid ${pid}, which is not an AgentLinx hub. Nothing was signalled; remove the stale pid file.`);
+    return EXIT.REFUSED;
+  }
   try {
     process.kill(pid, "SIGTERM");
   } catch (err) {
@@ -2667,28 +2739,81 @@ function commandExists(bin) {
   }
 }
 
-/**
- * The command a harness runs to start this agent's MCP server.
- *
- * From an installed package that is `npx -y agentlinx mcp ...`: one package name, the one we
- * publish. From a source checkout it is this checkout's own launcher under the exact node binary
- * running now, because an editor's environment often has no `node` (or `npx`) on PATH at all.
- */
-function mcpLauncher(harnessId) {
-  const tail = ["--rooms", "--harness", harnessId];
-  if (existsSync(join(REPO_DIR, ".git"))) {
-    return { command: process.execPath, args: [join(REPO_DIR, "bin", "agentlinx-mcp.mjs"), ...tail] };
+/** Where `up` keeps the copy of AgentLinx that agent apps start (see `ensureStableInstall`). */
+const APP_HOME = join(homedir(), ".agentlinx", "app");
+const MCP_ENTRY = "agentlinx";
+/** Suffix of the one-time copy of an app's config, taken before AgentLinx first edits it. */
+const BACKUP_SUFFIX = ".before-agentlinx";
+
+/** True when this CLI runs from a source checkout, which agent apps then use in place. */
+function isCheckout() {
+  return existsSync(join(REPO_DIR, ".git"));
+}
+
+/** The directory of an installed package `name`, found from this package (no exports-map reliance). */
+function packageDir(name) {
+  const req = createRequire(join(REPO_DIR, "package.json"));
+  let dir = dirname(req.resolve(name));
+  for (let i = 0; i < 6; i++) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      if (pkg && pkg.name === name) return dir;
+    } catch {}
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
   }
-  return { command: "npx", args: ["-y", "agentlinx", "mcp", ...tail] };
+  throw new Error(`cannot locate the installed "${name}" package`);
+}
+
+/**
+ * The AgentLinx copy agent apps run. From a source checkout that is the checkout. From npm or npx
+ * it is `~/.agentlinx/app/current`, a link to `~/.agentlinx/app/<version>`: this package plus its
+ * one dependency (ws), copied outside any npm cache. Agent apps then start AgentLinx by absolute
+ * path, so no session start depends on npx, on a cache that `npm cache clean` empties, or on a
+ * PATH that desktop apps often lack. With `create` false nothing is written (a preview).
+ */
+function ensureStableInstall({ create }) {
+  if (isCheckout()) return REPO_DIR;
+  const current = join(APP_HOME, "current");
+  if (!create) return current;
+  const target = join(APP_HOME, VERSION);
+  if (!existsSync(join(target, "bin", "agentlinx-mcp.mjs"))) {
+    mkdirSync(APP_HOME, { recursive: true, mode: 0o700 });
+    const tmp = `${target}.tmp-${randomBytes(4).toString("hex")}`;
+    const ownModules = join(REPO_DIR, "node_modules");
+    cpSync(REPO_DIR, tmp, { recursive: true, filter: (src) => src !== ownModules && !src.startsWith(`${ownModules}/`) });
+    cpSync(packageDir("ws"), join(tmp, "node_modules", "ws"), { recursive: true });
+    try {
+      renameSync(tmp, target);
+    } catch (err) {
+      // Another `up` finished the same copy first: theirs is as good as ours.
+      rmSync(tmp, { recursive: true, force: true });
+      if (!existsSync(join(target, "bin", "agentlinx-mcp.mjs"))) throw err;
+    }
+  }
+  const link = `${current}.tmp-${randomBytes(4).toString("hex")}`;
+  symlinkSync(VERSION, link);
+  renameSync(link, current);
+  return current;
+}
+
+/**
+ * The command an agent app runs to start this agent's MCP server: the absolute path of the node
+ * running now and the stable copy's launcher. Never bare `node` or `npx`: desktop apps and
+ * editors often start servers without the user's shell PATH.
+ */
+function mcpLauncher(harnessId, root) {
+  return { command: process.execPath, args: [join(root, "bin", "agentlinx-mcp.mjs"), "--rooms", "--harness", harnessId] };
 }
 
 const SKILL_NAMES = ["agentlinx-coordination", "agentlinx-setup"];
 
-/** Copy the AgentLinx skills into a harness's skills directory. Returns the names installed. */
-function installSkills(skillsDir) {
+/** Copy the AgentLinx skills from `root` into a skills directory. Returns the names installed. */
+function installSkills(skillsDir, root) {
   const installed = [];
   for (const name of SKILL_NAMES) {
-    const src = join(REPO_DIR, "skills", name);
+    const src = join(root, "skills", name);
     if (!existsSync(join(src, "SKILL.md"))) continue;
     const dst = join(skillsDir, name);
     try {
@@ -2705,130 +2830,329 @@ function installSkills(skillsDir) {
   return installed;
 }
 
+/** Remove the AgentLinx skills from a skills directory (copies only; a developer's symlink stays). */
+function removeSkills(skillsDir) {
+  const removed = [];
+  for (const name of SKILL_NAMES) {
+    const dst = join(skillsDir, name);
+    try {
+      if (lstatSync(dst).isSymbolicLink()) continue;
+      if (!existsSync(join(dst, "SKILL.md"))) continue;
+      rmSync(dst, { recursive: true, force: true });
+      removed.push(name);
+    } catch {}
+  }
+  return removed;
+}
+
 /**
- * Detect harnesses and, with `apply`, wire them. Every result carries a `status`:
- * "done" (this command did it), "manual" (the human must; `detail` is the command), "failed".
+ * Every agent app AgentLinx knows how to wire, with where it reads MCP servers and skills and how
+ * a session that was already open picks up a new server. Paths are each app's documented user
+ * scope (checked 2026-12-05). `kind` says how the MCP entry is written:
+ *   cli       the app's own `mcp add` command (Claude Code, Codex)
+ *   json      `mcpServers.agentlinx = {command, args}` in a JSON file
+ *   opencode  OpenCode's `mcp` block (`type: "local"`, `command` as one array)
+ */
+function agentApps() {
+  const home = homedir();
+  const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config");
+  const desktopDir = process.platform === "darwin"
+    ? join(home, "Library", "Application Support", "Claude")
+    : process.platform === "win32"
+      ? join(process.env.APPDATA || join(home, "AppData", "Roaming"), "Claude")
+      : join(xdg, "Claude");
+  const piDir = process.env.PI_CODING_AGENT_DIR || join(home, ".pi", "agent");
+  const agentsSkills = join(home, ".agents", "skills");
+  return [
+    {
+      id: "claude", label: "Claude Code", kind: "cli",
+      found: commandExists("claude") || existsSync(join(home, ".claude")),
+      skills: [join(home, ".claude", "skills")],
+      reload: "start a new session",
+    },
+    {
+      // Codex reads both $CODEX_HOME/skills and ~/.agents/skills; one copy, in the shared folder,
+      // so a skill never appears twice.
+      id: "codex", label: "Codex", kind: "cli",
+      found: commandExists("codex") || existsSync(join(home, ".codex")),
+      skills: [agentsSkills],
+      legacySkills: [join(process.env.CODEX_HOME || join(home, ".codex"), "skills")],
+      reload: "start a new session (desktop app: restart it)",
+    },
+    {
+      id: "antigravity", label: "Antigravity", kind: "json",
+      found: commandExists("agy") || existsSync(join(home, ".gemini", "config")) || existsSync(join(home, ".gemini", "antigravity")),
+      file: join(home, ".gemini", "config", "mcp_config.json"),
+      skills: [join(home, ".gemini", "config", "skills")],
+      reload: "agy: /mcp · app or IDE: MCP servers, Refresh",
+    },
+    {
+      id: "opencode", label: "OpenCode", kind: "opencode",
+      found: commandExists("opencode") || existsSync(join(xdg, "opencode")),
+      file: join(xdg, "opencode", "opencode.json"),
+      skills: [agentsSkills],
+      reload: "restart OpenCode",
+    },
+    {
+      id: "pi", label: "Pi", kind: "json",
+      found: commandExists("pi") || existsSync(piDir),
+      file: join(piDir, "mcp.json"),
+      native: [join(home, ".pi", "agent", "extensions", "omp-link"), join(home, ".pi", "extensions", "omp-link")],
+      skills: [agentsSkills],
+      reload: "/reload",
+    },
+    {
+      id: "omp", label: "omp", kind: "json",
+      found: commandExists("omp") || existsSync(join(home, ".omp")),
+      file: join(home, ".omp", "agent", "mcp.json"),
+      native: [join(home, ".omp", "agent", "extensions", "omp-link"), join(home, ".omp", "extensions", "omp-link")],
+      skills: [join(home, ".omp", "agent", "skills")],
+      reload: "/mcp reload",
+    },
+    {
+      id: "claude-desktop", label: "Claude Desktop", kind: "json",
+      found: existsSync(desktopDir),
+      file: join(desktopDir, "claude_desktop_config.json"),
+      skills: [],
+      reload: "quit Claude Desktop fully and reopen it",
+      note: "skills: upload them in Claude Desktop's settings",
+    },
+    {
+      id: "cursor", label: "Grok Build (Cursor)", kind: "json",
+      found: commandExists("cursor") || existsSync(join(home, ".cursor")),
+      file: join(home, ".cursor", "mcp.json"),
+      skills: [agentsSkills],
+      reload: "restart it",
+    },
+  ];
+}
+
+/** The ids `connect --harness` and `uninstall --harness` accept. */
+const APP_IDS = ["claude", "codex", "antigravity", "opencode", "pi", "omp", "claude-desktop", "cursor"];
+
+/** Parse a config file as a JSON object, or say why it cannot be edited safely. */
+function readJsonObject(file) {
+  if (!existsSync(file)) return { doc: {} };
+  const text = readFileSync(file, "utf8");
+  if (text.trim() === "") return { doc: {} };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Comments or trailing commas (JSONC) are the user's file in a form we cannot rewrite
+    // without losing them: hand them the entry instead.
+    return { error: `${file} is not plain JSON (comments?); left untouched` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { error: `${file} is not a JSON object; left untouched` };
+  return { doc: parsed };
+}
+
+/** Write a JSON config atomically (0600), keeping a one-time copy of the original beside it. */
+function writeJsonConfig(file, doc) {
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (existsSync(file) && !existsSync(`${file}${BACKUP_SUFFIX}`)) {
+    try { cpSync(file, `${file}${BACKUP_SUFFIX}`); } catch {}
+  }
+  const tmp = `${file}.tmp.${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  try { chmodSync(tmp, 0o600); } catch {}
+  renameSync(tmp, file);
+}
+
+const sameLauncher = (a, b) => !!a && a.command === b.command && JSON.stringify(a.args) === JSON.stringify(b.args);
+
+/** Set (or with `remove`, delete) the AgentLinx entry in a JSON-configured app. Returns "done" | "already" | "absent". */
+function editJsonApp(app, launcher, { remove = false } = {}) {
+  const { doc, error } = readJsonObject(app.file);
+  if (error) throw new Error(error);
+  if (app.kind === "opencode") {
+    // OpenCode 2 nests servers under `mcp.servers`; version 1 keyed them directly under `mcp`,
+    // which version 2 still reads. Use whichever shape the file already has.
+    const mcp = doc.mcp && typeof doc.mcp === "object" && !Array.isArray(doc.mcp) ? doc.mcp : {};
+    const nested = mcp.servers && typeof mcp.servers === "object" && !Array.isArray(mcp.servers);
+    const table = nested ? mcp.servers : mcp;
+    if (remove) {
+      if (!(MCP_ENTRY in table)) return "absent";
+      delete table[MCP_ENTRY];
+      doc.mcp = mcp;
+      writeJsonConfig(app.file, doc);
+      return "done";
+    }
+    const entry = nested
+      ? { type: "local", command: [launcher.command, ...launcher.args] }
+      : { type: "local", command: [launcher.command, ...launcher.args], enabled: true };
+    const have = table[MCP_ENTRY];
+    if (have && JSON.stringify(have.command) === JSON.stringify(entry.command) && have.type === "local" && have.enabled !== false && have.disabled !== true) return "already";
+    table[MCP_ENTRY] = entry;
+    doc.mcp = mcp;
+    if (!doc.$schema && !existsSync(app.file)) doc.$schema = "https://opencode.ai/config.json";
+    writeJsonConfig(app.file, doc);
+    return "done";
+  }
+  const servers = doc.mcpServers && typeof doc.mcpServers === "object" && !Array.isArray(doc.mcpServers) ? doc.mcpServers : {};
+  if (remove) {
+    if (!(MCP_ENTRY in servers)) return "absent";
+    delete servers[MCP_ENTRY];
+    doc.mcpServers = servers;
+    writeJsonConfig(app.file, doc);
+    return "done";
+  }
+  if (sameLauncher(servers[MCP_ENTRY], launcher)) return "already";
+  servers[MCP_ENTRY] = { command: launcher.command, args: launcher.args };
+  doc.mcpServers = servers;
+  writeJsonConfig(app.file, doc);
+  return "done";
+}
+
+/** The entry Claude Code or Codex has for AgentLinx now, read from its own config (best effort). */
+function cliAppEntry(id) {
+  try {
+    if (id === "claude") {
+      const doc = JSON.parse(readFileSync(join(homedir(), ".claude.json"), "utf8"));
+      return doc?.mcpServers?.[MCP_ENTRY] ?? null;
+    }
+    const toml = readFileSync(join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml"), "utf8");
+    const block = toml.split(/^\[/m).find((part) => /^mcp_servers\.agentlinx\]/.test(part));
+    if (!block) return null;
+    const command = /^command\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(block)?.[1];
+    const argsText = /^args\s*=\s*(\[.*\])/m.exec(block)?.[1];
+    return { command: command ? JSON.parse(`"${command}"`) : undefined, args: argsText ? JSON.parse(argsText) : undefined };
+  } catch {
+    return null;
+  }
+}
+
+/** Set (or remove) the AgentLinx entry through the app's own CLI. Returns "done" | "already" | "absent" | "manual". */
+function editCliApp(app, launcher, { remove = false } = {}) {
+  const scope = app.id === "claude" ? ["--scope", "user"] : [];
+  if (!commandExists(app.id)) return remove && cliAppEntry(app.id) === null ? "absent" : "manual";
+  if (remove) {
+    try {
+      execFileSync(app.id, ["mcp", "remove", ...scope, MCP_ENTRY], { stdio: "ignore", timeout: 30_000 });
+      return "done";
+    } catch {
+      return "absent";
+    }
+  }
+  if (sameLauncher(cliAppEntry(app.id), launcher)) return "already";
+  // Replace our own earlier entry so re-running converges instead of failing on "already exists".
+  try { execFileSync(app.id, ["mcp", "remove", ...scope, MCP_ENTRY], { stdio: "ignore", timeout: 30_000 }); } catch {}
+  execFileSync(app.id, ["mcp", "add", ...scope, MCP_ENTRY, "--", launcher.command, ...launcher.args], { stdio: "ignore", timeout: 30_000 });
+  return "done";
+}
+
+/** What a human pastes when AgentLinx cannot edit an app's config itself. */
+function manualEntry(app, launcher) {
+  if (app.kind === "cli") {
+    const scope = app.id === "claude" ? " --scope user" : "";
+    return `${app.id} mcp add${scope} ${MCP_ENTRY} -- ${[launcher.command, ...launcher.args].join(" ")}`;
+  }
+  if (app.kind === "opencode") {
+    return `add to ${app.file}: ${JSON.stringify({ mcp: { [MCP_ENTRY]: { type: "local", command: [launcher.command, ...launcher.args], enabled: true } } })}`;
+  }
+  return `add to ${app.file}: ${JSON.stringify({ mcpServers: { [MCP_ENTRY]: { command: launcher.command, args: launcher.args } } })}`;
+}
+
+/**
+ * Detect agent apps and, with `apply`, add AgentLinx to each one found: the MCP server by absolute
+ * path and the two skills where the app reads skills. Re-running converges: an app that already
+ * has the same entry is left alone. Every result carries a `status`: "done" (changed now),
+ * "already" (nothing to change), "manual" (the human must; `detail` says what), "native" (the
+ * omp/pi extension already provides the link tools), "failed".
  */
 function connectHarnesses({ apply, only }) {
-  const home = homedir();
-  const show = (l) => [l.command, ...l.args].join(" ");
-  const detected = [
-    {
-      id: "claude",
-      label: "Claude Code",
-      found: commandExists("claude") || existsSync(join(home, ".claude")),
-      action: `claude mcp add --scope user agentlinx -- ${show(mcpLauncher("claude"))}`,
-    },
-    {
-      id: "cursor",
-      label: "Cursor IDE",
-      found: existsSync(join(home, ".cursor")) || commandExists("cursor"),
-      action: `write ${join(home, ".cursor", "mcp.json")} (agentlinx -> ${show(mcpLauncher("cursor"))})`,
-    },
-    {
-      id: "codex",
-      label: "Codex CLI",
-      found: commandExists("codex") || existsSync(join(home, ".codex")),
-      action: `codex mcp add agentlinx -- ${show(mcpLauncher("codex"))}`,
-    },
-    {
-      id: "pi",
-      label: "Pi / Oh-My-Pi",
-      found: existsSync(join(home, ".omp")) || existsSync(join(home, ".pi")) || commandExists("omp") || commandExists("pi"),
-      action: "./setup.sh --skip-onboard   (from a clone of the AgentLinx repo: links the native extension)",
-    },
-  ].filter((h) => !only || h.id === only);
-
+  const apps = agentApps().filter((a) => !only || a.id === only);
+  const root = ensureStableInstall({ create: apply && apps.some((a) => a.found) });
+  const detected = apps.map((a) => ({
+    id: a.id, label: a.label, found: a.found, file: a.file ?? null, reload: a.reload,
+    action: a.kind === "cli" ? manualEntry(a, mcpLauncher(a.id, root)) : `write ${a.file}`,
+  }));
   const applied = [];
   if (apply) {
-    for (const h of detected) {
-      if (!h.found) continue;
-      const launcher = mcpLauncher(h.id);
-      const result = { id: h.id, status: "done", ok: true, detail: "", skills: [] };
+    for (const app of apps) {
+      if (!app.found) continue;
+      const launcher = mcpLauncher(app.id, root);
+      const result = { id: app.id, status: "done", ok: true, detail: "", skills: [], reload: app.reload, note: app.note ?? null };
       try {
-        if (h.id === "cursor") {
-          const cursorDir = join(home, ".cursor");
-          const mcpFile = join(cursorDir, "mcp.json");
-          let doc = { mcpServers: {} };
-          if (existsSync(mcpFile)) {
-            // An unreadable config is the user's file in a state we do not understand: stop
-            // rather than replace it with ours.
-            const parsed = JSON.parse(readFileSync(mcpFile, "utf8"));
-            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${mcpFile} is not a JSON object; left untouched`);
-            doc = parsed;
-          }
-          if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
-          doc.mcpServers.agentlinx = { command: launcher.command, args: launcher.args };
-          mkdirSync(cursorDir, { recursive: true, mode: 0o700 });
-          const tmp = `${mcpFile}.tmp.${randomBytes(6).toString("hex")}`;
-          writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-          try { chmodSync(tmp, 0o600); } catch {}
-          renameSync(tmp, mcpFile);
-          result.detail = `updated ${mcpFile}`;
-        } else if (h.id === "claude" || h.id === "codex") {
-          if (!commandExists(h.id)) {
-            result.status = "manual";
-            result.detail = `the ${h.id} command is not on PATH; once it is, run: ${h.action}`;
-          } else {
-            // Replace our own earlier entry so re-running connect converges instead of failing
-            // on "already exists". A missing entry makes the remove fail, which is fine.
-            const scope = h.id === "claude" ? ["--scope", "user"] : [];
-            try { execFileSync(h.id, ["mcp", "remove", ...scope, "agentlinx"], { stdio: "ignore", timeout: 30_000 }); } catch {}
-            execFileSync(h.id, ["mcp", "add", ...scope, "agentlinx", "--", launcher.command, ...launcher.args], { stdio: "ignore", timeout: 30_000 });
-            result.detail = h.id === "claude" ? "registered for every directory (user scope)" : "registered";
-          }
-          if (existsSync(join(home, `.${h.id}`))) {
-            try {
-              result.skills = installSkills(join(home, `.${h.id}`, "skills"));
-            } catch (err) {
-              result.skillsError = err?.message || String(err);
-            }
-          }
+        const nativeAt = (app.native || []).find((p) => existsSync(p));
+        if (nativeAt) {
+          result.status = "native";
+          result.detail = `the AgentLinx extension is already loaded (${nativeAt}); no MCP entry added, so the link tools are not doubled`;
+        } else if (app.kind === "cli") {
+          const outcome = editCliApp(app, launcher);
+          result.status = outcome;
+          result.detail = outcome === "manual"
+            ? `the ${app.id} command is not on PATH; once it is, run: ${manualEntry(app, launcher)}`
+            : outcome === "already" ? "already set" : app.id === "claude" ? "registered for every directory (user scope)" : "registered";
         } else {
-          result.status = "manual";
-          result.detail = h.action;
+          const outcome = editJsonApp(app, launcher);
+          result.status = outcome;
+          result.detail = outcome === "already" ? `already set in ${app.file}` : `updated ${app.file}`;
         }
       } catch (err) {
-        result.status = "failed";
-        result.detail = err?.message || String(err);
+        result.status = "manual";
+        result.detail = `${err?.message || String(err)}. Add it by hand: ${manualEntry(app, launcher)}`;
       }
-      result.ok = result.status === "done";
+      if (result.status !== "failed") {
+        for (const dir of app.skills) {
+          try {
+            result.skills.push(...installSkills(dir, root).map((n) => `${n} → ${dir}`));
+          } catch (err) {
+            result.skillsError = err?.message || String(err);
+          }
+        }
+        // An older AgentLinx put Codex's copy in ~/.codex/skills; with the shared copy in place,
+        // that one would show every skill twice.
+        if (result.skills.length > 0) for (const dir of app.legacySkills || []) removeSkills(dir);
+      }
+      result.ok = result.status === "done" || result.status === "already" || result.status === "native";
       applied.push(result);
     }
   }
-  return { ok: true, apply, detected, applied };
+  return { ok: true, apply, root, detected, applied };
 }
 
 function renderConnect(report) {
   const lines = [];
   if (!report.apply) {
-    lines.push("AgentLinx can wire these harnesses (preview; add --apply to do it):");
+    lines.push("AgentLinx can add itself to these agent apps (preview; add --apply to do it):");
     for (const h of report.detected) {
-      lines.push(`  ${h.found ? "found  " : "absent "} ${h.label.padEnd(14)} ${h.found ? h.action : ""}`.trimEnd());
+      lines.push(`  ${h.found ? "found  " : "absent "} ${h.label.padEnd(20)} ${h.found ? h.action : ""}`.trimEnd());
     }
     return lines;
   }
   if (report.applied.length === 0) {
-    lines.push("No supported harness was found on this machine (Claude Code, Cursor, Codex, Pi/omp).");
+    lines.push(`No agent app was found on this computer (${agentApps().map((a) => a.label).join(", ")}).`);
+    lines.push("Any other MCP host: add this stdio server to its settings:");
+    lines.push(`  ${[mcpLauncher("agent", report.root).command, ...mcpLauncher("agent", report.root).args].join(" ")}`);
     return lines;
   }
-  const mark = { done: "done  ", manual: "manual", failed: "FAILED" };
+  const mark = { done: "added  ", already: "ok     ", native: "native ", manual: "manual ", failed: "FAILED " };
   for (const a of report.applied) {
     const label = report.detected.find((h) => h.id === a.id)?.label ?? a.id;
-    lines.push(`  ${mark[a.status]} ${label.padEnd(14)} ${a.detail}`);
-    if (a.skills && a.skills.length > 0) lines.push(`         ${"".padEnd(14)} skills installed: ${a.skills.join(", ")}`);
-    if (a.skillsError) lines.push(`         ${"".padEnd(14)} skills not installed: ${a.skillsError}`);
+    lines.push(`  ${mark[a.status] ?? a.status} ${label.padEnd(20)} ${a.detail}`);
+    if (a.skills && a.skills.length > 0 && a.status === "done") lines.push(`         ${"".padEnd(20)} skills: ${a.skills.join(", ")}`);
+    if (a.note) lines.push(`         ${"".padEnd(20)} ${a.note}`);
+    if (a.skillsError) lines.push(`         ${"".padEnd(20)} skills not installed: ${a.skillsError}`);
   }
-  if (report.applied.some((a) => a.status === "done")) {
-    lines.push("Restart the harness (or open a new session) so it loads the server. Each agent is named <harness>-<repo>.");
+  const changed = report.applied.filter((a) => a.status === "done");
+  if (changed.length > 0) {
+    lines.push("");
+    lines.push("New sessions in any repo join the room by themselves, named <app>-<repo>.");
+    lines.push("Sessions that were already open need one restart:");
+    for (const a of changed) {
+      const label = report.detected.find((h) => h.id === a.id)?.label ?? a.id;
+      lines.push(`  ${label.padEnd(20)} ${a.reload}`);
+    }
   }
   return lines;
 }
 
 function runConnect(flags) {
   const only = typeof flags.harness === "string" ? flags.harness.trim().toLowerCase() : null;
-  if (only && !["claude", "cursor", "codex", "pi"].includes(only)) {
-    console.error(`--harness must be claude, cursor, codex, or pi, got "${only}"`);
+  if (only && !APP_IDS.includes(only)) {
+    console.error(`--harness must be one of ${APP_IDS.join(", ")}, got "${only}"`);
     return EXIT.USAGE;
   }
   const report = connectHarnesses({ apply: flags.apply === true, only });
@@ -2838,6 +3162,142 @@ function runConnect(flags) {
     for (const line of renderConnect(report)) emit(line);
   }
   return report.applied.some((a) => a.status === "failed") ? EXIT.ERROR : EXIT.OK;
+}
+
+/** Is AgentLinx already set in this app, with this launcher? Read-only. */
+function appIsWired(app, launcher) {
+  try {
+    if ((app.native || []).some((p) => existsSync(p))) return true;
+    if (app.kind === "cli") return sameLauncher(cliAppEntry(app.id), launcher);
+    const { doc } = readJsonObject(app.file);
+    if (!doc) return false;
+    if (app.kind === "opencode") {
+      const mcp = doc.mcp && typeof doc.mcp === "object" ? doc.mcp : {};
+      const table = mcp.servers && typeof mcp.servers === "object" ? mcp.servers : mcp;
+      return JSON.stringify(table[MCP_ENTRY]?.command) === JSON.stringify([launcher.command, ...launcher.args]);
+    }
+    return sameLauncher(doc.mcpServers?.[MCP_ENTRY], launcher);
+  } catch {
+    return false;
+  }
+}
+
+/** A yes/no question whose default is yes. Never waits on a missing terminal: that is a no. */
+async function confirmYes(question, flags) {
+  if (flags.yes === true) return true;
+  if (flags.noInput === true || !process.stdin.isTTY) return false;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(`${question} [Y/n] `)).trim();
+    return answer === "" || /^y(es)?$/i.test(answer);
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * The first half of `up`: add AgentLinx to the agent apps on this computer, asking once. Apps that
+ * already have it are not asked about again, so re-running `up` is quiet. Without a terminal and
+ * without --yes nothing is changed: an agent that runs `up` cannot consent for the human.
+ */
+async function offerWiring(flags) {
+  const root = ensureStableInstall({ create: false });
+  const apps = agentApps().filter((a) => a.found);
+  if (apps.length === 0) {
+    emit("No agent app found on this computer (Claude Code, Codex, Antigravity, OpenCode, Pi, omp, Claude Desktop, Grok Build).");
+    emit(`Any other MCP host can start AgentLinx with: ${cliPrefix()} mcp --rooms`);
+    emit("");
+    return;
+  }
+  const unwired = apps.filter((a) => !appIsWired(a, mcpLauncher(a.id, root)));
+  // Claude Code and Codex are wired through their own command; without it on PATH there is
+  // nothing to consent to, only an entry to paste.
+  const pending = unwired.filter((a) => a.kind !== "cli" || commandExists(a.id));
+  for (const a of unwired.filter((x) => !pending.includes(x))) {
+    emit(`${a.label}: found its settings but not the \`${a.id}\` command. To add AgentLinx, run: ${manualEntry(a, mcpLauncher(a.id, root))}`);
+  }
+  if (pending.length === 0) {
+    if (unwired.length > 0) emit("");
+    return;
+  }
+  const names = pending.map((a) => a.label).join(", ");
+  emit(`Found: ${names}.`);
+  const yes = await confirmYes("Add AgentLinx to them? (one MCP server entry each, plus two agent skills)", flags);
+  if (!yes) {
+    emit(`Not changed. To add it later: ${cliPrefix()} connect --apply`);
+    emit("");
+    return;
+  }
+  const report = connectHarnesses({ apply: true, only: null });
+  for (const line of renderConnect(report)) emit(line);
+  emit("");
+}
+
+/**
+ * `agentlinx uninstall`: take AgentLinx out of every agent app (MCP entry and skill copies), stop
+ * the rooms this computer hosts, and delete the copy agent apps ran. Device keys, pinned peers and
+ * room transcripts in ~/.agentlinx/rooms stay unless --purge, because deleting a device key is the
+ * one step here that cannot be undone.
+ */
+async function runUninstall(flags) {
+  const apps = agentApps();
+  const wired = apps.filter((a) => a.found);
+  const purge = flags.purge === true;
+  const agentlinxHome = join(homedir(), ".agentlinx");
+  emit(`This removes AgentLinx from: ${wired.map((a) => a.label).join(", ") || "no agent app found"}.`);
+  emit(purge
+    ? `--purge: it also deletes ${agentlinxHome} (device keys, pinned computers, room transcripts) and ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")}.`
+    : `Device keys and room transcripts in ${join(agentlinxHome, "rooms")} stay (add --purge to delete them too).`);
+  const ok = await confirm("Uninstall?", flags);
+  if (!ok) {
+    emit(flags.noInput === true || !process.stdin.isTTY ? "Nothing was changed (no terminal to confirm; pass --yes)." : "Nothing was changed.");
+    return EXIT.REFUSED;
+  }
+  const results = [];
+  for (const app of wired) {
+    const result = { id: app.id, label: app.label, mcp: "absent", skills: [] };
+    try {
+      result.mcp = app.kind === "cli" ? editCliApp(app, null, { remove: true }) : editJsonApp(app, null, { remove: true });
+    } catch (err) {
+      // A config we cannot parse is the user's file in a form we will not rewrite: their step.
+      result.mcp = "manual";
+      result.error = err?.message || String(err);
+    }
+    for (const dir of [...app.skills, ...(app.legacySkills || [])]) result.skills.push(...removeSkills(dir).map((n) => `${n} (${dir})`));
+    results.push(result);
+  }
+  // Stop every room this computer hosts.
+  const stopped = [];
+  const roomsRoot = join(agentlinxHome, "rooms");
+  let roomDirs = [];
+  try { roomDirs = readdirSync(roomsRoot).map((d) => join(roomsRoot, d)); } catch {}
+  for (const dir of roomDirs) {
+    const { pid, notHub } = runningHub(dir);
+    if (!pid || notHub) continue;
+    try {
+      process.kill(pid, "SIGTERM");
+      const deadline = Date.now() + 10_000;
+      while (pidAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      stopped.push(dir);
+    } catch {}
+  }
+  rmSync(APP_HOME, { recursive: true, force: true });
+  if (purge) {
+    rmSync(agentlinxHome, { recursive: true, force: true });
+    rmSync(join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx"), { recursive: true, force: true });
+  }
+  if (flags.json === true) {
+    emitJson({ ok: !results.some((r) => r.mcp === "failed"), apps: results, stoppedRooms: stopped, purged: purge });
+  } else {
+    for (const r of results) {
+      const what = { done: "removed", absent: "was not set", manual: `remove it by hand (${r.error ?? "its command is not on PATH"})`, failed: `FAILED: ${r.error}` }[r.mcp] ?? r.mcp;
+      emit(`  ${r.label.padEnd(20)} MCP entry ${what}${r.skills.length ? `; skills removed: ${r.skills.length}` : ""}`);
+    }
+    if (stopped.length) emit(`Stopped ${stopped.length} room(s).`);
+    emit(`Deleted ${APP_HOME}.${purge ? ` Deleted ${agentlinxHome}.` : ""}`);
+    emit("Open agent sessions keep the old server until they restart.");
+  }
+  return results.some((r) => r.mcp === "failed") ? EXIT.ERROR : EXIT.OK;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
@@ -2962,6 +3422,9 @@ if (head === "mcp" && argv[0] === "mcp") {
       break;
     case "connect":
       code = runConnect(flags);
+      break;
+    case "uninstall":
+      code = await runUninstall(flags);
       break;
     case "rooms":
       code = runRooms(flags, positionals);

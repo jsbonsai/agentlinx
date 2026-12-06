@@ -7,6 +7,7 @@
 //
 // Nothing here may write to stdout: stdout belongs to the JSON-RPC stream.
 
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,8 @@ import { EXIT, getVersion } from "../src/command-registry.mjs";
 import { loadTypeScript } from "./ts-loader.mjs";
 
 const VERSION = getVersion();
+/** The room `agentlinx up` starts when no --room is given. */
+const DEFAULT_ROOM = "lab";
 const DEFAULT_ROOMS_FILE = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx", "rooms.json");
 
 const USAGE = `agentlinx-mcp ${VERSION}: MCP server for AgentLinx (stdio or Streamable HTTPS/HTTP)
@@ -213,7 +216,16 @@ if (!multi && !httpMode) {
   try {
     config = loadRooms(roomsFile, effectivePairs, fallback);
   } catch (err) {
-    fail(err instanceof Error ? err.message : String(err));
+    // An agent session can start before the first `agentlinx up` on this computer, when no rooms
+    // file exists yet. Exiting here would leave the session without AgentLinx until it restarts,
+    // so serve the room `up` creates by default instead: its tools report "no room" and attach on
+    // the next call once `up` has run. This only reads; the room is still started by a human.
+    if (roomsFile === DEFAULT_ROOMS_FILE && effectivePairs.length === 0 && !existsSync(roomsFile)) {
+      config = loadRooms(undefined, [`${DEFAULT_ROOM}=${join(homedir(), ".agentlinx", "rooms", DEFAULT_ROOM)}`], fallback);
+      process.stderr.write(`agentlinx-mcp: ${roomsFile} does not exist yet; serving room "${DEFAULT_ROOM}", which \`agentlinx up\` starts\n`);
+    } else {
+      fail(err instanceof Error ? err.message : String(err));
+    }
   }
   const team = httpMode ? null : loadRepoPreconfig(launch.dir ?? process.cwd());
   if (roomsFile && pairs.length === 0) {

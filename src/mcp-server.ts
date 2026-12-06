@@ -31,7 +31,10 @@
  * Pi injects peer messages into the conversation as they arrive and has nothing to wait for.
  */
 
+import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getActiveGrants } from "./authorization.js";
 import { getVersion } from "./command-registry.mjs";
 import {
@@ -45,6 +48,7 @@ import {
 import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus, localHubProbePort } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
 import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
+import { isPostQuantumKeyExchange } from "./tls.js";
 
 // Push-event contract with the multi-room parent (`src/multi/room-conn.ts` imports these).
 export const EVENTS_CAPABILITY = "agentlinxEvents";
@@ -54,6 +58,21 @@ export const EVENT_CHANGED = "notifications/agentlinx/changed";
 // ── Protocol constants ───────────────────────────────────────────────────────
 
 const SERVER_NAME = "agentlinx";
+
+/**
+ * How guidance text names the AgentLinx CLI: `agentlinx` from a source checkout (setup.sh puts it
+ * on PATH), otherwise `npx -y agentlinx`, the one form that works right after an npm install.
+ * Mirrors `cliInvocation()` in `src/up.ts`, which this client-only module must not import, and the
+ * same constant in `src/multi/room-conn.ts`.
+ */
+const AGENTLINX_CLI = (() => {
+  try {
+    const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    return fs.existsSync(path.join(root, ".git")) ? "agentlinx" : "npx -y agentlinx";
+  } catch {
+    return "npx -y agentlinx";
+  }
+})();
 
 /**
  * Revisions this server can speak, newest first. `initialize` echoes the client's requested
@@ -399,7 +418,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       phase: "unavailable",
       detail: attach.phase === "pairing"
         ? "The host closed the connection before admitting this agent. Nothing was shared. Ask for a new code and call any link tool again to retry."
-        : "The hub this agent was joined to went away. Call any link tool again to retry once the room is hosted again: the host brings it back by running `/link on` in an omp or pi terminal.",
+        : `The hub this agent was joined to went away. Call any link tool again to retry once the room is hosted again: on the host, run \`${AGENTLINX_CLI} up\` (or \`/link on\` in an omp or pi terminal there).`,
     };
     logStderr(attach.detail);
     emitChanged();
@@ -468,7 +487,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         phase: "unavailable",
         detail: blocked
           ? `${endpoint} no longer matches the identity pinned for room "${room.label}". No application data was sent to it. Verify the new identity with the host operator, then re-pair by running \`/link join ${endpoint}\` in an omp or pi terminal on this machine; this server attaches to the room that join records.`
-          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the room is hosted (\`/link on\` in an omp or pi terminal on the host), then call any link tool again to retry.`,
+          : `Could not reach room "${room.label}" at ${endpoint}: ${message}. Check the room is hosted (\`${AGENTLINX_CLI} up\` on the host, or \`/link on\` in an omp or pi terminal there), then call any link tool again to retry.`,
       };
       logStderr(attach.detail);
     }
@@ -484,7 +503,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     if (!room) {
       attach = {
         phase: "no-room",
-        detail: `No room is configured in ${loaded.path}. Rooms are created and joined by a human in an omp or pi terminal: run \`/link create <name>\` there to host one, or \`/link join <ip:port>\` to enter one. This server attaches to that room on the next link tool call.`,
+        detail: `No room is configured in ${loaded.path}. A human starts or joins one: run \`${AGENTLINX_CLI} up\` to host a room on this computer, or paste the AGENTLINX_TICKET= line a host printed to join theirs. In an omp or pi terminal: run \`/link create <name>\` there to host one, or \`/link join <ip:port>\` to enter one. This server attaches to that room on the next link tool call.`,
       };
       return;
     }
@@ -505,7 +524,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       // operator made. Say exactly that, and name the command that does host it.
       attach = {
         phase: "unavailable",
-        detail: `Room "${room.label}" is hosted by this machine, but no terminal is hosting it right now. Start it by running \`/link on\` in an omp or pi terminal on this machine, or \`omp-link serve --room ${room.label}\` in a shell, then call any link tool again. This MCP server never opens a listening port by itself.`,
+        detail: `Room "${room.label}" is hosted by this machine, but nothing is hosting it right now. Start it by running \`${AGENTLINX_CLI} up${room.label === "lab" ? "" : ` --room ${room.label}`}\` in a shell (or \`/link on\` in an omp or pi terminal on this machine), then call any link tool again. This MCP server never opens a listening port by itself.`,
       };
       return;
     }
@@ -665,9 +684,14 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         // Drained: reporting the same message on every call would make a stale backlog look like
         // new traffic. This is the delivery.
         const delivered = takeMessages(() => true);
+        // What this connection to the room actually negotiated, read from the live TLS socket:
+        // X25519MLKEM768 only when both ends' OpenSSL supports it (Node 24+), else classic X25519.
+        const keyExchange = usable() ? node.getNegotiatedKeyExchange() : null;
         const details = {
           state,
           usable: usable(),
+          keyExchange,
+          postQuantum: isPostQuantumKeyExchange(keyExchange),
           room: room ? { roomId: room.roomId, label: room.label, endpoint: room.endpoint } : null,
           role: node.role,
           agentInstanceId: node.agentInstanceId,
@@ -708,6 +732,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         );
         // Never print a bare "Link is off." to a host with no /link command: say what to do.
         if (!usable()) lines.push(attach.detail);
+        if (keyExchange) {
+          lines.push(isPostQuantumKeyExchange(keyExchange)
+            ? `Connection to the room: TLS 1.3, post-quantum key exchange (${keyExchange}).`
+            : `Connection to the room: TLS 1.3, classic key exchange (${keyExchange}). Post-quantum key exchange needs Node 24 or later on this computer and on the room's host.`);
+        }
         const routedAs = node.getRoutedName();
         if (routedAs) {
           lines.push(`The hub routes this server as "${routedAs}", not "${terminalName}"; peers reach it by that name.`);
@@ -867,8 +896,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
               + `or "tailscale" in link.json to look further. `
             : "";
           return textResult(
-            `No omp-link hubs responded on ${networkMode}. ` + scopeHint
-            + "Ask the host operator to run `/link create <name>` in an omp or pi terminal, or run `/link join <ip:port>` in one on this machine if you know the address.",
+            `No AgentLinx hubs responded on ${networkMode}. ` + scopeHint
+            + `Ask the host to run \`${AGENTLINX_CLI} up\` and send you its AGENTLINX_TICKET= line, or to run \`/link create <name>\` in an omp or pi terminal; run \`/link join <ip:port>\` in one on this machine if you know the address.`,
             { hubs: [] },
           );
         }
