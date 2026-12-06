@@ -123,3 +123,9 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
    which of the two failed, and a run stopped by a signal still writes its report (ABORTED).
    It has not recurred in the six VMs since (rc-2 39/39, rc-1 control 36/39, no zero-byte read
    logged), so its cause is still unknown; the next occurrence will say which side failed.
+9. The full gate on rc-2 failed the harness self-test: 5 of 288 corruptions did not flip their
+   oracle. omp had moved from 19.4.1 to 19.4.7 between runs and now calls MCP tools natively
+   (`mcp__agentlinx_link_wait` as the tool name) as well as through its bash tool; the "not
+   AgentLinx's tool" corruption only rewrote bash command lines, so it left native calls alone.
+   The oracle was right (it counts only a call named `mcp__agentlinx_…`); the corruption now
+   renames native calls too, and the self-test passes 288 of 288 on rc-2 and on rc-1.

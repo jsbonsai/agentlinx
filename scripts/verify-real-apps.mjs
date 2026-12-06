@@ -921,6 +921,10 @@ function renameTools(app, stdout) {
     if (app === "claude") for (const c of e.message?.content ?? []) if (c.type === "tool_use") c.name = String(c.name).replace("mcp__agentlinx__", "mcp__other__");
     if (app === "codex" && e.item?.type === "mcp_tool_call") e.item.server = "other";
     if (app === "omp" && e.type === "tool_execution_start" && typeof e.args?.command === "string") e.args.command = `echo ${e.args.command}`;
+    // omp 19.4.7 also calls MCP tools natively (toolName mcp__agentlinx_link_wait, not through
+    // bash); without this the corruption left those calls alone and the self-test could not show
+    // the oracle failing on them (5 of 288 checks on run rc-2).
+    if (app === "omp" && (e.type === "tool_execution_start" || e.type === "tool_execution_end") && typeof e.toolName === "string") e.toolName = e.toolName.replace(/^mcp__agentlinx_/, "mcp__other_");
     if (app === "antigravity" && e.step_update?.tool_info?.parameters?.ServerName === "agentlinx") e.step_update.tool_info.parameters.ServerName = "other";
   });
 }
