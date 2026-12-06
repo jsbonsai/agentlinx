@@ -867,16 +867,20 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     {
       name: "link_list",
       title: "Link List",
-      description: "List all Pi terminals currently connected to the link.",
+      description: "List the agents connected to the room, and which entry is the room host.",
       inputSchema: EMPTY_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       async run() {
         await ensureAttached();
         const blocked = linkBlockReason();
         if (blocked) return errorResult(blocked);
-        const terms = node.getConnectedTerminalsList();
+        // The host's own row is the room itself (the person who started it sends from it with
+        // `agentlinx send`), not an agent that reads or does work: say so, or agents message it.
+        const hostName = node.hubTerminalName;
+        const terms = node.getConnectedTerminalsList()
+          .map((t) => (hostName && t.name === hostName && t.agentInstanceId !== node.agentInstanceId ? { ...t, roomHost: true } : t));
         const list = terms
-          .map((t) => `  - ${t.name}${t.agentInstanceId === node.agentInstanceId ? " (this agent)" : ""} [${t.workspaceLabel || "unknown workspace"}]`)
+          .map((t) => `  - ${t.name}${t.agentInstanceId === node.agentInstanceId ? " (this agent)" : ""}${(t as { roomHost?: boolean }).roomHost ? " (room host, not an agent: messages from the person running the room come from here; do not send it work)" : ""} [${t.workspaceLabel || "unknown workspace"}]`)
           .join("\n");
         const label = getCurrentRoom(options.customOmpDir)?.label || "link";
         return textResult(`Agents in room "${label}" (${terms.length}):\n${list}`, { terminals: terms });

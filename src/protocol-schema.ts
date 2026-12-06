@@ -11,7 +11,7 @@ export interface TerminalEntry {
   workspaceLabel?: string;
   status?: string;
   isSelf?: boolean;
-  /** Verified local-sibling connection (same device as the publishing hub); hide from room views. */
+  /** This device's own CLI poll (same device as the publishing hub, `omp-link-cli-…` name); hide from room views. */
   ephemeral?: boolean;
 }
 

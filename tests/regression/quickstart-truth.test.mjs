@@ -658,9 +658,20 @@ describe("owner decisions: a joined machine", () => {
       const storedAs = JSON.parse(squat.stdout).name;
       assert.strictEqual(storedAs, "laptop-claude-web", "a name asked for inside another device's namespace is moved out of it");
       assert.ok(!storedAs.startsWith("laptop."));
+      // The hello that admits it already names it the way the hub routes it. Before, its own row
+      // came only in the next frame, and a status read in between said "claude-web" (seen under
+      // load on Node 26): on the host that can be another agent's name.
+      const hellos = [];
+      const hubNode = m.up.serve.node;
+      const sendFrame = hubNode.sendHandshakeFrame;
+      hubNode.sendHandshakeFrame = function (socket, ctx, frame) {
+        if (frame?.type === "server_hello") hellos.push((frame.terminals ?? []).map((t) => t.name));
+        return sendFrame.call(this, socket, ctx, frame);
+      };
       const real = m.spawnAgent(m.guestHome, m.guestRooms, "web", {}, ["--name", "claude-web"]);
       await real.handshake();
       assert.ok(await attached(real));
+      assert.ok(hellos.some((names) => names.includes("laptop.claude-web")), `hellos sent: ${JSON.stringify(hellos)}`);
       assert.match(textOf(await real.callTool("link_rooms", {})), /lab: attached as laptop\.claude-web /, "the laptop's own agent still gets its name");
     } finally {
       await m.close();

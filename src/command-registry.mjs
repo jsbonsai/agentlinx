@@ -783,23 +783,33 @@ function renderOverview(surface) {
       `AgentLinx v${getVersion()} — let AI agents talk across harnesses, repos and machines`,
       "",
       "Start here:",
-      `  ${programName} up                 Host a room on this machine and wire its agents`,
-      `  ${programName} join               Join a room from another machine (paste the line \`up\` printed)`,
-      `  ${programName} connect --apply    Wire Claude Code, Codex, Cursor on this machine`,
+      `  ${programName} up                 Start a room on this computer and add AgentLinx to your agent apps`,
+      `  ${programName} status             The room, and the agents in it`,
+      `  ${programName} join               Join a room from another computer (paste the line \`up\` printed)`,
+      `  ${programName} connect --apply    Add AgentLinx to agent apps installed later (Claude Code, Codex,`,
+      "                               Antigravity, OpenCode, Pi, omp, Claude Desktop, Grok Build)",
+      `  ${programName} down               Stop the room`,
+      `  ${programName} uninstall          Remove AgentLinx from every agent app`,
       "",
       "Usage:",
       `  ${programName} <command> [args]     Run a terminal command`,
       "  /link <command> [args]        Run a command inside an omp or Pi agent",
     ];
 
+  const sections = [
+    ["In a terminal:", renderCommandList(cliCommands, "omp-link")],
+    [programName === "omp-link" ? "In the agent:" : "In an omp or Pi agent:", renderCommandList(agentCommands, "/link")],
+  ];
+  if (programName === "omp-link") sections.reverse();
+
   return brand([
     ...header,
     "",
-    "In the agent:",
-    renderCommandList(agentCommands, "/link"),
+    sections[0][0],
+    sections[0][1],
     "",
-    "In a terminal:",
-    renderCommandList(cliCommands, "omp-link"),
+    sections[1][0],
+    sections[1][1],
     "",
     surface === "agent" ? "Global flags (in the agent):" : "Global flags:",
     renderFlagList([...globalFlagsFor(surface)], "  "),

@@ -8,7 +8,7 @@
 // codes all come from src/command-registry.mjs — this file never invents a
 // verb or a help line of its own.
 
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -556,9 +556,11 @@ async function runStatus(flags) {
   const rooms = Array.isArray(config?.rooms) ? config.rooms : [];
   const current = rooms.find((r) => r && r.roomId === config?.currentRoomId) || null;
 
-  emit(`omp-link v${VERSION}`);
+  let upInfo = null;
+  try { upInfo = JSON.parse(readFileSync(join(ompDir, "up.json"), "utf8")); } catch {}
+  emit(`AgentLinx v${VERSION}`);
   emit(`  State dir : ${ompDir}${existsSync(ompDir) ? "" : "  (missing)"}`);
-  emit(`  Room      : ${current ? `"${current.label}" at ${current.endpoint}` : "(none remembered)"}`);
+  emit(`  Room      : ${current ? `"${current.label}" at ${current.endpoint}` : "(none remembered)"}${upInfo?.room ? `, started by \`up\`${upInfo.hub?.loopbackOnly ? " (this computer only)" : ""}` : ""}`);
   emit(`  Known     : ${rooms.length} remembered room(s)`);
   const serve = readServePid(ompDir);
   emit(`  Serve     : ${serve.pid === null ? "none" : serve.alive ? `pid ${serve.pid} (running)` : `pid ${serve.pid} (stale pid file)`}`);
@@ -576,6 +578,8 @@ async function runStatus(flags) {
     if (Array.isArray(hub.listen) && hub.listen.length > 0) {
       emit(`  Listen    : ${hub.listen.map((a) => plainLine(String(a), 64)).join(", ")} (port ${snapshot.port ?? HUB_PORT})`);
     }
+    emit(`  Agents    : ${peers.length === 0 ? "none connected yet (open an agent app in any repo)" : peers.length}`);
+    for (const t of peers) emit(`    - ${plainLine(String(t.name), 48)}${t.workspaceLabel ? ` [${plainLine(String(t.workspaceLabel), 40)}]` : ""}`);
     for (const t of threads || []) {
       const paused = t.held > 0 ? ", 1 held" : t.stopped !== null ? ", stopped" : "";
       emit(`    ${plainLine(String(t.pair?.[0]), 40)} ↔ ${plainLine(String(t.pair?.[1]), 40)}: ${t.count} message(s), ${t.sinceOwner} since owner spoke${paused}`);
@@ -594,8 +598,8 @@ async function runStatus(flags) {
     }
   }
   emit("");
-  emit("This card is the local view. From the terminal: omp-link peers, omp-link held, omp-link devices;");
-  emit("pairing and every write verb stay in the agent (/link create, /link accept, /link devices allow).");
+  if (upInfo?.ui?.url) emit(`Dashboard: ${upInfo.ui.url}`);
+  emit(`More: ${cliPrefix()} peers · ${cliPrefix()} held · ${cliPrefix()} devices · stop the room: ${cliPrefix()} down`);
   return readRpcCode(snapshot);
 }
 
@@ -2636,6 +2640,21 @@ async function runUpDetached({ room, stateDir, json, renderUpText }) {
  * can be reused, so where the platform lets us look, only a process that is recognisably a hub
  * counts. `notHub` reports a live pid that is something else, so `down` can refuse to signal it.
  */
+/** Commands that act on one room's state directory and follow `--room` / the running room. */
+const ROOM_VERBS = ["status", "peers", "held", "pairing", "devices", "release", "deny", "resume", "invite", "accept", "revoke", "send", "shared", "doctor"];
+
+/** Rooms with a live `up`/`serve` hub on this computer: [{ room, dir, pid }]. */
+function runningUpRooms() {
+  const base = join(homedir(), ".agentlinx", "rooms");
+  let names = [];
+  try { names = readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch {}
+  return names
+    .map((room) => ({ room, dir: join(base, room), ...runningHub(join(base, room)) }))
+    .filter((r) => r.pid > 0 && !r.notHub)
+    .map(({ room, dir, pid }) => ({ room, dir, pid }))
+    .sort((a, b) => a.room.localeCompare(b.room));
+}
+
 function runningHub(stateDir) {
   const pidFile = join(stateDir, "serve.pid");
   let pid = 0;
@@ -2809,6 +2828,36 @@ function mcpLauncher(harnessId, root) {
 
 const SKILL_NAMES = ["agentlinx-coordination", "agentlinx-setup"];
 
+/** Folders AgentLinx created in agent apps' config trees, so `uninstall` can take them back. */
+const CREATED_FILE = join(homedir(), ".agentlinx", "created.json");
+
+/** Create `dir` (recursively), recording every folder that did not exist before. */
+function mkdirTracked(dir, mode) {
+  const missing = [];
+  for (let d = resolve(dir); d !== dirname(d) && !existsSync(d); d = dirname(d)) missing.push(d);
+  mkdirSync(dir, { recursive: true, ...(mode ? { mode } : {}) });
+  if (missing.length === 0) return;
+  let known = [];
+  try { known = JSON.parse(readFileSync(CREATED_FILE, "utf8")).dirs ?? []; } catch {}
+  const dirs = [...new Set([...known, ...missing])];
+  try {
+    mkdirSync(dirname(CREATED_FILE), { recursive: true, mode: 0o700 });
+    writeFileSync(CREATED_FILE, `${JSON.stringify({ dirs }, null, 2)}\n`, { mode: 0o600 });
+  } catch {}
+}
+
+/** Remove the recorded folders that are empty now, deepest first. A folder with anything in it stays. */
+function removeCreatedDirs() {
+  let dirs = [];
+  try { dirs = JSON.parse(readFileSync(CREATED_FILE, "utf8")).dirs ?? []; } catch { return []; }
+  const removed = [];
+  for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
+    try { rmdirSync(d); removed.push(d); } catch {}
+  }
+  rmSync(CREATED_FILE, { force: true });
+  return removed;
+}
+
 /** Copy the AgentLinx skills from `root` into a skills directory. Returns the names installed. */
 function installSkills(skillsDir, root) {
   const installed = [];
@@ -2823,7 +2872,7 @@ function installSkills(skillsDir, root) {
         continue;
       }
     } catch {}
-    mkdirSync(skillsDir, { recursive: true });
+    mkdirTracked(skillsDir);
     cpSync(src, dst, { recursive: true, force: true });
     installed.push(name);
   }
@@ -2949,11 +2998,48 @@ function readJsonObject(file) {
 
 /** Write a JSON config atomically (0600), keeping a one-time copy of the original beside it. */
 function writeJsonConfig(file, doc) {
-  const dir = dirname(file);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirTracked(dirname(file), 0o700);
   if (existsSync(file) && !existsSync(`${file}${BACKUP_SUFFIX}`)) {
     try { cpSync(file, `${file}${BACKUP_SUFFIX}`); } catch {}
   }
+  writeJsonFile(file, doc);
+}
+
+const isEmptyServerTable = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+  && Object.keys(v).every((k) => k === "servers" && isEmptyServerTable(v.servers));
+
+/**
+ * Write a config after taking our entry out. Never makes a backup: one taken now would keep
+ * AgentLinx's own entry under the `.before-agentlinx` name. If what is left is what the file
+ * held before AgentLinx's first edit, the original is put back byte for byte; if AgentLinx
+ * created the file and nothing else is in it, the file is deleted.
+ */
+function writeJsonAfterRemoval(file, doc) {
+  const backup = `${file}${BACKUP_SUFFIX}`;
+  if (existsSync(backup)) {
+    let original = null;
+    try {
+      const raw = readFileSync(backup, "utf8");
+      original = raw.trim() === "" ? {} : JSON.parse(raw);
+    } catch {}
+    if (original && typeof original === "object") {
+      // The server table our first edit added to a file that had none.
+      for (const k of ["mcpServers", "mcp"]) if (!(k in original) && isEmptyServerTable(doc[k])) delete doc[k];
+      if (JSON.stringify(original) === JSON.stringify(doc)) {
+        renameSync(backup, file);
+        return;
+      }
+    }
+  } else if (Object.entries(doc).every(([k, v]) => k === "$schema" || ((k === "mcpServers" || k === "mcp") && isEmptyServerTable(v)))) {
+    rmSync(file, { force: true });
+    return;
+  }
+  writeJsonFile(file, doc);
+}
+
+function writeJsonFile(file, doc) {
+  const dir = dirname(file);
+  mkdirTracked(dir, 0o700);
   const tmp = `${file}.tmp.${randomBytes(6).toString("hex")}`;
   writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   try { chmodSync(tmp, 0o600); } catch {}
@@ -2976,7 +3062,7 @@ function editJsonApp(app, launcher, { remove = false } = {}) {
       if (!(MCP_ENTRY in table)) return "absent";
       delete table[MCP_ENTRY];
       doc.mcp = mcp;
-      writeJsonConfig(app.file, doc);
+      writeJsonAfterRemoval(app.file, doc);
       return "done";
     }
     const entry = nested
@@ -2995,7 +3081,7 @@ function editJsonApp(app, launcher, { remove = false } = {}) {
     if (!(MCP_ENTRY in servers)) return "absent";
     delete servers[MCP_ENTRY];
     doc.mcpServers = servers;
-    writeJsonConfig(app.file, doc);
+    writeJsonAfterRemoval(app.file, doc);
     return "done";
   }
   if (sameLauncher(servers[MCP_ENTRY], launcher)) return "already";
@@ -3129,10 +3215,20 @@ function renderConnect(report) {
     return lines;
   }
   const mark = { done: "added  ", already: "ok     ", native: "native ", manual: "manual ", failed: "FAILED " };
+  const home = homedir();
+  const tilde = (text) => String(text).split(home + "/").join("~/");
   for (const a of report.applied) {
     const label = report.detected.find((h) => h.id === a.id)?.label ?? a.id;
-    lines.push(`  ${mark[a.status] ?? a.status} ${label.padEnd(20)} ${a.detail}`);
-    if (a.skills && a.skills.length > 0 && a.status === "done") lines.push(`         ${"".padEnd(20)} skills: ${a.skills.join(", ")}`);
+    lines.push(`  ${mark[a.status] ?? a.status} ${label.padEnd(20)} ${tilde(a.detail)}`);
+    if (a.skills && a.skills.length > 0 && a.status === "done") {
+      // "name → dir" entries, one line per folder: "skills → ~/.claude/skills (agentlinx-setup, …)".
+      const byDir = new Map();
+      for (const entry of a.skills) {
+        const [name, dir] = String(entry).split(" → ");
+        byDir.set(dir, [...(byDir.get(dir) ?? []), name]);
+      }
+      for (const [dir, names] of byDir) lines.push(`         ${"".padEnd(20)} skills → ${tilde(dir)} (${names.sort().join(", ")})`);
+    }
     if (a.note) lines.push(`         ${"".padEnd(20)} ${a.note}`);
     if (a.skillsError) lines.push(`         ${"".padEnd(20)} skills not installed: ${a.skillsError}`);
   }
@@ -3247,7 +3343,7 @@ async function runUninstall(flags) {
   emit(`This removes AgentLinx from: ${wired.map((a) => a.label).join(", ") || "no agent app found"}.`);
   emit(purge
     ? `--purge: it also deletes ${agentlinxHome} (device keys, pinned computers, room transcripts) and ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")}.`
-    : `Device keys and room transcripts in ${join(agentlinxHome, "rooms")} stay (add --purge to delete them too).`);
+    : `AgentLinx's own data stays: device keys and room transcripts in ${agentlinxHome}, the room list in ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")} (add --purge to delete them too).`);
   const ok = await confirm("Uninstall?", flags);
   if (!ok) {
     emit(flags.noInput === true || !process.stdin.isTTY ? "Nothing was changed (no terminal to confirm; pass --yes)." : "Nothing was changed.");
@@ -3281,13 +3377,14 @@ async function runUninstall(flags) {
       stopped.push(dir);
     } catch {}
   }
+  const removedDirs = removeCreatedDirs();
   rmSync(APP_HOME, { recursive: true, force: true });
   if (purge) {
     rmSync(agentlinxHome, { recursive: true, force: true });
     rmSync(join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx"), { recursive: true, force: true });
   }
   if (flags.json === true) {
-    emitJson({ ok: !results.some((r) => r.mcp === "failed"), apps: results, stoppedRooms: stopped, purged: purge });
+    emitJson({ ok: !results.some((r) => r.mcp === "failed"), apps: results, stoppedRooms: stopped, removedDirs, purged: purge });
   } else {
     for (const r of results) {
       const what = { done: "removed", absent: "was not set", manual: `remove it by hand (${r.error ?? "its command is not on PATH"})`, failed: `FAILED: ${r.error}` }[r.mcp] ?? r.mcp;
@@ -3346,6 +3443,20 @@ if (head === "mcp" && argv[0] === "mcp") {
     }
     process.env.AGENTLINX_DIR = dir;
     delete process.env.OMP_DIR;
+  }
+
+  // Without --room, the room verbs mean the room `up` is running on this computer: its state
+  // (device key, pins, serve.pid) lives in ~/.agentlinx/rooms/<room>, not in the legacy root.
+  // With two or more running, nothing is guessed: `revoke` or `deny` on the wrong room is worse
+  // than one more word to type.
+  if (typeof flags.room !== "string" && !process.env.AGENTLINX_DIR && !process.env.OMP_DIR && ROOM_VERBS.includes(command)) {
+    const running = runningUpRooms();
+    if (running.length === 1) {
+      process.env.AGENTLINX_DIR = running[0].dir;
+    } else if (running.length > 1) {
+      console.error(`Rooms running on this computer: ${running.map((r) => r.room).join(", ")}. Say which one: ${cliPrefix()} ${command} --room <name>`);
+      process.exit(EXIT.USAGE);
+    }
   }
 
   switch (command) {

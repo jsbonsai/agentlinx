@@ -233,11 +233,17 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
     // A second sibling of the hub's own device whose terminal name is exactly what an
     // in-flight `omp-link` poll uses; it must never surface in another invocation's roster.
     const clipper = new LinkNode({ port: 0, customOmpDir: serveDir, terminalName: `omp-link-cli-${process.pid}` });
+    // An agent on the hub's own computer: also a local sibling (same device key), but a peer.
+    // Hiding it made `peers` and `status` show no agents on the computer that runs `up`, and
+    // agents read the flag as "may disconnect".
+    const localAgent = new LinkNode({ port: 0, customOmpDir: serveDir, terminalName: "claude-web" });
     try {
       const imposterOutcome = await imposter.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
       assert.strictEqual(imposterOutcome.state, "authenticated");
       const clipperOutcome = await clipper.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
       assert.strictEqual(clipperOutcome.state, "authenticated");
+      const localOutcome = await localAgent.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
+      assert.strictEqual(localOutcome.state, "authenticated");
 
       const res = await runCli(serveDir, ["peers", "--json"]);
       assert.strictEqual(res.code, 0, res.stderr);
@@ -248,7 +254,7 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
       const names = doc.peers.map((t) => t.name);
       assert.ok(names.includes("omp-link-cli-999"), `a CLI-named outsider must stay listed: ${JSON.stringify(doc.peers)}`);
       assert.ok(!names.includes(`omp-link-cli-${process.pid}`), "the local-sibling poll must be filtered");
-      assert.deepStrictEqual([...names].sort(), ["joiner", "mute", "omp-link-cli-999"]);
+      assert.deepStrictEqual([...names].sort(), ["claude-web", "joiner", "mute", "omp-link-cli-999"]);
       const joinerPeer = doc.peers.find((t) => t.name === "joiner");
       assert.strictEqual(joinerPeer.principalId, joinerIdentity.principalId);
       // No listed descriptor carries the field at all: the hub sets it only for local
@@ -257,6 +263,7 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
       assert.ok(doc.peers.every((t) => t.isSelf !== true));
     } finally {
       try { await clipper.stop(); } catch {}
+      try { await localAgent.stop(); } catch {}
       try { await imposter.stop(); } catch {}
       // Leave the paired store as the suite found it: later devices tests expect exactly two.
       removePairedDevice(imposterIdentity.principalId, serveDir);

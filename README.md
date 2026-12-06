@@ -66,7 +66,8 @@ Two things worth knowing on day one:
   part is the name the host stored at join (`--name`, default its hostname) and cannot be
   changed from the joining side.
 - **`--room <label>`** on `status`, `peers`, `held`, `release`, `devices`, `invite` and friends
-  points the command at that room without setting `AGENTLINX_DIR`.
+  points the command at that room without setting `AGENTLINX_DIR`. Without it they act on the
+  room `up` is running on this computer; with two or more running they ask which one.
 
 ### Team file (`.agentlinx.json`)
 

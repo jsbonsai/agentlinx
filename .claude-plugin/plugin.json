@@ -15,5 +15,15 @@
     "tailscale",
     "mtls"
   ],
-  "mcpServers": "./.mcp.json"
+  "mcpServers": {
+    "agentlinx": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/agentlinx-mcp.mjs",
+        "--rooms",
+        "--harness",
+        "claude"
+      ]
+    }
+  }
 }

@@ -27,7 +27,6 @@
   },
   "files": [
     ".claude-plugin",
-    ".mcp.json",
     "AGENT.md",
     "CHANGELOG.md",
     "LICENSE",

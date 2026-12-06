@@ -70,15 +70,34 @@ describe("one command: up", () => {
       // The next call attaches: no restart, and no waiting out a retry backoff.
       const after = await agent.callTool("link_list", {});
       assert.match(text(after), /claude-web \(this agent\)/, text(after));
+      // The room host's own row is labelled so agents do not send it work, and nothing on the
+      // host's computer is marked ephemeral (agents read that as "may not reply").
+      assert.match(text(after), /-hub \(room host, not an agent/, text(after));
+      const terms = after.result?.structuredContent?.terminals ?? [];
+      assert.ok(terms.some((t) => t.roomHost === true), JSON.stringify(terms));
+      assert.ok(terms.every((t) => !("ephemeral" in t)), JSON.stringify(terms));
+
+      // The terminal commands a person runs next to `up` find that room by themselves (no --room,
+      // no AGENTLINX_DIR) and show the agent in it, even on a port other than the default.
+      const peers = await runCli(["peers", "--json"], env);
+      assert.strictEqual(peers.status, 0, peers.stdout + peers.stderr);
+      const peersDoc = JSON.parse(peers.stdout);
+      assert.strictEqual(peersDoc.connected, true, peers.stdout);
+      assert.ok(peersDoc.peers.some((t) => t.name === "claude-web"), peers.stdout);
+      const status = await runCli(["status"], env);
+      assert.match(status.stdout, /^AgentLinx v/m, status.stdout + status.stderr);
+      assert.match(status.stdout, /Room\s+: "lab"/, status.stdout);
+      assert.match(status.stdout, /- claude-web/, status.stdout);
+      assert.doesNotMatch(status.stdout + status.stderr, /omp-link/, "no old product name in what a person reads");
 
       // The connection reports the key exchange it negotiated, read from the live socket.
-      const status = await agent.callTool("link_status", {});
-      const view = status.result?.structuredContent?.rooms?.[0];
-      assert.ok(view && typeof view.keyExchange === "string", text(status));
+      const linkStatus = await agent.callTool("link_status", {});
+      const view = linkStatus.result?.structuredContent?.rooms?.[0];
+      assert.ok(view && typeof view.keyExchange === "string", text(linkStatus));
       if (getPreferredEcdhCurve() === HYBRID_PQ_ECDH_CURVES) {
         assert.strictEqual(view.keyExchange, "X25519MLKEM768");
         assert.strictEqual(view.postQuantum, true);
-        assert.match(text(status), /post-quantum key exchange \(X25519MLKEM768\)/);
+        assert.match(text(linkStatus), /post-quantum key exchange \(X25519MLKEM768\)/);
       }
     } finally {
       await agent?.close().catch(() => {});
@@ -97,14 +116,20 @@ describe("one command: up", () => {
       fs.mkdirSync(opencodeDir, { recursive: true });
       fs.mkdirSync(path.join(home, ".omp", "agent"), { recursive: true });
       fs.mkdirSync(path.join(home, ".claude"));
+      // Claude Desktop installed but never configured: AgentLinx creates its config file.
+      const desktopFile = path.join(home, ".config", "Claude", "claude_desktop_config.json");
+      fs.mkdirSync(path.dirname(desktopFile), { recursive: true });
       const geminiFile = path.join(geminiDir, "mcp_config.json");
       const opencodeFile = path.join(opencodeDir, "opencode.json");
-      fs.writeFileSync(geminiFile, JSON.stringify({ mcpServers: { theirs: { command: "x" } } }));
+      const geminiOriginal = JSON.stringify({ mcpServers: { theirs: { command: "x" } } });
+      fs.writeFileSync(geminiFile, geminiOriginal);
       fs.writeFileSync(opencodeFile, JSON.stringify({ theme: "dark", mcp: { theirs: { type: "local", command: ["y"] } } }));
       const run = (args) => JSON.parse(execFileSync(process.execPath, [AGENTLINX_BIN, ...args, "--json"], { env, encoding: "utf8" }));
 
       const first = run(["connect", "--apply"]);
       const byId = Object.fromEntries(first.applied.map((a) => [a.id, a]));
+      assert.strictEqual(byId["claude-desktop"].status, "done");
+      assert.ok(fs.existsSync(desktopFile));
       assert.strictEqual(byId.antigravity.status, "done");
       assert.strictEqual(byId.opencode.status, "done");
       assert.strictEqual(byId.omp.status, "done");
@@ -146,11 +171,40 @@ describe("one command: up", () => {
 
       const gone = run(["uninstall", "--yes"]);
       assert.strictEqual(gone.ok, true);
-      const geminiAfter = JSON.parse(fs.readFileSync(geminiFile, "utf8"));
-      assert.deepStrictEqual(geminiAfter.mcpServers, { theirs: { command: "x" } }, "only our entry is removed");
+      // Nothing else changed, so the original comes back byte for byte and the backup goes.
+      assert.strictEqual(fs.readFileSync(geminiFile, "utf8"), geminiOriginal, "only our entry is removed");
+      assert.ok(!fs.existsSync(`${geminiFile}.before-agentlinx`), "no backup left behind once the original is restored");
+      // A file AgentLinx created is deleted, and removal never writes a "before" backup that
+      // would hold AgentLinx's own entry.
+      assert.ok(!fs.existsSync(desktopFile), "the config AgentLinx created is gone");
+      assert.ok(!fs.existsSync(`${desktopFile}.before-agentlinx`));
       assert.ok(!("agentlinx" in JSON.parse(fs.readFileSync(opencodeFile, "utf8")).mcp));
       assert.ok(!fs.existsSync(path.join(home, ".agents", "skills", "agentlinx-setup")));
+      // Folders AgentLinx created are gone once empty; folders that were there before stay.
+      assert.ok(!fs.existsSync(path.join(home, ".agents")), "~/.agents was created by AgentLinx and is empty again");
+      assert.ok(!fs.existsSync(path.join(geminiDir, "skills")));
+      assert.ok(fs.existsSync(geminiDir), "the app's own config folder stays");
+      assert.ok(fs.existsSync(path.join(home, ".claude")), "a folder that existed before stays");
     } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("with two rooms running, a room command asks which one instead of guessing", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-two-rooms-"));
+    const env = homeEnv(home);
+    try {
+      for (const room of ["lab", "ops"]) {
+        const up = await runCli(["up", "--room", room, "--detach", "--no-connect", "--port", "0", "--mcp-port", "0"], env);
+        assert.strictEqual(up.status, 0, up.stdout + up.stderr);
+      }
+      const revoke = await runCli(["revoke", "someone"], env);
+      assert.strictEqual(revoke.status, 2, revoke.stdout + revoke.stderr);
+      assert.match(revoke.stderr, /Rooms running on this computer: lab, ops\. Say which one: .* revoke --room <name>/);
+      const peers = await runCli(["peers", "--room", "ops", "--json"], env);
+      assert.strictEqual(JSON.parse(peers.stdout).connected, true, peers.stdout + peers.stderr);
+    } finally {
+      for (const room of ["lab", "ops"]) await runCli(["down", "--room", room], env);
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

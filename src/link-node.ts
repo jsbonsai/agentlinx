@@ -1636,7 +1636,7 @@ export class LinkNode {
           hubNonce: crypto.randomBytes(32).toString("hex"),
           requiresPairing: false,
           host: os.hostname(),
-          terminals: this.getConnectedTerminalsList(),
+          terminals: this.helloTerminals(ctx),
         } as ServerHelloMsg);
 
         setConnectionPhase(ctx, "authenticated");
@@ -1672,7 +1672,7 @@ export class LinkNode {
         hubNonce: crypto.randomBytes(32).toString("hex"),
         requiresPairing: false,
         host: os.hostname(),
-        terminals: this.getConnectedTerminalsList(),
+        terminals: this.helloTerminals(ctx),
       } as ServerHelloMsg);
       setConnectionPhase(ctx, "authenticated");
       this.broadcastTerminalList();
@@ -1695,7 +1695,7 @@ export class LinkNode {
         hubNonce: crypto.randomBytes(32).toString("hex"),
         requiresPairing: false,
         host: os.hostname(),
-        terminals: this.getConnectedTerminalsList(),
+        terminals: this.helloTerminals(ctx),
       } as ServerHelloMsg);
 
       setConnectionPhase(ctx, "authenticated");
@@ -1816,7 +1816,7 @@ export class LinkNode {
           hubFingerprint: this.identity.fingerprint,
           hubNonce: crypto.randomBytes(32).toString("hex"),
           requiresPairing: false,
-          terminals: this.getConnectedTerminalsList(),
+          terminals: this.helloTerminals(ctx),
         } as ServerHelloMsg);
 
         setConnectionPhase(ctx, "authenticated");
@@ -5117,6 +5117,28 @@ export class LinkNode {
    * Authoritative membership. On a hub this is built from live connections; on a client it is
    * whatever the hub last published, because a client has no inbound connections of its own.
    */
+  /**
+   * The roster a `server_hello` carries. The connection being admitted is not authenticated yet
+   * when its hello is built, so the plain list leaves it out, and the client learned the name the
+   * hub routes it by (`<device>.<label>`, or an `@<hex>` collision suffix) only from the next
+   * frame: a status read in between reported the name it asked for, which on the host can be a
+   * different agent's name. Its own row goes in here, exactly as the next roster frame lists it;
+   * clients already find themselves in rosters by `agentInstanceId`.
+   */
+  private helloTerminals(ctx: ConnectionContext): TerminalDescriptor[] {
+    const list = this.getConnectedTerminalsList();
+    if (ctx.agentInstanceId && typeof ctx.displayName === "string" && ctx.displayName.length > 0
+      && !list.some((t) => t.agentInstanceId === ctx.agentInstanceId)) {
+      list.push({
+        principalId: ctx.principalId || "unknown",
+        agentInstanceId: ctx.agentInstanceId,
+        name: ctx.displayName,
+        workspaceLabel: ctx.workspaceLabel,
+      });
+    }
+    return list;
+  }
+
   public getConnectedTerminalsList(): TerminalDescriptor[] {
     const self: TerminalDescriptor = {
       principalId: this.identity.principalId,
@@ -5133,18 +5155,20 @@ export class LinkNode {
     const res: TerminalDescriptor[] = [self];
     for (const [, ctx] of this.hubConnections) {
       if (ctx.phase !== "authenticated") continue;
-      // Ephemerality is a verdict about the connection, never about its name: only a verified
-      // local sibling (this device's own principal, the check that admits full permissions)
-      // is hidden from the CLI peer list, so no paired device can hide itself by choosing a
-      // `omp-link-cli-…` name. Set the field only when true so other terminals' wire
-      // descriptors do not change.
-      const isLocalSibling = ctx.principalId === this.identity.principalId;
+      // Ephemeral marks this device's own short-lived CLI poll (`agentlinx status`/`peers`),
+      // which is not a peer. It needs BOTH a verified local sibling (this device's own principal,
+      // the check that admits full permissions) AND the CLI poll's name: a paired device cannot
+      // hide itself by choosing an `omp-link-cli-…` name, and an agent running on the hub's own
+      // computer (also a local sibling) stays a peer that every agent and the CLI can see. Set
+      // the field only when true so other terminals' wire descriptors do not change.
+      const isCliPoll = ctx.principalId === this.identity.principalId
+        && typeof ctx.displayName === "string" && ctx.displayName.startsWith("omp-link-cli-");
       res.push({
         principalId: ctx.principalId || "unknown",
         agentInstanceId: ctx.agentInstanceId || "unknown",
         name: ctx.displayName,
         workspaceLabel: ctx.workspaceLabel,
-        ...(isLocalSibling ? { ephemeral: true } : {}),
+        ...(isCliPoll ? { ephemeral: true } : {}),
       });
     }
     return res;

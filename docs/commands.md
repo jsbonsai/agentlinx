@@ -259,11 +259,13 @@ From a terminal, `omp-link peers [--json]` asks the **local** hub for the same r
 RPC (S5a snapshot `omp-link.peers`). It is a sibling ask: a non-sibling caller is refused
 and the refusal is audited, exactly like the `thread_*` owner actions. The snapshot lists
 names, workspaces and principals; `--json` also carries `schema`, `schemaVersion`, `ts`,
-`connected`, `ok`, `reason` and `error`. Connections whose verified principal is the hub's
-own device (the CLI's own `omp-link-cli-<pid>` polls) are marked ephemeral by the hub and
-never listed, so an in-flight `omp-link` invocation on the same machine does not show up as
-a peer — but a different device that *chooses* a `omp-link-cli-…` name stays visible, so
-nothing can hide itself by its name. With no usable hub it prints
+`connected`, `ok`, `reason` and `error`. Only the CLI's own polls are marked ephemeral by the
+hub and left out: a connection whose verified principal is the hub's own device *and* whose
+name is `omp-link-cli-<pid>`. An in-flight `agentlinx` invocation on the same machine does not
+show up as a peer, while agents on the hub's computer are listed like any other. A different
+device that *chooses* a `omp-link-cli-…` name stays visible, so nothing can hide itself by its
+name. The hub's own row (`<host>-hub`) is listed and, in `link_list`, labelled as the room
+host: messages from the person running the room come from it. With no usable hub it prints
 `{connected:false, ok:false, reason:"no-hub", error}` and exits `3` — never a silent
 empty roster.
 

@@ -24,6 +24,8 @@
 // named export is a hard startup crash on the older Node this must still print advice on.
 import * as nodeModule from "node:module";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { EXIT } from "../src/command-registry.mjs";
 
@@ -89,6 +91,46 @@ export async function load(url, context, nextLoad) {
 /** This package's root as a file: URL prefix, for the load hook's scope check. */
 const PACKAGE_ROOT_URL = new URL("../", import.meta.url).href;
 
+/**
+ * The same two hooks, in this thread, through `module.registerHooks` (Node 22.15+, 23.5+).
+ * Node 26 deprecates `module.register` (DEP0205) and prints that warning on every start, which
+ * lands in the middle of `up`'s output and in every agent app's MCP log. Returns false where
+ * `registerHooks` does not exist, and the caller falls back to `register`.
+ */
+function registerHooksInThread() {
+  if (typeof nodeModule.registerHooks !== "function") return false;
+  // Same rule as the off-thread hook: drop only the stripper's one "experimental" notice.
+  const emitWarning = process.emitWarning;
+  process.emitWarning = function (warning, ...rest) {
+    const text = typeof warning === "string" ? warning : (warning && warning.message) || "";
+    if (text.includes("stripTypeScriptTypes")) return;
+    return emitWarning.call(process, warning, ...rest);
+  };
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (err) {
+        if (specifier.startsWith(".") && specifier.endsWith(".js")) return nextResolve(specifier.slice(0, -3) + ".ts", context);
+        throw err;
+      }
+    },
+    load(url, context, nextLoad) {
+      if (
+        url.startsWith(PACKAGE_ROOT_URL)
+        && url.endsWith(".ts")
+        && url.includes("/node_modules/")
+        && typeof nodeModule.stripTypeScriptTypes === "function"
+      ) {
+        const source = readFileSync(fileURLToPath(url), "utf8");
+        return { format: "module", shortCircuit: true, source: nodeModule.stripTypeScriptTypes(source, { mode: "strip" }) };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  return true;
+}
+
 /** Set on the child of a re-exec, so a runtime that still cannot strip types cannot loop. */
 export const RESTRIP_MARKER = "OMP_LINK_MCP_RESTRIPPED";
 
@@ -142,8 +184,10 @@ export async function loadTypeScript(moduleUrl, program) {
 
   if (process.features.typescript) {
     try {
-      if (typeof nodeModule.register !== "function") throw new Error("node:module.register is unavailable");
-      nodeModule.register(JS_TO_TS_HOOK, { data: { packageRoot: PACKAGE_ROOT_URL } });
+      if (!registerHooksInThread()) {
+        if (typeof nodeModule.register !== "function") throw new Error("node:module.register is unavailable");
+        nodeModule.register(JS_TO_TS_HOOK, { data: { packageRoot: PACKAGE_ROOT_URL } });
+      }
       return await import(moduleUrl);
     } catch (err) {
       // The loader worked and the sources parsed; something they import is simply not installed.
