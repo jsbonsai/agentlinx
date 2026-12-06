@@ -106,6 +106,14 @@ Need: <the specific thing, and from whom: a teammate or the user>
 3. If the task asks for something the user must approve, reply `BLOCKED` naming the user.
 4. Questions go to the teammate your team file names under `escalate`, or to the lead.
 
+## Calling the tools
+
+- `link_send`: `to` (a name exactly as `link_list` shows it, or `*`) and `message`.
+- `link_wait`: optional `timeoutSec` (1-50 seconds; call it again to keep waiting) and `from`.
+- `link_exec`: `to` and `action`; `link_send_file`: `to` and `filePath`.
+- Some apps show MCP tools as shell commands: there the name is the full one, for example
+  `mcp__agentlinx_link_send -j '{"to":"codex-api","message":"..."}'`, never a bare `link_send`.
+
 ## More than one room
 
 Pass `room` on every call when you are in two or more. Leave it off `link_wait` to listen

@@ -819,11 +819,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     {
       name: "link_send",
       title: "Link Send",
-      description: "Send a message to one other Pi terminal on the link mesh, or to every peer with '*'.",
+      description: "Send a message to one other agent in the room, or to every agent with '*'.",
       inputSchema: {
         type: "object",
         properties: {
-          to: { type: "string", description: "Target terminal name, or '*' to broadcast" },
+          to: { type: "string", description: "Name of the agent to send to, exactly as link_list shows it, or '*' for every agent" },
           message: { type: "string", description: "Message content" },
         },
         required: ["to", "message"],
@@ -919,7 +919,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       inputSchema: {
         type: "object",
         properties: {
-          to: { type: "string", description: "Target terminal name" },
+          to: { type: "string", description: "Name of the agent, exactly as link_list shows it" },
           action: { type: "string", enum: [...EXEC_ACTIONS] },
           command: { type: "string", description: "Shell command for 'exec' (requires active execution grant)" },
           filePath: { type: "string", description: "Path for 'read_file' or 'list_dir'" },
@@ -961,7 +961,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       inputSchema: {
         type: "object",
         properties: {
-          to: { type: "string", description: "Target terminal name" },
+          to: { type: "string", description: "Name of the agent, exactly as link_list shows it" },
           filePath: { type: "string", description: "Path of file to send" },
         },
         required: ["to", "filePath"],

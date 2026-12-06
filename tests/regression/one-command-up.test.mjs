@@ -63,6 +63,12 @@ describe("one command: up", () => {
       await agent.handshake();
       const before = await agent.callTool("link_list", {});
       assert.match(text(before), /agentlinx up/, "the tool says what starts the room");
+      // Its tools are advertised in full although no room exists yet: clients read tools/list
+      // once, so a link_send without `to` and `message` would stay that way all session.
+      const listed = (await agent.request("tools/list", {})).result?.tools ?? [];
+      const send = listed.find((t) => t.name === "link_send");
+      assert.deepStrictEqual(send?.inputSchema?.required, ["to", "message"], JSON.stringify(send));
+      assert.ok(send.inputSchema.properties.to && send.inputSchema.properties.message);
 
       const up = await runCli(["up", "--detach", "--no-connect", "--port", "0", "--mcp-port", "0"], env);
       assert.strictEqual(up.status, 0, up.stderr);
@@ -103,6 +109,29 @@ describe("one command: up", () => {
       await agent?.close().catch(() => {});
       await runCli(["down"], env);
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the multi-room server's stand-in tool definitions match the room server's own", async () => {
+    const { PASS_THROUGH_DEFINITIONS } = await import("../../src/multi/pass-through-tools.js");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-defs-"));
+    let child = null;
+    try {
+      child = new McpChild(null, ["mcp"], { bin: AGENTLINX_BIN, cwd: home, env: homeEnv(home) });
+      await child.handshake();
+      const tools = (await child.request("tools/list", {})).result?.tools ?? [];
+      for (const [name, def] of Object.entries(PASS_THROUGH_DEFINITIONS)) {
+        const live = tools.find((t) => t.name === name);
+        assert.ok(live, `${name} is a room-server tool`);
+        assert.deepStrictEqual(
+          { title: def.title, description: def.description, inputSchema: def.inputSchema, annotations: def.annotations },
+          { title: live.title, description: live.description, inputSchema: live.inputSchema, annotations: live.annotations },
+          `${name}: update src/multi/pass-through-tools.ts from the room server's tools/list`,
+        );
+      }
+    } finally {
+      await child?.close().catch(() => {});
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

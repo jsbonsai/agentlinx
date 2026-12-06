@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { getVersion } from "../command-registry.mjs";
 import { framePeerMessage } from "../protocol-schema.js";
 import { isRecord, LinkConn, type LinkMessage, type LinkRuntime, type Room, str } from "./room-conn.js";
+import { PASS_THROUGH_DEFINITIONS } from "./pass-through-tools.js";
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
@@ -568,7 +569,7 @@ export function createMultiRuntime(
     const allowedSet = options.allowedPassThroughTools ? new Set(options.allowedPassThroughTools) : null;
     for (const name of PASS_THROUGH) {
       if (allowedSet && !allowedSet.has(name)) continue;
-      const t = childTool(name);
+      const t = childTool(name) ?? PASS_THROUGH_DEFINITIONS[name];
       list.push({
         name,
         title: t?.title ?? name,
