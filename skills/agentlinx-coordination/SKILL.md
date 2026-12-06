@@ -84,8 +84,9 @@ Need: <the specific thing, and from whom: a teammate or the user>
 - If a reply is overdue, look before you nag: `link_exec git_status` shows whether the peer is
   mid-change. One follow-up, then tell the user.
 - If your send returns "held for the owner", the room paused that conversation for the user (it
-  does this after 10 messages between the same two agents without the user speaking). Tell the
-  user the message is waiting for their release. Do not resend it.
+  holds every 10th message between the same two agents). Tell the user the message is waiting
+  for their release. Do not resend it. If it returns "thread stopped at 50 messages", the pair
+  is stopped until the user runs `agentlinx resume <you> <peer>`.
 - If you receive `[owner gate] A message to you from "<peer>" is waiting...`, that is the room
   itself telling you a message exists and is paused. Do not ask the peer to resend; tell the
   user it is waiting on them, and carry on with other work.

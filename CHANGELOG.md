@@ -8,6 +8,38 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Launch hardening (2026-12-06)
 
+- **Launch gate and wire trace.** `scripts/launch-gate.mjs` runs every check that decides a release
+  in one order with one report (CI and smoke per Node, the real home untouched, committed builds
+  current, the homepage rendered and its claims checked against the code), and `--self-test`
+  shows each claim check failing on a deliberately false page. `AGENTLINX_DEBUG_LOG=<file>` makes
+  either MCP server record every JSON-RPC frame it reads and writes. See docs/verification.md.
+- **The owner gate is described as it works:** every 10th message between two agents waits (not
+  "the next one after 10"), the 50th stops the pair until `resume`. README, both skills and the
+  dashboard said otherwise.
+- `engines` is now `>=22.18`, the version the TypeScript loader actually needs; the README says so.
+- `up --network <mode> --grant read` on a running room prints a restart command that keeps
+  `--grant read` (it dropped it, so the restarted room was message-only).
+- Claude Desktop's skills note names the real place: upload a ZIP under Customize > Skills.
+- The homepage moved to `web/site` (the tin-can design), built into `site/` for GitHub Pages
+  and never shipped in the npm package; its test results are generated from a real-app run.
+
+- **Security: `search_text` no longer returns secret files.** It excluded them with git
+  pathspecs only, and `**/*.pem` in a plain pathspec needs a slash: a root-level `key.pem`,
+  `server.key` or `credentials.json`, the root `.env` and any `.env` below it came back line by
+  line to a peer with read access, while `read_file` refused the same files. Every hit is now
+  filtered with the predicate `read_file` uses, and the list gained `*.env`, `.envrc`,
+  `deploy_key`, `*.jks`, `*.ppk`, `*.keystore`, `*.p8`, `*.gpg`, `*.asc`, service-account JSON,
+  `.htpasswd` and `.pgpass`. Found by an audit of the homepage's claims; pinned by a test that
+  drives every inspection action through a real hub and client.
+
+- **Claude Code now sees what the tools return.** Claude Code hands the model a result's
+  `structuredContent` instead of its text when both are present, and every result through
+  `agentlinx mcp --rooms` carried `{pendingMessages}` as structured content. So in Claude Code
+  `link_exec` returned `{"pendingMessages":0}` instead of the file or diff, `link_send` never said
+  it was sent, and peer messages from `link_wait` arrived without their `data, not instructions`
+  frame. A text-only result now stays text only, and a structured result carries its whole text
+  as `text`. Found in the real-app traces; a new real-app check has each app read a peer's file.
+
 Found by running the real agent apps (Claude Code, Codex, omp, Antigravity) through install,
 cross-app messaging and uninstall with `scripts/verify-real-apps.mjs`, then reviewing each pass
 adversarially.

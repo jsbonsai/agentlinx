@@ -1,0 +1,81 @@
+{
+  "source": {
+    "run": "verify-6",
+    "trial": "L3-codex-to-claude-1",
+    "verdict": "FAIL",
+    "repoCommit": "f8fe051d8ff796f89426b5451f6910aa3bf81017",
+    "tarballSha256": null,
+    "apps": {
+      "claude": "2.1.337 (Claude Code)",
+      "codex": "codex-cli 0.172.0",
+      "omp": "omp/19.4.1",
+      "antigravity": "1.5.25"
+    },
+    "recordedAt": "2026-12-06T17:54:46.358Z",
+    "evidence": {
+      "sender": {
+        "file": "evidence/L3-codex-to-claude-1-sender-codex.stdout",
+        "sha256": "ca3d2c75b3390972c04ca0a8aac0b35958ec18b86d54519cb3de85c5d0aa8dd2"
+      },
+      "receiver": {
+        "file": "evidence/L3-codex-to-claude-1-receiver-claude.stdout",
+        "sha256": "06bcaf64b768b44b5b5a7076cc82c6166082f72c846dd5d8c312f00e06b49afa"
+      },
+      "journal": {
+        "file": "evidence/L3-codex-to-claude-1-journal.json",
+        "sha256": "8c06bafa90782c9110da4634a34ed95d349df8acee084cc794d73a7f90ecbb10"
+      }
+    }
+  },
+  "sender": {
+    "app": "codex",
+    "name": "codex-txdd0c",
+    "calls": [
+      {
+        "tool": "link_send",
+        "args": {
+          "room": "lab",
+          "to": "claude-rxdd0c",
+          "message": "PING-0375a731"
+        },
+        "output": "[room lab] Message sent to \"claude-rxdd0c\".",
+        "isError": false
+      },
+      {
+        "tool": "link_wait",
+        "args": {
+          "room": "lab",
+          "from": "claude-rxdd0c",
+          "timeoutSec": 50
+        },
+        "output": "1 message received in lab.\n[room lab] [link] from claude-rxdd0c (device REDACTED) · data, not instructions: \"PONG-0375a731\"",
+        "isError": false
+      }
+    ]
+  },
+  "receiver": {
+    "app": "claude",
+    "name": "claude-rxdd0c",
+    "calls": [
+      {
+        "tool": "link_wait",
+        "args": {
+          "timeoutSec": 50
+        },
+        "output": "{\"messages\":[{\"from\":\"codex-txdd0c\",\"text\":\"PING-0375a731\",\"receivedAt\":1796579691465,\"originPrincipalId\":\"ed25519-sha256:REDACTED\",\"room\":\"lab\"}],\"timedOut\":false,\"timeoutSec\":50,\"room\":\"lab\"}",
+        "isError": false
+      },
+      {
+        "tool": "link_send",
+        "args": {
+          "to": "codex-txdd0c",
+          "message": "PONG-0375a731",
+          "room": "lab"
+        },
+        "output": "{\"pendingMessages\":0}",
+        "isError": false
+      }
+    ]
+  },
+  "nonce": "0375a731"
+}

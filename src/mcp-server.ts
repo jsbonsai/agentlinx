@@ -49,6 +49,7 @@ import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus, localHubProbePort 
 import { LinkNode } from "./link-node.js";
 import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 import { isPostQuantumKeyExchange } from "./tls.js";
+import { createWireTrace } from "./wire-trace.js";
 
 // Push-event contract with the multi-room parent (`src/multi/room-conn.ts` imports these).
 export const EVENTS_CAPABILITY = "agentlinxEvents";
@@ -270,6 +271,7 @@ const EXEC_ACTIONS = [
 
 export function startMcpServer(options: McpServerOptions = {}): McpServerHandle {
   const writeStdout = claimStdout();
+  const trace = createWireTrace("agentlinx-mcp");
   const version = getVersion();
   const loaded = loadConfig(options.customOmpDir);
   // F15: the same resolver `LinkNode` uses. This server never binds a socket, so the mode only
@@ -576,9 +578,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
   /** Mirrors `textResult` in `index.ts`; `details` becomes MCP `structuredContent`. */
   function textResult(text: string, details?: Record<string, unknown>): ToolResult {
+    // Some clients hand the model structuredContent INSTEAD of the text when both are present
+    // (Claude Code does), so the structured form carries the whole text as well.
     return details === undefined
       ? { content: [{ type: "text", text }] }
-      : { content: [{ type: "text", text }], structuredContent: details };
+      : { content: [{ type: "text", text }], structuredContent: { ...details, text } };
   }
 
   function errorResult(text: string, details?: Record<string, unknown>): ToolResult {
@@ -609,10 +613,13 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     } else {
       content.push({ type: "text", text: note });
     }
+    // A text-only result stays text only (the note is in the text); a structured one gets the
+    // count and the final text, so a client that shows only the structured form misses nothing.
+    if (!result.structuredContent) return { ...result, content };
     return {
       ...result,
       content,
-      structuredContent: { ...(result.structuredContent ?? {}), pendingMessages: count },
+      structuredContent: { ...result.structuredContent, pendingMessages: count, text: content.map((c) => c.text).join("\n") },
     };
   }
 
@@ -988,6 +995,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   // ── JSON-RPC plumbing ──────────────────────────────────────────────────────
 
   function send(payload: Record<string, JsonValue>): void {
+    trace("out", payload);
     // JSON.stringify escapes newlines inside strings, so one frame is always one line.
     writeStdout(`${JSON.stringify(payload)}\n`);
   }
@@ -1104,6 +1112,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   function handleFrame(line: string): void {
     const trimmed = line.trim();
     if (!trimmed) return;
+    trace("in", trimmed);
 
     let parsed: unknown;
     try {

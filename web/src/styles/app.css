@@ -1,5 +1,11 @@
-@import "tailwindcss";
+/* Sources are named, not detected: the app's CSS must not change when the homepage does (the app
+   ships in the npm package; the homepage does not). The homepage adds its own in home/home.css. */
+@import "tailwindcss" source(none);
 @import "./tokens.css";
+@source "../App.tsx";
+@source "../main.tsx";
+@source "../components";
+@source "../lib";
 
 /* Tailwind reads its palette from the tokens; the tokens stay the single source. */
 @theme inline {

@@ -552,6 +552,33 @@ const senderPrompt = (rName, nonce) => `You are verifying AgentLinx. Use only th
   + `1) Call link_send to the agent named ${rName} with message exactly PING-${nonce}. `
   + `2) Call link_wait with timeoutSec 50, at most 3 calls, until a message from ${rName} arrives. Then stop.`;
 
+/**
+ * Reading a peer's repo, the claim "read each other's code" rests on: the app's model calls
+ * link_exec read_file on a file only the observer's repo holds, and what the model was shown
+ * (the tool result in the app's own trace) must contain the file's random content.
+ */
+async function readCheck(app) {
+  const nonce = crypto.randomBytes(4).toString("hex");
+  const file = `note-${nonce}.txt`;
+  fs.writeFileSync(path.join(OUT, "repos", "observer", file), `READ-${nonce}\n`);
+  const prompt = "You are verifying AgentLinx. Use only the agentlinx MCP tools; run no other commands and edit no files. "
+    + `Call link_exec with to "verify-observer", action "read_file" and filePath "${file}". Then reply with the file's exact content.`;
+  const [c, a] = APP_DEFS[app].headless(prompt, { allowSend: true });
+  const r = await run(`L3-read-${app}`, c, a, { cwd: freshRepo(`read${nonce.slice(0, 4)}`), timeoutMs: 240_000 });
+  appsThatRan.add(app);
+  scanStderr(app, r.files[1], r.stderr);
+  for (const e of traceErrors(app, r.stdout)) anomalies.push({ app, source: r.files[0], line: e });
+  const calls = toolResults(app, r.stdout).filter((t) => t.link === "link_exec");
+  for (const t of calls.filter((x) => x.isError)) {
+    const misuse = classifyToolError(t);
+    const line = `tool error ${short(t.tool, 120)}: ${short(t.text || JSON.stringify(t.error), 240)}`;
+    if (misuse) recoveredLog.push({ app, source: r.files[0], line, cause: misuse.cause, tag: `L3-read-${app}` });
+    else anomalies.push({ app, source: r.files[0], line });
+  }
+  const good = calls.find((t) => !t.isError && t.text.includes(`READ-${nonce}`));
+  return record({ layer: 3, app, check: "reads a peer's file with link_exec: the result the model was shown holds the file's content", status: good ? "PASS" : "FAIL", reason: calls.length ? `link_exec results: ${short(calls.map((x) => x.text).join(" | "), 240)}` : `no link_exec call in the trace (exit ${r.code}${r.timedOut ? ", timed out" : ""})`, attempted: `${app} reads ${file} from verify-observer`, observed: good ? short(good.text, 100) : `${calls.length} link_exec calls`, evidence: r.files });
+}
+
 /** Control that must FAIL: a real sender, the same prompt, and a receiver that does not exist. */
 async function negativeControl(sender) {
   const id = crypto.randomBytes(2).toString("hex");
@@ -759,6 +786,8 @@ function identity() {
     repoCommit: git(["rev-parse", "HEAD"]) || null,
     repoDirty: git(["status", "--porcelain"]).split("\n").filter(Boolean).length,
     harnessSha256: sha(fileURLToPath(import.meta.url)),
+    // The package under test, when there is one: the link from these results to a release.
+    tarball: argv.lifecycle ? { file: path.basename(String(argv.lifecycle)), sha256: sha(path.resolve(String(argv.lifecycle))) } : null,
     os: `${os.type()} ${os.release()} ${os.arch()}`,
     harnessNode: `${process.version} OpenSSL ${process.versions.openssl}`,
     permissions: "headless with AgentLinx tools pre-granted: Claude Code --allowedTools mcp__agentlinx; Codex default_tools_approval_mode=approve; omp and agy run without prompts",
@@ -839,6 +868,7 @@ async function main() {
     scanStderr("cli", peersRun.files[1], peersRun.stderr);
     scanStderr("cli", statusRun.files[1], statusRun.stderr);
     await positiveControl();
+    for (const app of loaded.filter((a) => PARSER_VERIFIED.has(a))) await readCheck(app);
     const jobs = [];
     const verifiedLoaded = loaded.filter((a) => PARSER_VERIFIED.has(a));
     if (verifiedLoaded.length) jobs.push(["control", verifiedLoaded[0]]);

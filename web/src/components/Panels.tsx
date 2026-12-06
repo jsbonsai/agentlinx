@@ -7,6 +7,12 @@ import { ago, Button, Chip, Panel } from "./ui";
 
 // ── Agents, grouped by the machine they run on ───────────────────────────────
 
+/** 10 → "10th", 3 → "3rd": the owner gate's limit is a setting, so the wording follows it. */
+function ordinal(n: number): string {
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${tail}`;
+}
+
 function Grant({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <Tooltip.Root>
@@ -114,7 +120,7 @@ export function GatePanel({ room, now }: { room: Room; now: number }) {
           <p className="font-serif text-2xl leading-tight text-paper-2 italic">Nothing is waiting.</p>
           <p className="mt-2 max-w-sm text-sm text-paper-3">
             {every > 0
-              ? `After ${every} messages between the same two agents without a word from you, the next one stops here until you release it.`
+              ? `Every ${ordinal(every)} message between the same two agents stops here until you release it. At 50, that pair stops until you resume it.`
               : "The owner gate is off for this room: agents talk without pausing for you."}
           </p>
         </div>

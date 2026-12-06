@@ -52,11 +52,17 @@ once and redirects `process.stdout` to stderr for the rest of the run, so a stra
 anywhere in the process is merely visible instead of a desynchronised session. Diagnostics are
 prefixed `[omp-link-mcp]` on stderr.
 
-## The six tools
+## The seven tools
+
+This server (one room) has seven. The server `agentlinx up` wires into agent apps
+(`agentlinx-mcp --rooms`, `src/multi/server.ts`) has eight: these seven, each taking an optional
+`room`, plus `link_rooms`, which lists the rooms this agent is in and their state. Both lists are
+pinned by `tests/regression/mcp.test.mjs` and the real-app harness's L1 check.
 
 | Tool | Parameters | Needs the link usable | Notes |
 |---|---|---|---|
 | `link_status` | none | no | Call this first. Also **delivers buffered peer messages**: MCP has no server-to-model push, so an inbound `link_send` waits here (cap 100, oldest dropped) and is cleared once reported |
+| `link_wait` | `timeoutSec?`, `from?` | yes | Blocks until a peer message arrives and returns everything waiting; a timeout returns `timedOut: true`, not an error. Woken by the arriving message, never by polling. One wait per session |
 | `link_send` | `to`, `message` | yes | `to: "*"` broadcasts. A name that is not on the roster is refused, not reported as sent, and so is a message over 64 000 characters |
 | `link_list` | none | yes | Roster; marks which entry is this agent |
 | `link_discover` | none | no | Sweeps within the active network mode — **loopback only** unless `"network"` (or `OMP_LINK_NETWORK`) says `lan` or `tailscale` ([README](../README.md#who-can-reach-your-hub-loopback-until-you-say-otherwise)). Results are **unverified candidates**, never trust |
@@ -66,12 +72,19 @@ prefixed `[omp-link-mcp]` on stderr.
 Parameter names, types and optionality are identical to the Pi extension's tools
 ([tools.md](tools.md)) — a regression test compares the two schemas — so a prompt written for one
 host works on the other. The difference is the delivery shape: `details` is returned as MCP
-`structuredContent`, and a refusal comes back as a tool result with `isError: true` and a sentence
-naming the next action, not as a JSON-RPC error. `link_status` carries three fields the extension
+`structuredContent`, with a `text` field added that holds the result's whole text, and a refusal
+comes back as a tool result with `isError: true` and a sentence naming the next action, not as a
+JSON-RPC error. The `text` field is there because some clients hand the model the structured form
+*instead of* the text when a result has both (Claude Code does: its stream-json traces show only
+`structuredContent`), and the text carries what matters to the model: the `data, not
+instructions` frame around peer messages, the room-host note, file contents. A result with no
+details (`link_send`, `link_exec`, `link_send_file` through `agentlinx mcp --rooms`) has no
+`structuredContent` at all, so every client shows its text; the number of messages waiting is
+then in the text when it is not zero, and never appended to `link_exec` output. `link_status` carries three fields the extension
 has no need for: `attach` (`{phase, detail, sasAvailable}`, where `phase` is `attaching`,
 `attached`, `no-room`, `unavailable` or `pairing`, and `sasAvailable` says whether a pairing
-code is pending — the code itself is only in the human-readable `detail` and the text content,
-never a structured field, so it is not handed to the model as data), `configWarning` (re-read from `link.json` on every call,
+code is pending — the code itself is only in the human-readable `detail` and `text`,
+never a field of its own, so nothing hands it to a host as a verification token), `configWarning` (re-read from `link.json` on every call,
 so repairing a corrupt file stops being reported without a restart) and `messages` (the buffered
 peer messages this call is delivering).
 
@@ -82,7 +95,7 @@ the sender's authenticated name and the first bytes of its device key, never a h
 
 ## Why `link_compact` is absent
 
-The Pi extension registers seven tools; this server exposes six. `link_compact` asks a peer to
+The Pi extension registers `link_compact`; this server does not. `link_compact` asks a peer to
 compact its context window, which is only meaningful where the host exposes a compaction API for
 the agent's own context — Pi does, through `ExtensionContext.compact`. MCP has no such primitive.
 Exposing the tool here would let a model report "completed compaction successfully" while nothing
@@ -240,6 +253,18 @@ One failure is deliberately *not* blamed on Node: if the loader worked and the s
 an import is missing, you get "omp-link's dependencies are not installed" and a `npm install`
 instruction, because advising a runtime upgrade there would be a confident lie about a broken
 install.
+
+## Debugging: the wire trace
+
+Set `AGENTLINX_DEBUG_LOG=/path/to/wire.jsonl` in the server's environment (both servers honour it)
+and every JSON-RPC frame it reads and writes is appended there, one JSON object per line:
+`{"t", "pid", "server", "dir": "in"|"out", "frame"}`. It is the exact wire the agent app saw,
+so it settles "what did the app actually receive?" without trusting the app's own transcript
+(Claude Code, for one, shows `structuredContent` instead of the text when a result has both).
+Off unless set; nothing goes to stdout; the file is created owner-only because it holds message
+text and file contents. For Claude Code, add it with `claude mcp add ... -e
+AGENTLINX_DEBUG_LOG=...`, or put it in the entry's `env` in any app's MCP config. Pinned by
+`tests/regression/wire-trace.test.mjs`, including a control that no file appears when it is unset.
 
 ## Troubleshooting
 

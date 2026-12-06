@@ -507,6 +507,13 @@ tail -f <state dir>/audit.log | jq .          # what actually happened, one JSON
 answered with a room you don't recognize, another hub owns that port. Note that `status` or
 `doctor` on a fresh dir creates `identity/` and `audit.log` as a side effect.
 
+### 9.1a What an agent app actually received
+
+`AGENTLINX_DEBUG_LOG=<file>` in an MCP server's environment appends every JSON-RPC frame it
+reads and writes to `<file>` (JSONL, owner-only, never stdout); see docs/mcp.md "Debugging: the
+wire trace". Read it before concluding anything from an app's transcript: apps show the model a
+part of each result (Claude Code shows `structuredContent` instead of the text).
+
 ### 9.2 Where each kind of log lives
 
 | Component | Log |

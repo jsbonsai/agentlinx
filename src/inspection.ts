@@ -4,7 +4,19 @@ import * as path from "node:path";
 import { execFile } from "node:child_process";
 
 export const SENSITIVE_PATTERNS = [
-  /^\.env(\..+)?$/i,
+  /^\.env([._-].*)?$/i,
+  /\.env$/i,
+  /^\.envrc$/i,
+  /deploy[_-]?key/i,
+  /\.ppk$/i,
+  /\.jks$/i,
+  /\.keystore$/i,
+  /\.p8$/i,
+  /\.gpg$/i,
+  /\.asc$/i,
+  /service[-_]?account.*\.json$/i,
+  /\.htpasswd$/i,
+  /^\.pgpass$/i,
   /id_rsa/i,
   /id_ed25519/i,
   /id_ecdsa/i,
@@ -31,6 +43,10 @@ export const SENSITIVE_PATTERNS = [
   /\.sops/i,
 ];
 
+// A first pass only, so git skips the most common secret files without reading them. These
+// pathspecs are not the rule: `**/` in a plain pathspec needs a slash, so they miss root-level
+// keys and nested `.env` files. The rule is `isSensitivePath`, applied to every hit in
+// `safeGitGrep`, the same predicate `read_file` uses.
 const GIT_EXCLUSION_PATHSPECS = [
   ":(exclude).env",
   ":(exclude).env.*",
@@ -492,6 +508,27 @@ export async function safeGitLog(
   });
 }
 
+/**
+ * `git grep -z -n` output: `path NUL line NUL text LF` per hit. The path is read up to its NUL,
+ * so a file name holding ":" or a newline cannot shift the fields; `-I` skips binary files, so
+ * the text holds no NUL.
+ */
+function parseGrepZ(stdout: string): { path: string; line: string; text: string }[] {
+  const hits: { path: string; line: string; text: string }[] = [];
+  let i = 0;
+  while (i < stdout.length) {
+    const a = stdout.indexOf("\0", i);
+    if (a === -1) break;
+    const b = stdout.indexOf("\0", a + 1);
+    if (b === -1) break;
+    let c = stdout.indexOf("\n", b + 1);
+    if (c === -1) c = stdout.length;
+    hits.push({ path: stdout.slice(i, a), line: stdout.slice(a + 1, b), text: stdout.slice(b + 1, c) });
+    i = c + 1;
+  }
+  return hits;
+}
+
 export async function safeGitGrep(
   cwd: string,
   query: string,
@@ -508,6 +545,7 @@ export async function safeGitGrep(
 
   const args = [
     "grep",
+    "-z",
     "-n",
     "-I",
     "-F",
@@ -531,7 +569,13 @@ export async function safeGitGrep(
           resolve({ ok: false, error: stderr || err.message });
         }
       } else {
-        const lines = stdout.split("\n").filter(Boolean);
+        const lines = parseGrepZ(stdout)
+          .filter((hit) => !isSensitivePath(hit.path))
+          .map((hit) => `${hit.path}:${hit.line}:${hit.text}`);
+        if (lines.length === 0) {
+          resolve({ ok: true, output: "[No matches found]" });
+          return;
+        }
         const capped = lines.slice(0, 100);
         let result = capped.join("\n");
         const MAX_GREP_BYTES = 64 * 1024;

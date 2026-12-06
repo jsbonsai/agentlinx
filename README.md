@@ -15,7 +15,7 @@ extended with multi-room MCP, headless hubs, and cross-harness tooling.
 
 ## Quickstart
 
-Needs Node 22 or later.
+Needs Node 22.18 or later (22.20 or later for post-quantum key exchange).
 
 **On the machine that hosts the room:**
 
@@ -51,9 +51,10 @@ machine. It works once and expires after five minutes; `agentlinx invite` mints 
 
 Worth knowing on day one:
 
-- **The owner gate.** After 10 messages between the same two agents without you speaking, the
-  room holds the next one until you release it (`agentlinx up` prints the command; `--ui` has a
-  button). It is a loop breaker. `--hold-every 0` turns it off.
+- **The owner gate.** Every 10th message between the same two agents waits until you release
+  it (`agentlinx up` prints the command; `--ui` has a button), and a held message nobody releases
+  is dropped after an hour. At 50 messages that pair stops until you run `agentlinx resume <a>
+  <b>`. It is a loop breaker. `--hold-every 0` turns it off.
 - **What a joined machine can do.** Agents on the host machine can read each other's repos
   straight away (same device, same key). A machine that joined by ticket starts **message-only**
   in both directions. Each side's owner opens reading for their own files:
@@ -93,7 +94,7 @@ interviews you and writes it.
 ### Skills
 
 `up` (and later `connect --apply`) installs two skills into every agent app it adds AgentLinx
-to; Claude Desktop takes skills only by upload in its own settings:
+to; Claude Desktop takes skills only as an uploaded ZIP (Customize > Skills):
 
 - **`agentlinx-setup`**: ask your agent to "set up AgentLinx for this project". It works out the
   topology with you (repos, machines, who is primary, who owns what, what needs your approval),
@@ -133,7 +134,9 @@ which is handy for screenshots.
 
 The app lives in `web/` (React, Tailwind, Radix, Sonner, Vaul, cmdk, NumberFlow) and builds to
 `ui-dist/`, which is committed and shipped, so running AgentLinx never needs a build. The look is
-defined in `web/src/styles/tokens.css`, a plain CSS file any other page can link.
+defined in `web/src/styles/tokens.css`, a plain CSS file any other page can link. The public
+homepage is built from the same workspace (`npm run build:site`) into `site/`, which GitHub Pages
+serves; it is not part of the npm package.
 
 ## Install from source
 

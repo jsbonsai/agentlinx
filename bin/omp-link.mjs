@@ -2533,7 +2533,7 @@ async function runUp(flags) {
   if (process.env.AGENTLINX_UP_CHILD !== "1") {
     const running = runningHub(stateDir);
     if (running.pid && !running.notHub) {
-      return reportAlreadyRunning({ room, stateDir, pid: running.pid, json: flags.json === true, networkMode });
+      return reportAlreadyRunning({ room, stateDir, pid: running.pid, json: flags.json === true, networkMode, grant: flags.grant });
     }
   }
 
@@ -2674,7 +2674,7 @@ function runningHub(stateDir) {
  * a port in use. The running hub left `up.json` (0600, its own state dir) with what it printed at
  * start, minus the single-use join line, which a later `up` cannot honestly repeat.
  */
-function reportAlreadyRunning({ room, stateDir, pid, json, networkMode }) {
+function reportAlreadyRunning({ room, stateDir, pid, json, networkMode, grant }) {
   let saved = null;
   try {
     const parsed = JSON.parse(readFileSync(join(stateDir, "up.json"), "utf8"));
@@ -2697,7 +2697,9 @@ function reportAlreadyRunning({ room, stateDir, pid, json, networkMode }) {
   if (wantsOther) {
     emit("");
     emit(`It is running with --network ${runningMode}. To switch to ${networkMode}, stop it and start it again:`);
-    emit(`  ${cli} down${roomFlag} && ${cli} up${roomFlag} --network ${networkMode}`);
+    // Carry --grant into the restart line: dropping it would restart the room message-only.
+    const grantFlag = typeof grant === "string" && grant.trim() ? ` --grant ${plainLine(grant.trim(), 64)}` : "";
+    emit(`  ${cli} down${roomFlag} && ${cli} up${roomFlag} --network ${networkMode}${grantFlag}`);
     emit("Agents that are already open reconnect by themselves on their next link tool call.");
   }
   emit("");
@@ -2999,7 +3001,7 @@ function agentApps() {
       file: join(desktopDir, "claude_desktop_config.json"),
       skills: [],
       reload: "quit Claude Desktop fully and reopen it",
-      note: "skills: upload them in Claude Desktop's settings",
+      note: "skills: upload each skill folder as a ZIP in Claude Desktop (Customize > Skills)",
     },
     {
       id: "cursor", label: "Grok Build (Cursor)", kind: "json",

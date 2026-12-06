@@ -4,21 +4,24 @@
 //
 // It serves the built app in ../ui-dist exactly as it is. With no session in the page, the app
 // runs its own simulator, so this is the same interface `agentlinx up --ui` shows, with a room
-// that does not exist. Loopback only, static files only, nothing to authenticate.
+// that does not exist. The homepage comes from the website build in ../site (`npm run
+// build:site`). Loopback only, static files only, nothing to authenticate.
 //
 //   npm run demo                  http://127.0.0.1:47981/
 //   npm run demo -- --port 5000
 //   ...?state=held                open with a message waiting on the owner
 //   ...?show=add                  open with the Add-agent drawer
 //   ...?layout=bento              the tile layout
-//   .../home.html                 the public homepage
+//   .../home.html                 the public homepage, as GitHub Pages serves it from site/
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DIST = join(fileURLToPath(new URL("..", import.meta.url)), "ui-dist");
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const DIST = join(ROOT, "ui-dist");
+const SITE = join(ROOT, "site");
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -45,8 +48,13 @@ const server = createServer((req, res) => {
   const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
   // Two shapes only: the page, and a flat file name under assets/. Never a path from the request.
   const asset = /^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]{0,120})$/.exec(pathname);
-  const page = pathname === "/" || pathname === "/index.html" ? "index.html" : pathname === "/home" || pathname === "/home.html" ? "home.html" : null;
-  const file = page ? join(DIST, page) : asset ? join(DIST, "assets", asset[1]) : null;
+  // Asset names are content-hashed, so the app's and the website's never collide: look in both.
+  const file =
+    pathname === "/" || pathname === "/index.html" ? join(DIST, "index.html")
+    : pathname === "/home" || pathname === "/home.html" ? join(SITE, "index.html")
+    : pathname === "/favicon.svg" ? join(SITE, "favicon.svg")
+    : asset ? [join(DIST, "assets", asset[1]), join(SITE, "assets", asset[1])].find((f) => existsSync(f)) ?? join(DIST, "assets", asset[1])
+    : null;
   if (req.method !== "GET" || !file) {
     res.writeHead(404).end();
     return;
@@ -63,7 +71,7 @@ const server = createServer((req, res) => {
     res.end(body);
   } catch {
     res.writeHead(asset ? 404 : 500, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end(asset ? "" : "The web UI is not built in this checkout. Run `npm run build:web` once.\n");
+    res.end(asset ? "" : "Not built in this checkout. Run `npm run build:web` (the app) or `npm run build:site` (the homepage) once.\n");
   }
 });
 

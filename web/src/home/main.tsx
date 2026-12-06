@@ -1,5 +1,5 @@
 import "../styles/fonts.css";
-import "../styles/app.css";
+import "./home.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

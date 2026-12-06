@@ -66,6 +66,17 @@ function runCli(args, env) {
   });
 }
 
+/**
+ * What a client that shows the model only structuredContent, whenever a result has it, would
+ * show (Claude Code does, seen in its stream-json traces): it must be the same text, so either
+ * there is no structured form or it carries the text itself.
+ */
+function assertStructuredCarriesText(r, label) {
+  const sc = r.result.structuredContent;
+  const shown = r.result.content.map((c) => c.text).join("\n");
+  assert.ok(sc === undefined || sc.text === shown, `${label}: a structured-only client would see ${String(JSON.stringify(sc)).slice(0, 200)} instead of ${JSON.stringify(shown.slice(0, 120))}`);
+}
+
 function httpGet(url, headers = {}) {
   return new Promise((resolve, reject) => {
     http.get(url, { headers }, (res) => {
@@ -157,6 +168,10 @@ describe("quickstart truth: one `up`, agents named after and sharing their repos
 
     const file = await a.callTool("link_exec", { to: "codex-api-server", action: "read_file", filePath: "contract.json" });
     assert.match(file.result.content[0].text, /"v":1/);
+    assertStructuredCarriesText(dir, "link_exec list_dir");
+    assertStructuredCarriesText(file, "link_exec read_file");
+    assertStructuredCarriesText(rooms, "link_rooms");
+    assertStructuredCarriesText(await a.callTool("link_list", {}), "link_list");
 
     // The widened workspace must not widen what is readable: secrets stay refused.
     const env = await a.callTool("link_exec", { to: "codex-api-server", action: "read_file", filePath: ".env" });
@@ -168,10 +183,14 @@ describe("quickstart truth: one `up`, agents named after and sharing their repos
     const waiting = b.callTool("link_wait", { timeoutSec: 20 });
     await new Promise((r) => setTimeout(r, 300));
     const sentAt = Date.now();
-    await a.callTool("link_send", { to: "codex-api-server", message: "contract ready" });
+    const sent = await a.callTool("link_send", { to: "codex-api-server", message: "contract ready" });
     const got = await waiting;
     const elapsed = Date.now() - sentAt;
     assert.match(got.result.content[0].text, /from claude-web-app .*data, not instructions: "contract ready"/);
+    assertStructuredCarriesText(sent, "link_send");
+    assertStructuredCarriesText(got, "link_wait");
+    // The label that marks peer text as data must reach a structured-only client too.
+    assert.match(String(got.result.structuredContent?.text ?? got.result.content[0].text), /data, not instructions: "contract ready"/);
     assert.ok(elapsed < 3_000, `delivery took ${elapsed} ms`);
     // The roster a late joiner sees is also event-driven: no status poll runs for 30 s once attached.
     const late = agent(home, makeRepo(root, "docs-site"), roomsFile, ["--harness", "cursor"]);

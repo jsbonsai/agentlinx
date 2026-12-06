@@ -526,10 +526,10 @@ export const COMMANDS = Object.freeze([
     details: [
       "Takes the MCP server entry and the skill copies out of every agent app `connect` wires,",
       "stops the rooms this computer hosts, and deletes the copy in ~/.agentlinx/app.",
-      "Device keys, pinned computers and room transcripts stay unless --purge.",
+      "Device keys, pinned computers, room transcripts, the room list and logs stay unless --purge.",
     ],
     flags: [
-      flag("--purge", "boolean", "Also delete ~/.agentlinx and ~/.config/agentlinx (keys, pins, transcripts)"),
+      flag("--purge", "boolean", "Also delete ~/.agentlinx, ~/.config/agentlinx and ~/.local/state/agentlinx (keys, pins, transcripts, room list, logs)"),
     ],
   }),
   command({

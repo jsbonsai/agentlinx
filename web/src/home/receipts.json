@@ -1,0 +1,114 @@
+{
+  "run": "verify-6",
+  "verdict": "FAIL",
+  "scope": "full",
+  "counts": {
+    "PASS": 62,
+    "BLOCKED": 2
+  },
+  "recordedAt": "2026-12-06T17:54:46.358Z",
+  "repoCommit": "f8fe051d8ff796f89426b5451f6910aa3bf81017",
+  "apps": {
+    "claude": "2.1.337 (Claude Code)",
+    "codex": "codex-cli 0.172.0",
+    "omp": "omp/19.4.1",
+    "antigravity": "1.5.25"
+  },
+  "pairs": {
+    "claude→codex": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "claude→omp": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "codex→claude": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "codex→omp": {
+      "k": 3,
+      "n": 3,
+      "recovered": 3
+    },
+    "omp→claude": {
+      "k": 3,
+      "n": 3,
+      "recovered": 0
+    },
+    "omp→codex": {
+      "k": 3,
+      "n": 3,
+      "recovered": 1
+    }
+  },
+  "reads": [],
+  "loads": [
+    {
+      "app": "claude",
+      "status": "PASS"
+    },
+    {
+      "app": "codex",
+      "status": "PASS"
+    },
+    {
+      "app": "omp",
+      "status": "PASS"
+    },
+    {
+      "app": "antigravity",
+      "status": "BLOCKED"
+    }
+  ],
+  "uninstall": [
+    {
+      "check": "installed copy is byte-identical to the tarball under test (every file)",
+      "status": "PASS"
+    },
+    {
+      "check": "`npx -y agentlinx up` in a terminal, answer y: every app added, room up",
+      "status": "PASS"
+    },
+    {
+      "check": "a second `up` asks nothing, edits nothing, reports the running room",
+      "status": "PASS"
+    },
+    {
+      "check": "uninstall --yes exits 0 with ok:true",
+      "status": "PASS"
+    },
+    {
+      "check": "entry and skills removed, other entries untouched",
+      "status": "PASS"
+    },
+    {
+      "check": "entry and skills removed, other entries untouched",
+      "status": "PASS"
+    },
+    {
+      "check": "entry and skills removed, other entries untouched",
+      "status": "PASS"
+    },
+    {
+      "check": "entry and skills removed, other entries untouched",
+      "status": "PASS"
+    },
+    {
+      "check": "room stopped and ~/.agentlinx/app removed",
+      "status": "PASS"
+    },
+    {
+      "check": "what uninstall keeps is only AgentLinx's own data (keys, transcripts, room list)",
+      "status": "PASS"
+    },
+    {
+      "check": "every touched path is exactly as before install",
+      "status": "PASS"
+    }
+  ]
+}

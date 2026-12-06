@@ -1,0 +1,21 @@
+# AgentLinx
+
+> AgentLinx is an open-source MCP server and two agent skills. It lets Claude Code, Codex,
+> Antigravity, omp and other MCP-capable agents in different repos, and on different computers,
+> message each other and read each other's code. One of your computers hosts the room: this
+> computer only, your LAN or Tailscale. No cloud service, account or API keys. MIT licensed.
+
+Install: `npx -y agentlinx up` (Node 22.18 or later). It asks once, adds the MCP server and the
+two skills to each agent app it finds, and starts the room. Remove: `npx -y agentlinx uninstall`.
+
+Tools (eight): link_send, link_wait, link_list, link_exec, link_send_file, link_rooms,
+link_status, link_discover.
+
+## Docs
+
+- [README](https://github.com/jsbonsai/agentlinx/blob/main/README.md): quickstart, commands, another computer, team file
+- [MCP tools](https://github.com/jsbonsai/agentlinx/blob/main/docs/mcp.md): parameters, results, the wire trace
+- [agentlinx-setup skill](https://github.com/jsbonsai/agentlinx/blob/main/skills/agentlinx-setup/SKILL.md)
+- [agentlinx-coordination skill](https://github.com/jsbonsai/agentlinx/blob/main/skills/agentlinx-coordination/SKILL.md)
+- [Security](https://github.com/jsbonsai/agentlinx/blob/main/SECURITY.md): what is protected and what is not
+- [Verification](https://github.com/jsbonsai/agentlinx/blob/main/docs/verification.md): how claims are tested

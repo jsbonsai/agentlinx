@@ -19,6 +19,7 @@ import { getVersion } from "../command-registry.mjs";
 import { framePeerMessage } from "../protocol-schema.js";
 import { isRecord, LinkConn, type LinkMessage, type LinkRuntime, type Room, str } from "./room-conn.js";
 import { PASS_THROUGH_DEFINITIONS } from "./pass-through-tools.js";
+import { createWireTrace } from "../wire-trace.js";
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
@@ -456,7 +457,10 @@ export function createMultiRuntime(
 
   function text(t: string, details?: Record<string, unknown>, isError = false): ToolResult {
     const r: ToolResult = { content: [{ type: "text", text: t }] };
-    if (details) r.structuredContent = details;
+    // Some clients hand the model structuredContent INSTEAD of the text when a result has both
+    // (Claude Code does, seen in its stream-json traces), so the structured form carries the
+    // whole text as well: the "data, not instructions" label and the room-host note live there.
+    if (details) r.structuredContent = { ...details, text: t };
     if (isError) r.isError = true;
     return r;
   }
@@ -678,13 +682,17 @@ export function createMultiRuntime(
         if (r.failure) return text(`Room ${slot.room.name}: ${r.failure}`, roomView(slot), true);
         // Never regex-strip arbitrary file/git content returned by link_exec.
         const cleaned = name === "link_exec" ? r.text : cleanChildText(r.text);
-        // The count of messages waiting in THIS server's queue rides on every result: it is how
-        // an agent that is busy with something else learns a peer answered.
-        const data: Record<string, unknown> = {
-          ...(r.data ?? {}),
-          pendingMessages: queue.filter((m) => m.room === slot.room.name).length,
-        };
-        return text(`[room ${slot.room.name}] ${cleaned}`, data, !r.ok);
+        // The count of messages waiting in THIS server's queue is how an agent that is busy with
+        // something else learns a peer answered. A result the room's server returned as text only
+        // (link_send, link_exec, link_send_file) stays text only, so every client shows the text
+        // itself rather than a structured stub; the count then goes in the text, never appended
+        // to file contents or diffs.
+        const pending = queue.filter((m) => m.room === slot.room.name).length;
+        if (!r.data) {
+          const note = pending > 0 && name !== "link_exec" ? `\n${pending} message${pending === 1 ? "" : "s"} waiting: call link_wait.` : "";
+          return text(`[room ${slot.room.name}] ${cleaned}${note}`, undefined, !r.ok);
+        }
+        return text(`[room ${slot.room.name}] ${cleaned}`, { ...r.data, pendingMessages: pending }, !r.ok);
       }
     }
   }
@@ -783,7 +791,9 @@ export function startMultiServer(options: MultiServerOptions): { stop(): Promise
   // stdout belongs to JSON-RPC: anything else (console.log included) goes to stderr.
   process.stdout.write = ((chunk: string | Uint8Array, encoding?: unknown, cb?: unknown) =>
     (process.stderr.write as (c: string | Uint8Array, e?: unknown, cb?: unknown) => boolean)(chunk, encoding, cb)) as typeof process.stdout.write;
+  const trace = createWireTrace("agentlinx-mcp --rooms");
   const send = (frame: Record<string, unknown>) => {
+    trace("out", frame);
     realWrite(`${JSON.stringify(frame)}\n`);
   };
   const log = (message: string) => {
@@ -796,6 +806,7 @@ export function startMultiServer(options: MultiServerOptions): { stop(): Promise
 
   function onLine(line: string): void {
     if (!line.trim()) return;
+    trace("in", line);
     let msg: unknown;
     try {
       msg = JSON.parse(line);

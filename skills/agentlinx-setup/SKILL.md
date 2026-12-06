@@ -154,9 +154,9 @@ Say which `--network` you chose and what it exposes: `loopback` (this machine on
 `lan` (devices on the local network), `tailscale` (devices on the user's tailnet). Never suggest
 `--allow-any-interface`.
 
-Tell the user about the owner gate so it does not surprise them: after 10 messages between the
-same two agents without the user speaking, the room holds the next one until the user releases
-it. `agentlinx up --ui` shows held messages with a Release button; `agentlinx held` and
+Tell the user about the owner gate so it does not surprise them: every 10th message between the
+same two agents waits until the user releases it, and a held message nobody releases is dropped
+after an hour. At 50 messages the pair stops until the user runs `agentlinx resume <a> <b>`. `agentlinx up --ui` shows held messages with a Release button; `agentlinx held` and
 `agentlinx release <id>` do the same from a shell.
 
 ## 7. Prove it works
