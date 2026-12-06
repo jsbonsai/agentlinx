@@ -8,10 +8,10 @@
 // codes all come from src/command-registry.mjs — this file never invents a
 // verb or a help line of its own.
 
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants as fsConstants, cpSync, existsSync, lstatSync, openSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { randomBytes, createHash, X509Certificate } from "node:crypto";
 import { createInterface } from "node:readline/promises";
@@ -2758,6 +2758,22 @@ function commandExists(bin) {
   }
 }
 
+/**
+ * Is an agent app's own command installed for this user? npm and npx put the current project's
+ * `node_modules/.bin` on PATH, so a project that merely depends on an app's package (this repo
+ * depends on Pi's) would otherwise "find" that app and get its config written.
+ */
+function appCommandExists(bin) {
+  for (const dir of String(process.env.PATH || "").split(delimiter)) {
+    if (!dir || dir.split(sep).includes("node_modules")) continue;
+    try {
+      accessSync(join(dir, bin), fsConstants.X_OK);
+      if (statSync(join(dir, bin)).isFile()) return true;
+    } catch {}
+  }
+  return false;
+}
+
 /** Where `up` keeps the copy of AgentLinx that agent apps start (see `ensureStableInstall`). */
 const APP_HOME = join(homedir(), ".agentlinx", "app");
 const MCP_ENTRY = "agentlinx";
@@ -2880,6 +2896,22 @@ function installSkills(skillsDir, root) {
 }
 
 /** Remove the AgentLinx skills from a skills directory (copies only; a developer's symlink stays). */
+/**
+ * Remove an app's cached copy of AgentLinx's tool schemas: only a real folder of plain .json and
+ * .md files, so a symlink or anything else at that path is left alone. Returns whether it did.
+ */
+function removeSchemaCache(dir) {
+  try {
+    if (!dir || !lstatSync(dir).isDirectory()) return false;
+    const entries = readdirSync(dir, { withFileTypes: true });
+    if (!entries.every((e) => e.isFile() && /\.(json|md)$/.test(e.name))) return false;
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function removeSkills(skillsDir) {
   const removed = [];
   for (const name of SKILL_NAMES) {
@@ -2915,7 +2947,7 @@ function agentApps() {
   return [
     {
       id: "claude", label: "Claude Code", kind: "cli",
-      found: commandExists("claude") || existsSync(join(home, ".claude")),
+      found: appCommandExists("claude") || existsSync(join(home, ".claude")),
       skills: [join(home, ".claude", "skills")],
       reload: "start a new session",
     },
@@ -2923,28 +2955,31 @@ function agentApps() {
       // Codex reads both $CODEX_HOME/skills and ~/.agents/skills; one copy, in the shared folder,
       // so a skill never appears twice.
       id: "codex", label: "Codex", kind: "cli",
-      found: commandExists("codex") || existsSync(join(home, ".codex")),
+      found: appCommandExists("codex") || existsSync(join(home, ".codex")),
       skills: [agentsSkills],
       legacySkills: [join(process.env.CODEX_HOME || join(home, ".codex"), "skills")],
       reload: "start a new session (desktop app: restart it)",
     },
     {
       id: "antigravity", label: "Antigravity", kind: "json",
-      found: commandExists("agy") || existsSync(join(home, ".gemini", "config")) || existsSync(join(home, ".gemini", "antigravity")),
+      found: appCommandExists("agy") || existsSync(join(home, ".gemini", "config")) || existsSync(join(home, ".gemini", "antigravity")),
       file: join(home, ".gemini", "config", "mcp_config.json"),
       skills: [join(home, ".gemini", "config", "skills")],
+      // agy writes each server's tool schemas here when it starts and leaves them after the entry
+      // is gone (checked with agy 1.5.25); it rebuilds the folder while the entry exists.
+      schemaCache: join(home, ".gemini", "antigravity-cli", "mcp", MCP_ENTRY),
       reload: "agy: /mcp · app or IDE: MCP servers, Refresh",
     },
     {
       id: "opencode", label: "OpenCode", kind: "opencode",
-      found: commandExists("opencode") || existsSync(join(xdg, "opencode")),
+      found: appCommandExists("opencode") || existsSync(join(xdg, "opencode")),
       file: join(xdg, "opencode", "opencode.json"),
       skills: [agentsSkills],
       reload: "restart OpenCode",
     },
     {
       id: "pi", label: "Pi", kind: "json",
-      found: commandExists("pi") || existsSync(piDir),
+      found: appCommandExists("pi") || existsSync(piDir),
       file: join(piDir, "mcp.json"),
       native: [join(home, ".pi", "agent", "extensions", "omp-link"), join(home, ".pi", "extensions", "omp-link")],
       skills: [agentsSkills],
@@ -3051,7 +3086,12 @@ const sameLauncher = (a, b) => !!a && a.command === b.command && JSON.stringify(
 /** Set (or with `remove`, delete) the AgentLinx entry in a JSON-configured app. Returns "done" | "already" | "absent". */
 function editJsonApp(app, launcher, { remove = false } = {}) {
   const { doc, error } = readJsonObject(app.file);
-  if (error) throw new Error(error);
+  if (error) {
+    // A file we cannot parse is never rewritten. On removal, one that does not even contain the
+    // entry's quoted name holds nothing of ours, so there is nothing left for the user to do.
+    if (remove && !readFileSync(app.file, "utf8").includes(`"${MCP_ENTRY}"`)) return "absent";
+    throw new Error(error);
+  }
   if (app.kind === "opencode") {
     // OpenCode 2 nests servers under `mcp.servers`; version 1 keyed them directly under `mcp`,
     // which version 2 still reads. Use whichever shape the file already has.
@@ -3112,13 +3152,15 @@ function cliAppEntry(id) {
 /** Set (or remove) the AgentLinx entry through the app's own CLI. Returns "done" | "already" | "absent" | "manual". */
 function editCliApp(app, launcher, { remove = false } = {}) {
   const scope = app.id === "claude" ? ["--scope", "user"] : [];
-  if (!commandExists(app.id)) return remove && cliAppEntry(app.id) === null ? "absent" : "manual";
+  if (!appCommandExists(app.id)) return remove && cliAppEntry(app.id) === null ? "absent" : "manual";
   if (remove) {
     try {
       execFileSync(app.id, ["mcp", "remove", ...scope, MCP_ENTRY], { stdio: "ignore", timeout: 30_000 });
       return "done";
-    } catch {
-      return "absent";
+    } catch (err) {
+      // "Not there" is fine; a remove that failed while the entry is still there is a failure.
+      if (cliAppEntry(app.id) === null) return "absent";
+      throw Object.assign(new Error(`\`${app.id} mcp remove ${MCP_ENTRY}\` failed: ${err?.message || err}`), { removeFailed: true });
     }
   }
   if (sameLauncher(cliAppEntry(app.id), launcher)) return "already";
@@ -3308,9 +3350,12 @@ async function offerWiring(flags) {
   const unwired = apps.filter((a) => !appIsWired(a, mcpLauncher(a.id, root)));
   // Claude Code and Codex are wired through their own command; without it on PATH there is
   // nothing to consent to, only an entry to paste.
-  const pending = unwired.filter((a) => a.kind !== "cli" || commandExists(a.id));
-  for (const a of unwired.filter((x) => !pending.includes(x))) {
-    emit(`${a.label}: found its settings but not the \`${a.id}\` command. To add AgentLinx, run: ${manualEntry(a, mcpLauncher(a.id, root))}`);
+  const pending = unwired.filter((a) => a.kind !== "cli" || appCommandExists(a.id));
+  const manualOnly = unwired.filter((x) => !pending.includes(x));
+  // The command printed here must start something that exists: put the stable copy in place first.
+  const manualRoot = manualOnly.length ? ensureStableInstall({ create: true }) : root;
+  for (const a of manualOnly) {
+    emit(`${a.label}: found its settings but not the \`${a.id}\` command. To add AgentLinx, run: ${manualEntry(a, mcpLauncher(a.id, manualRoot))}`);
   }
   if (pending.length === 0) {
     if (unwired.length > 0) emit("");
@@ -3342,8 +3387,8 @@ async function runUninstall(flags) {
   const agentlinxHome = join(homedir(), ".agentlinx");
   emit(`This removes AgentLinx from: ${wired.map((a) => a.label).join(", ") || "no agent app found"}.`);
   emit(purge
-    ? `--purge: it also deletes ${agentlinxHome} (device keys, pinned computers, room transcripts) and ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")}.`
-    : `AgentLinx's own data stays: device keys and room transcripts in ${agentlinxHome}, the room list in ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")} (add --purge to delete them too).`);
+    ? `--purge: it also deletes ${agentlinxHome} (device keys, pinned computers, room transcripts), ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")} and ${join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "agentlinx")} (logs).`
+    : `AgentLinx's own data stays: device keys and room transcripts in ${agentlinxHome}, the room list in ${join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx")}, logs in ${join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "agentlinx")} (add --purge to delete them too).`);
   const ok = await confirm("Uninstall?", flags);
   if (!ok) {
     emit(flags.noInput === true || !process.stdin.isTTY ? "Nothing was changed (no terminal to confirm; pass --yes)." : "Nothing was changed.");
@@ -3356,10 +3401,11 @@ async function runUninstall(flags) {
       result.mcp = app.kind === "cli" ? editCliApp(app, null, { remove: true }) : editJsonApp(app, null, { remove: true });
     } catch (err) {
       // A config we cannot parse is the user's file in a form we will not rewrite: their step.
-      result.mcp = "manual";
+      result.mcp = err?.removeFailed ? "failed" : "manual";
       result.error = err?.message || String(err);
     }
     for (const dir of [...app.skills, ...(app.legacySkills || [])]) result.skills.push(...removeSkills(dir).map((n) => `${n} (${dir})`));
+    if (result.mcp === "done" || result.mcp === "absent") result.schemaCacheRemoved = removeSchemaCache(app.schemaCache);
     results.push(result);
   }
   // Stop every room this computer hosts.
@@ -3382,19 +3428,23 @@ async function runUninstall(flags) {
   if (purge) {
     rmSync(agentlinxHome, { recursive: true, force: true });
     rmSync(join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agentlinx"), { recursive: true, force: true });
+    rmSync(join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "agentlinx"), { recursive: true, force: true });
   }
+  // Done only when every entry is gone: one left for the user to remove by hand is not done.
+  const notDone = results.filter((r) => r.mcp === "failed" || r.mcp === "manual");
   if (flags.json === true) {
-    emitJson({ ok: !results.some((r) => r.mcp === "failed"), apps: results, stoppedRooms: stopped, removedDirs, purged: purge });
+    emitJson({ ok: notDone.length === 0, apps: results, stoppedRooms: stopped, removedDirs, purged: purge });
   } else {
     for (const r of results) {
       const what = { done: "removed", absent: "was not set", manual: `remove it by hand (${r.error ?? "its command is not on PATH"})`, failed: `FAILED: ${r.error}` }[r.mcp] ?? r.mcp;
       emit(`  ${r.label.padEnd(20)} MCP entry ${what}${r.skills.length ? `; skills removed: ${r.skills.length}` : ""}`);
     }
     if (stopped.length) emit(`Stopped ${stopped.length} room(s).`);
-    emit(`Deleted ${APP_HOME}.${purge ? ` Deleted ${agentlinxHome}.` : ""}`);
+    emit(`Deleted ${APP_HOME}.${purge ? ` Deleted ${agentlinxHome}, the room list and the logs.` : ""}`);
     emit("Open agent sessions keep the old server until they restart.");
+    if (notDone.length) emit(`Not finished: the agentlinx entry is still in ${notDone.map((r) => r.label).join(", ")}. Remove it as shown above, then run uninstall again.`);
   }
-  return results.some((r) => r.mcp === "failed") ? EXIT.ERROR : EXIT.OK;
+  return notDone.length ? EXIT.ERROR : EXIT.OK;
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────

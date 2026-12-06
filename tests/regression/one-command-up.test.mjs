@@ -12,7 +12,7 @@ import assert from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { McpChild } from "../helpers/mcp-child.mjs";
@@ -198,8 +198,28 @@ describe("one command: up", () => {
       assert.match(broken.applied[0].detail, /mcpServers/);
       assert.strictEqual(fs.readFileSync(ompFile, "utf8"), "{ // mine\n}");
 
-      const gone = run(["uninstall", "--yes"]);
-      assert.strictEqual(gone.ok, true);
+      // A commented config that still holds our entry: the user's step, so not done.
+      fs.writeFileSync(ompFile, '{ // mine\n  "mcpServers": { "agentlinx": { "command": "node" } }\n}');
+      const ompJsonc = fs.readFileSync(ompFile, "utf8");
+      // What agy caches for each server it starts: AgentLinx's goes on uninstall, nothing else.
+      const agyMcp = path.join(home, ".gemini", "antigravity-cli", "mcp");
+      for (const dir of ["agentlinx", "other-server"]) {
+        fs.mkdirSync(path.join(agyMcp, dir), { recursive: true });
+        fs.writeFileSync(path.join(agyMcp, dir, "instructions.md"), "x");
+        fs.writeFileSync(path.join(agyMcp, dir, "link_send.json"), "{}");
+      }
+
+      const goneRun = spawnSync(process.execPath, [AGENTLINX_BIN, "uninstall", "--yes", "--json"], { env, encoding: "utf8" });
+      assert.strictEqual(goneRun.status, 1, `an entry left for the user to remove is not a finished uninstall: ${goneRun.stderr}`);
+      const gone = JSON.parse(goneRun.stdout);
+      assert.ok(!fs.existsSync(path.join(agyMcp, "agentlinx")), "agy's cached AgentLinx tool schemas are removed");
+      assert.ok(fs.existsSync(path.join(agyMcp, "other-server", "link_send.json")), "another server's cache stays");
+      assert.strictEqual(gone.apps.find((a) => a.id === "antigravity").schemaCacheRemoved, true);
+      // The commented omp config cannot be read, so its entry cannot be confirmed gone: that is
+      // the user's step, and the run does not call itself done.
+      assert.strictEqual(gone.ok, false, JSON.stringify(gone));
+      assert.deepStrictEqual(gone.apps.filter((a) => a.mcp !== "done" && a.mcp !== "absent").map((a) => [a.id, a.mcp]), [["omp", "manual"]]);
+      assert.strictEqual(fs.readFileSync(ompFile, "utf8"), ompJsonc, "a file it cannot read is never rewritten");
       // Nothing else changed, so the original comes back byte for byte and the backup goes.
       assert.strictEqual(fs.readFileSync(geminiFile, "utf8"), geminiOriginal, "only our entry is removed");
       assert.ok(!fs.existsSync(`${geminiFile}.before-agentlinx`), "no backup left behind once the original is restored");
@@ -214,6 +234,16 @@ describe("one command: up", () => {
       assert.ok(!fs.existsSync(path.join(geminiDir, "skills")));
       assert.ok(fs.existsSync(geminiDir), "the app's own config folder stays");
       assert.ok(fs.existsSync(path.join(home, ".claude")), "a folder that existed before stays");
+
+      // Run again with the entry still there: still not done. Once the user takes it out by
+      // hand, a file it cannot parse that holds nothing of ours no longer blocks it.
+      const stillThere = spawnSync(process.execPath, [AGENTLINX_BIN, "uninstall", "--yes", "--json"], { env, encoding: "utf8" });
+      assert.strictEqual(stillThere.status, 1, stillThere.stdout);
+      fs.writeFileSync(ompFile, "{ // mine\n}");
+      const finished = spawnSync(process.execPath, [AGENTLINX_BIN, "uninstall", "--yes", "--json"], { env, encoding: "utf8" });
+      assert.strictEqual(finished.status, 0, finished.stdout);
+      assert.strictEqual(JSON.parse(finished.stdout).apps.find((a) => a.id === "omp").mcp, "absent");
+      assert.strictEqual(fs.readFileSync(ompFile, "utf8"), "{ // mine\n}");
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -235,6 +265,73 @@ describe("one command: up", () => {
     } finally {
       for (const room of ["lab", "ops"]) await runCli(["down", "--room", room], env);
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("uninstall reports a failed `claude mcp remove` as failed while the entry is still there", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-rmfail-"));
+    const home = path.join(root, "home");
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+    fs.mkdirSync(bin);
+    // Claude Code is installed, holds our entry, and its remove command fails.
+    fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { agentlinx: { command: "/usr/bin/node", args: ["x"] } } }));
+    fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\necho 'remove failed' >&2\nexit 1\n", { mode: 0o755 });
+    const env = homeEnv(home);
+    try {
+      const r = await runCli(["uninstall", "--yes", "--json"], { ...env, PATH: [bin, env.PATH].join(path.delimiter) });
+      const doc = JSON.parse(r.stdout);
+      const claude = doc.apps.find((a) => a.id === "claude");
+      assert.strictEqual(claude.mcp, "failed", r.stdout);
+      assert.strictEqual(doc.ok, false);
+      assert.strictEqual(r.status, 1);
+      // Control: the same failing command when the entry is not there is just "was not set".
+      fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({}));
+      const again = await runCli(["uninstall", "--yes", "--json"], { ...env, PATH: [bin, env.PATH].join(path.delimiter) });
+      assert.strictEqual(JSON.parse(again.stdout).apps.find((a) => a.id === "claude").mcp, "absent", again.stdout);
+      assert.strictEqual(again.status, 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("uninstall leaves agy's cache folder alone when it holds anything but plain .json/.md files", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-agycache-"));
+    try {
+      fs.mkdirSync(path.join(home, ".gemini", "config"), { recursive: true });
+      const cache = path.join(home, ".gemini", "antigravity-cli", "mcp", "agentlinx");
+      fs.mkdirSync(path.join(cache, "nested"), { recursive: true });
+      fs.writeFileSync(path.join(cache, "link_send.json"), "{}");
+      const r = await runCli(["uninstall", "--yes", "--json"], homeEnv(home));
+      assert.strictEqual(JSON.parse(r.stdout).apps.find((a) => a.id === "antigravity").schemaCacheRemoved, false, r.stdout);
+      assert.ok(fs.existsSync(path.join(cache, "link_send.json")), "an unexpected layout is not ours to delete");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an app command found only in a project's node_modules/.bin is not an installed app", async () => {
+    // npm and npx put the current project's node_modules/.bin on PATH; this repo depends on Pi's
+    // package, so every npm-run `up` here used to "find" Pi and write ~/.pi/agent/mcp.json.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-detect-"));
+    const home = path.join(root, "home");
+    fs.mkdirSync(home);
+    const projectBin = path.join(root, "proj", "node_modules", ".bin");
+    const userBin = path.join(root, "bin");
+    for (const dir of [projectBin, userBin]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(projectBin, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const base = homeEnv(home);
+    try {
+      const local = await runCli(["connect", "--json"], { ...base, PATH: [projectBin, base.PATH].join(path.delimiter) });
+      const pi = JSON.parse(local.stdout).detected.find((a) => a.id === "pi");
+      assert.strictEqual(pi.found, false, `a project-local pi is not Pi installed: ${local.stdout}`);
+      // Control: the same command in an ordinary PATH folder is found.
+      fs.copyFileSync(path.join(projectBin, "pi"), path.join(userBin, "pi"));
+      fs.chmodSync(path.join(userBin, "pi"), 0o755);
+      const user = await runCli(["connect", "--json"], { ...base, PATH: [userBin, base.PATH].join(path.delimiter) });
+      assert.strictEqual(JSON.parse(user.stdout).detected.find((a) => a.id === "pi").found, true, user.stdout);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

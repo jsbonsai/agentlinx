@@ -6,6 +6,39 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Launch hardening (2026-12-06)
+
+Found by running the real agent apps (Claude Code, Codex, omp, Antigravity) through install,
+cross-app messaging and uninstall with `scripts/verify-real-apps.mjs`, then reviewing each pass
+adversarially.
+
+- **`uninstall` leaves the computer as it found it.** Removing never takes a backup; a config
+  nothing else changed gets its `.before-agentlinx` original back byte for byte; a config file
+  AgentLinx created is deleted, and folders it created are removed once empty (recorded in
+  `~/.agentlinx/created.json`). Antigravity's cache of the AgentLinx tool schemas
+  (`~/.gemini/antigravity-cli/mcp/agentlinx`), which agy keeps after its entry is gone, is
+  removed. `--purge` also deletes `~/.local/state/agentlinx` (logs).
+- **`uninstall` no longer reports success it did not have.** A failed `claude`/`codex mcp
+  remove` while the entry is still there is `failed`, not "was not set"; an entry left for the
+  user to remove by hand makes `ok: false` and exit 1.
+- **App detection ignores `node_modules` on `PATH`.** npm and npx put the current project's
+  `node_modules/.bin` on `PATH`; a project depending on Pi's package made `up` "find" Pi and
+  write `~/.pi/agent/mcp.json`.
+- **`up` without a terminal prints a command that works.** The manual `claude mcp add` line it
+  prints for an app whose command is not on `PATH` now names a launcher that exists (the stable
+  copy is put in place first).
+- **Agents know their routed name at once.** `server_hello` to an admitted device includes the
+  joiner's own row; before, the joiner saw it only in the next roster frame.
+- **Tool definitions exist before a room does.** With no room configured, `tools/list` gives the
+  full schemas (`to`, `message`, …) rather than a bare `room` argument, so an agent started
+  before the room can see how to call `link_send`.
+- **The dashboard hides only the CLI's own connections**, by the hub's `ephemeral` mark, not by
+  name.
+- **Classic key exchange messages name the real requirement**: OpenSSL 3.5 (official Node
+  22.20+ or 24.5+), not "Node 24".
+- **Tests and `npm run smoke` run in a throwaway home.** The suite had been writing audit
+  records into the developer's real `~/.omp/audit.log`.
+
 ### Quickstart truth pass (2026-12-04)
 
 The path a new user walks, fixed end to end. Measurements and per-task notes: `LEDGER.md`.
@@ -104,7 +137,8 @@ The path a new user walks, fixed end to end. Measurements and per-task notes: `L
 - **Only verified local siblings are ephemeral in the roster.** The CLI's transient poll
   connections name themselves `omp-link-cli-<pid>`, and the hub marks a connection
   `ephemeral` only when its verified principal is the hub's own device — the same check
-  that admits a sibling with full permissions — never by the name it chose. `snapshotPeers`
+  that admits a sibling with full permissions — and it carries that name, so an agent on the
+  hub's own computer stays a peer and a name alone hides nobody. `snapshotPeers`
   filters those out, so a concurrent `omp-link` invocation on this machine never shows up in
   another invocation's peer list, while a different device that *calls itself*
   `omp-link-cli-…` stays visible.

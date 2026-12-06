@@ -8,6 +8,8 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { setCustomAuditLogPath } from "../../src/audit.js";
+import { NO_PERMISSIONS, getOrCreateDeviceIdentity, savePairedDevice } from "../../src/identity.js";
+import { LinkNode } from "../../src/link-node.js";
 import { EventBus, MAX_SUBSCRIBERS } from "../../src/events.js";
 import { describeTeam, deriveTerminalName, loadRepoPreconfig, resolveLaunchWorkspace } from "../../src/multi/server.js";
 import { decodeJoinTicket, encodeJoinTicket } from "../../src/ticket.js";
@@ -228,6 +230,29 @@ describe("quickstart truth: one `up`, agents named after and sharing their repos
     // C3 counterpart: every pass-through result carries the parent queue's count.
     const list = await t.callTool("link_list", {});
     assert.strictEqual(typeof list.result.structuredContent.pendingMessages, "number");
+  });
+
+  test("C14: the dashboard hides the CLI's own connections by the hub's mark, never a device by its name", async () => {
+    // A paired device of another key whose stored name looks like a CLI poll must be shown; a
+    // connection of the hub's own device that carries the CLI's name is the CLI, and is hidden.
+    const outsiderDir = fs.mkdtempSync(path.join(root, "outsider-"));
+    const outsider = getOrCreateDeviceIdentity(outsiderDir);
+    savePairedDevice({ principalId: outsider.principalId, fingerprint: outsider.fingerprint, certPem: outsider.certPem, deviceName: "omp-link-cli-999", permissions: NO_PERMISSIONS, pairedAt: Date.now() }, up.stateDir);
+    const hubUrl = `wss://127.0.0.1:${up.info.hub.port}`;
+    const outsiderNode = new LinkNode({ port: 0, customOmpDir: outsiderDir, terminalName: "not-cli" });
+    const cliNode = new LinkNode({ port: 0, customOmpDir: up.stateDir, terminalName: `omp-link-cli-${process.pid}` });
+    try {
+      assert.strictEqual((await outsiderNode.connectToHub(hubUrl, up.info.hub.fingerprint)).state, "authenticated");
+      assert.strictEqual((await cliNode.connectToHub(hubUrl, up.info.hub.fingerprint)).state, "authenticated");
+      const page = await httpGet(up.ui.url);
+      const token = /<meta name="agentlinx-session" content="([a-f0-9]+)">/.exec(page.text)?.[1];
+      const names = JSON.parse((await httpGet(`${up.ui.origin}api/state`, { "X-AgentLinx-Ui-Token": token })).text).agents.map((a) => a.name);
+      assert.ok(names.some((n) => n.includes("omp-link-cli-999")), `a device cannot hide by its name: ${JSON.stringify(names)}`);
+      assert.ok(!names.includes(`omp-link-cli-${process.pid}`), `the CLI's own poll is hidden: ${JSON.stringify(names)}`);
+    } finally {
+      await outsiderNode.stop();
+      await cliNode.stop();
+    }
   });
 
   test("A3: default names", () => {

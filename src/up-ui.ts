@@ -153,8 +153,10 @@ export async function startUpUi(opts: UpUiOptions): Promise<UpUiHandle> {
       }
     };
     const terminals = opts.node.getConnectedTerminalsList()
-      // The CLI connects as a short-lived sibling for each command; it is not an agent.
-      .filter((t) => !t.name.startsWith("omp-link-cli-"));
+      // The CLI connects as a short-lived sibling for each command; it is not an agent. The hub
+      // marks only that (its own device AND the CLI's name), so a paired device cannot hide from
+      // the dashboard by choosing the name.
+      .filter((t) => !t.ephemeral);
     const online = new Set(terminals.map((t) => t.principalId));
     return {
       ok: true,

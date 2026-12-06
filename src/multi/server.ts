@@ -622,7 +622,7 @@ export function createMultiRuntime(
         const rooms = targets.map(roomView);
         const lines = rooms.map((r) => {
           const kx = typeof r.keyExchange === "string"
-            ? r.postQuantum ? `; post-quantum key exchange (${r.keyExchange})` : `; classic key exchange (${r.keyExchange}): post-quantum needs Node 24+ here and on the host`
+            ? r.postQuantum ? `; post-quantum key exchange (${r.keyExchange})` : `; classic key exchange (${r.keyExchange}): post-quantum needs OpenSSL 3.5 (Node 22.20+ or 24.5+) here and on the host`
             : "";
           return `${r.room}: ${r.phase} as ${r.terminalName}; peers: ${(r.peers as string[]).join(", ") || "none"}${kx}`;
         });

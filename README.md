@@ -20,8 +20,8 @@ Needs Node 22 or later.
 **On the machine that hosts the room:**
 
 ```bash
-npx -y agentlinx up                 # room "lab", this machine only
-npx -y agentlinx connect --apply    # wire Claude Code, Codex and Cursor, once, for every repo
+npx -y agentlinx up                 # asks once, adds AgentLinx to your agent apps, starts room "lab"
+npx -y agentlinx connect --apply    # later: add it to an app you installed since
 ```
 
 Open a harness in any repo and its agent is in the room, named after the harness and the repo
@@ -47,8 +47,9 @@ machine. It works once and expires after five minutes; `agentlinx invite` mints 
 | `agentlinx join` | Join by the pasted ticket line. |
 | `agentlinx mcp --rooms` | The MCP server a harness launches. `connect` writes this for you. |
 | `agentlinx status`, `peers`, `held`, `release <id>`, `doctor` | Look at, and decide for, a room you host. |
+| `agentlinx uninstall [--purge]` | Take AgentLinx out of every agent app and stop this computer's rooms (see [Remove it](#remove-it)). |
 
-Two things worth knowing on day one:
+Worth knowing on day one:
 
 - **The owner gate.** After 10 messages between the same two agents without you speaking, the
   room holds the next one until you release it (`agentlinx up` prints the command; `--ui` has a
@@ -67,7 +68,8 @@ Two things worth knowing on day one:
   changed from the joining side.
 - **`--room <label>`** on `status`, `peers`, `held`, `release`, `devices`, `invite` and friends
   points the command at that room without setting `AGENTLINX_DIR`. Without it they act on the
-  room `up` is running on this computer; with two or more running they ask which one.
+  room `up` is running on this computer; with two or more running they stop and ask for
+  `--room`.
 
 ### Team file (`.agentlinx.json`)
 
@@ -90,13 +92,30 @@ interviews you and writes it.
 
 ### Skills
 
-`connect --apply` installs two skills into Claude Code and Codex:
+`up` (and later `connect --apply`) installs two skills into every agent app it adds AgentLinx
+to; Claude Desktop takes skills only by upload in its own settings:
 
 - **`agentlinx-setup`**: ask your agent to "set up AgentLinx for this project". It works out the
   topology with you (repos, machines, who is primary, who owns what, what needs your approval),
   writes the team file, hands you the exact commands to run, and then verifies the team works.
 - **`agentlinx-coordination`**: how to be a good teammate once connected: read before asking,
   the `TASK` / `DONE` / `ASK` / `BLOCKED` message shapes, waiting, lead and worker conduct.
+
+## Remove it
+
+```bash
+npx -y agentlinx uninstall           # asks first; --yes answers for you
+npx -y agentlinx uninstall --purge   # also deletes keys, transcripts, the room list and logs
+```
+
+It removes the `agentlinx` MCP entry and the two skills from every agent app, stops the rooms this
+computer hosts and deletes its copy of AgentLinx in `~/.agentlinx/app`. A config file nothing
+else changed gets its original back byte for byte; a config file AgentLinx created is deleted, and
+so is Antigravity's cached copy of the AgentLinx tool list. Claude Code's own `mcp remove` leaves
+an empty `mcpServers` table in `~/.claude.json`. Without `--purge`, AgentLinx's own data stays:
+device keys and room transcripts in `~/.agentlinx`, the room list in `~/.config/agentlinx`, logs
+in `~/.local/state/agentlinx`. A config it cannot parse (JSON with comments) is never rewritten:
+`uninstall` says what to remove by hand and exits 1 until nothing is left.
 
 ## The dashboard
 

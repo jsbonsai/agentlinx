@@ -103,7 +103,7 @@ compare fingerprints.
 
 ## link_list
 
-> List all Pi terminals currently connected to the link.
+> List the agents connected to the room, and which entry is the room host.
 
 No parameters. `details.terminals` is the full `TerminalDescriptor[]`, **including self**:
 
@@ -186,7 +186,7 @@ output it is.
 
 ## link_send
 
-> Send a message to one other Pi terminal on the link mesh.
+> Send a message to one other agent in the room, or to every agent with '*'.
 
 | Parameter | Type | Notes |
 |---|---|---|

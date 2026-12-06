@@ -685,7 +685,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         // new traffic. This is the delivery.
         const delivered = takeMessages(() => true);
         // What this connection to the room actually negotiated, read from the live TLS socket:
-        // X25519MLKEM768 only when both ends' OpenSSL supports it (Node 24+), else classic X25519.
+        // X25519MLKEM768 only when both ends' OpenSSL has ML-KEM (OpenSSL 3.5: official Node 22.20+ and 24.5+), else classic X25519.
         const keyExchange = usable() ? node.getNegotiatedKeyExchange() : null;
         const details = {
           state,
@@ -735,7 +735,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         if (keyExchange) {
           lines.push(isPostQuantumKeyExchange(keyExchange)
             ? `Connection to the room: TLS 1.3, post-quantum key exchange (${keyExchange}).`
-            : `Connection to the room: TLS 1.3, classic key exchange (${keyExchange}). Post-quantum key exchange needs Node 24 or later on this computer and on the room's host.`);
+            : `Connection to the room: TLS 1.3, classic key exchange (${keyExchange}). Post-quantum key exchange needs OpenSSL 3.5 (official Node 22.20+ or 24.5+) on this computer and on the room's host.`);
         }
         const routedAs = node.getRoutedName();
         if (routedAs) {

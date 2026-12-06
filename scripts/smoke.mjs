@@ -19,6 +19,17 @@ const CLI = path.join(ROOT, "bin", "omp-link.mjs");
 const MCP = path.join(ROOT, "bin", "agentlinx-mcp.mjs");
 const keep = process.argv.includes("--keep");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-smoke-"));
+// Everything this script starts gets a throwaway home, so a smoke run can neither read the
+// developer's own room list nor write into their ~/.agentlinx or ~/.omp.
+const home = path.join(tmp, "home");
+fs.mkdirSync(home);
+Object.assign(process.env, {
+  HOME: home,
+  XDG_CONFIG_HOME: path.join(home, ".config"),
+  XDG_STATE_HOME: path.join(home, ".local", "state"),
+  XDG_DATA_HOME: path.join(home, ".local", "share"),
+});
+for (const name of ["AGENTLINX_DIR", "OMP_DIR"]) delete process.env[name];
 const hubs = [];
 let failed = false;
 

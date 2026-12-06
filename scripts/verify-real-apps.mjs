@@ -17,9 +17,11 @@
 //                receiver replies PONG-<nonce>. Pass needs all four: both journal lines on the hub
 //                (routing) and both link_wait results in the receivers' traces (consumption).
 // Statuses are PASS, FAIL and BLOCKED (cannot run: missing login, binary). Only PASS is a pass.
-// PASS* is a trial that passed after a tool call failed and the model recovered: it is listed,
-// and its tool errors stay anomalies. Every stderr line and every trace error that is not
-// explained in KNOWN_NOISE below is an anomaly, and any anomaly makes the overall verdict FAIL.
+// PASS* is a trial that delivered after the model made a wrong tool call and corrected it itself
+// (MODEL_MISUSE below: an unknown command, a missing or misnamed argument). Those are reported
+// with their rate and cause and do not fail the run (owner decision, 2026-12-06). Any other tool
+// error could be AgentLinx's own and is an anomaly. Every stderr line and every trace error that
+// is not explained in KNOWN_NOISE below is an anomaly, and any anomaly makes the verdict FAIL.
 // The verdict says PASS only for the full scope (layers 0-3, every default app); anything less is
 // at best PARTIAL PASS. An interrupted or crashed run still writes its report (ABORTED / ERROR),
 // and every receipt is appended to receipts.jsonl the moment it is made.
@@ -58,8 +60,11 @@ const REQUIRED_LAYERS = [0, 1, 2, 3];
 const PARALLEL = Number(argv.parallel || 2);
 const LAYERS = new Set(String(argv.layers || "0,1,2,3").split(",").map(Number));
 const STAMP = new Date().toISOString().replace(/[:.]/g, "-");
-// Evidence lives beside the repo (git-ignored), not in a temp folder a reboot clears.
-const OUT = path.resolve(String(argv.out || path.join(REPO_ROOT, ".verify-runs", STAMP)));
+// Evidence lives in a durable folder outside every project: agents started in a test repo read
+// instructions (CLAUDE.md, AGENTS.md) from parent folders, so a run inside this repo would feed
+// them AgentLinx's own project rules. See projectAbove() below.
+const RUNS_DIR = path.join(HOME, ".cache", "agentlinx-verify");
+const OUT = path.resolve(String(argv.out || path.join(RUNS_DIR, STAMP)));
 const ROOM_DIR = path.join(HOME, ".agentlinx", "rooms", "lab");
 const APP_HOME = path.join(HOME, ".agentlinx", "app");
 const EXPECTED_TOOLS = ["link_discover", "link_exec", "link_list", "link_rooms", "link_send", "link_send_file", "link_status", "link_wait"];
@@ -73,6 +78,33 @@ const KNOWN_NOISE = [
   { app: "*", re: /^\[agentlinx-mcp\] serving \d+ room\(s\): [a-z0-9-]+$/, cause: "AgentLinx MCP server's startup line; it logs to stderr because stdout carries only JSON-RPC", hits: 0 },
 ];
 const appsThatRan = new Set();
+const notCovered = [];
+
+/** The nearest parent folder of `dir` that holds agent instructions or a repo, or null. */
+function projectAbove(dir) {
+  for (let d = path.dirname(dir); d !== path.dirname(d); d = path.dirname(d)) {
+    if (d === HOME) return null;
+    for (const f of ["CLAUDE.md", "AGENTS.md", "GEMINI.md", ".git"]) if (fs.existsSync(path.join(d, f))) return path.join(d, f);
+  }
+  return null;
+}
+
+/**
+ * Tool errors that are the model calling a tool wrongly, not AgentLinx failing: each pattern
+ * names the cause. A trial that still delivers with only these is PASS*; anything else is an
+ * anomaly. Matched against the error text the app recorded for the call.
+ */
+const MODEL_MISUSE = [
+  { re: /: command not found/, cause: "ran a tool's short name as a shell command (apps that show MCP tools as commands need the full mcp__agentlinx_… name)" },
+  { re: /missing required argument `[a-z_]+`/, cause: "left out a required argument (the app's own schema check)" },
+  { re: /"[a-z_]+" is required and must be a non-empty string/, cause: "left out a required argument (AgentLinx's schema check)" },
+  { re: /unknown (argument|option|flag)/i, cause: "passed an argument the tool does not take" },
+];
+const recoveredLog = [];
+function classifyToolError(t) {
+  const text = `${t.tool} ${t.text ?? ""} ${t.error ? JSON.stringify(t.error) : ""}`;
+  return MODEL_MISUSE.find((m) => m.re.test(text)) ?? null;
+}
 
 const receipts = [];
 const anomalies = [];
@@ -134,6 +166,14 @@ function freshRepo(name) {
 
 const which = (bin) => spawnSync("sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).stdout.trim() || null;
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+/** sha256 over every file in a folder (relative path and content), or null if it is missing. */
+function dirSha(dir) {
+  if (!fs.existsSync(dir)) return null;
+  const h = crypto.createHash("sha256");
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.isFile()) h.update(`${path.relative(dir, f)}\0`).update(fs.readFileSync(f)).update("\0"); } };
+  walk(dir);
+  return h.digest("hex");
+}
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const jsonLines = (text) => String(text).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 
@@ -214,18 +254,31 @@ function toolResults(app, stdout) {
         out.push({ tool, text, isError: e.isError === true || e.result?.isError === true });
       }
     }
+  } else if (app === "antigravity") {
+    // agy reports each tool step twice under one step_index: ACTIVE, then DONE or ERROR (an MCP
+    // tool error is state ERROR with tool_info.error {type: "TOOL_ERROR", message}). MCP tools go
+    // through its call_mcp_tool with {ServerName, ToolName, Arguments}. Checked against real agy
+    // 1.5.25 traces: one link_status call, and a failed plus a successful link_send.
+    for (const e of ev) {
+      const st = e.event === "step_update" ? e.step_update : null;
+      if (!st || st.step_type !== "tool" || st.state === "ACTIVE") continue;
+      const info = st.tool_info ?? {};
+      const p = info.parameters ?? {};
+      const tool = st.tool_name === "call_mcp_tool" ? `${p.ServerName}/${p.ToolName}` : `${st.tool_name} ${JSON.stringify(p)}`;
+      out.push({ tool, text: String(info.output ?? info.error?.message ?? ""), isError: st.state !== "DONE" || info.error != null, error: info.error });
+    }
   } else {
-    // No parser has been checked against a real trace from this app (Antigravity has never run
-    // signed in here). Nothing from it can count: see PARSER_VERIFIED.
+    // No parser has been checked against a real trace from this app. Nothing from it can count:
+    // see PARSER_VERIFIED.
     return [];
   }
   // Only a call to AgentLinx's own tool counts, named the way this app names it: a shell command
   // that merely mentions link_wait (`link_wait --help`, `echo link_wait`) is not a call.
-  const own = { claude: /^mcp__agentlinx__(link_[a-z_]+)$/, codex: /^agentlinx\/(link_[a-z_]+)$/, omp: /^\s*mcp__agentlinx_(link_[a-z_]+)(\s|$)/ }[app];
+  const own = { claude: /^mcp__agentlinx__(link_[a-z_]+)$/, codex: /^agentlinx\/(link_[a-z_]+)$/, omp: /^\s*mcp__agentlinx_(link_[a-z_]+)(\s|$)/, antigravity: /^agentlinx\/(link_[a-z_]+)$/ }[app];
   return out.map((r) => ({ ...r, link: (String(r.tool).match(own) ?? [null, null])[1] }));
 }
 /** Apps whose trace parser has been checked against real traces from that app. */
-const PARSER_VERIFIED = new Set(["claude", "codex", "omp"]);
+const PARSER_VERIFIED = new Set(["claude", "codex", "omp", "antigravity"]);
 
 /** Trace-level failures that are not tool results: model errors, non-success endings. */
 function traceErrors(app, stdout) {
@@ -237,6 +290,7 @@ function traceErrors(app, stdout) {
       if (last?.stopReason === "error") errs.push(`stopReason error: ${short(last.errorMessage, 200)}`);
     }
     if (app === "codex" && (e.type === "error" || e.type === "turn.failed")) errs.push(short(JSON.stringify(e), 300));
+    if (app === "antigravity" && (e.event === "error" || (e.event === "result" && e.result?.status !== "SUCCESS"))) errs.push(short(JSON.stringify(e), 300));
   }
   return errs;
 }
@@ -316,7 +370,7 @@ async function layer0(app) {
   else { try { fs.accessSync(entry.command, fs.constants.X_OK); } catch { problems.push(`command not executable: ${entry.command}`); } }
   const launcher = entry.args?.[0];
   if (!launcher || !path.isAbsolute(launcher) || !fs.existsSync(launcher)) problems.push(`launcher missing: ${launcher}`);
-  else if (!fs.realpathSync(launcher).startsWith(fs.realpathSync(APP_HOME) + path.sep) && !fs.realpathSync(launcher).startsWith(REPO_ROOT + path.sep)) problems.push(`launcher outside ~/.agentlinx/app: ${fs.realpathSync(launcher)}`);
+  else if (!fs.realpathSync(launcher).startsWith(fs.realpathSync(APP_HOME) + path.sep) && (argv.lifecycle || !fs.realpathSync(launcher).startsWith(REPO_ROOT + path.sep))) problems.push(`launcher outside ~/.agentlinx/app: ${fs.realpathSync(launcher)}`);
   if (JSON.stringify(entry.args?.slice(-3)) !== JSON.stringify(["--rooms", "--harness", app])) problems.push(`args end ${JSON.stringify(entry.args?.slice(-3))}`);
   record({ layer: 0, app, check: "MCP entry: absolute node + launcher that exist", status: problems.length ? "FAIL" : "PASS", reason: problems.join("; "), attempted: "inspect command and args", observed: `${entry.command} ${entry.args?.join(" ")}`, evidence: ev });
 
@@ -324,15 +378,15 @@ async function layer0(app) {
   const skillProblems = [];
   for (const dir of def.skillDirs) {
     for (const s of SKILLS) {
-      const got = path.join(dir, s, "SKILL.md");
-      const want = path.join(root, "skills", s, "SKILL.md");
-      if (!fs.existsSync(want)) skillProblems.push(`reference copy missing: ${want} (nothing to compare against)`);
-      else if (!fs.existsSync(got)) skillProblems.push(`missing ${got}`);
-      else if (sha(got) !== sha(want)) skillProblems.push(`${got} differs from ${want}`);
+      const got = path.join(dir, s);
+      const want = path.join(root, "skills", s);
+      if (!fs.existsSync(path.join(want, "SKILL.md"))) skillProblems.push(`reference copy missing: ${want} (nothing to compare against)`);
+      else if (!fs.existsSync(path.join(got, "SKILL.md"))) skillProblems.push(`missing ${got}`);
+      else if (dirSha(got) !== dirSha(want)) skillProblems.push(`${got} differs from ${want} (whole folder compared)`);
     }
   }
   for (const dir of def.mustNotHaveSkills ?? []) for (const s of SKILLS) if (fs.existsSync(path.join(dir, s))) skillProblems.push(`duplicate copy at ${path.join(dir, s)} (the app would list it twice)`);
-  return record({ layer: 0, app, check: "skills installed, byte-identical, not duplicated", status: skillProblems.length ? "FAIL" : "PASS", reason: skillProblems.join("; "), attempted: `sha256 of SKILL.md in ${def.skillDirs.join(", ")}`, observed: skillProblems.length ? skillProblems.join("; ") : "match", evidence: [] });
+  return record({ layer: 0, app, check: "skills installed, byte-identical, not duplicated", status: skillProblems.length ? "FAIL" : "PASS", reason: skillProblems.join("; "), attempted: `sha256 of each skill folder in ${def.skillDirs.join(", ")}`, observed: skillProblems.length ? skillProblems.join("; ") : "match", evidence: [] });
 }
 
 async function claudeHealth() {
@@ -463,7 +517,6 @@ async function trial(obs, sender, receiver, n) {
     + "Call link_wait with timeoutSec 50. If it returns no messages, call it again, at most 5 calls in total. "
     + "When a message starting with PING- arrives, reply to its sender with link_send, message exactly PONG- followed by the same suffix (for PING-12ab reply PONG-12ab). Then stop.";
   const sPrompt = senderPrompt(rName, nonce);
-    + `2) Call link_wait with timeoutSec 50, at most 3 calls, until a message from ${rName} arrives. Then stop.`;
   const [rc, ra] = APP_DEFS[receiver].headless(rPrompt, { allowSend: true });
   const rRun = run(`${tag}-receiver-${receiver}`, rc, ra, { cwd: rRepo, timeoutMs: 330_000 });
   const ready = await rosterHas(obs, rName, 90_000);
@@ -478,14 +531,20 @@ async function trial(obs, sender, receiver, n) {
     appsThatRan.add(app);
     scanStderr(app, res.files[1], res.stderr);
     for (const e of traceErrors(app, res.stdout)) anomalies.push({ app, source: res.files[0], line: e });
-    for (const t of toolResults(app, res.stdout)) if (t.isError) anomalies.push({ app, source: res.files[0], line: `tool error ${t.tool}: ${short(t.text || JSON.stringify(t.error), 240)}` });
+    for (const t of toolResults(app, res.stdout)) {
+      if (!t.isError) continue;
+      const misuse = classifyToolError(t);
+      const line = `tool error ${short(t.tool, 120)}: ${short(t.text || JSON.stringify(t.error), 240)}`;
+      if (misuse) recoveredLog.push({ app, source: res.files[0], line, cause: misuse.cause, tag });
+      else anomalies.push({ app, source: res.files[0], line });
+    }
   }
   const j = journalSince(started);
   const ev = [evidence(`${tag}-journal.json`, JSON.stringify(j, null, 2)), evidence(`${tag}-meta.json`, JSON.stringify({ sender, receiver, sName, rName, nonce }, null, 2)), ...rRes.files, ...(sRes?.files ?? [])];
   if (![sender, receiver].every((a) => PARSER_VERIFIED.has(a))) return record({ layer: 3, app: `${sender}→${receiver}`, check: `trial ${n}`, status: "BLOCKED", reason: "a trace parser for this app has not been checked against a real trace", attempted: `${sName} → ${rName}`, observed: "", evidence: ev });
   const oracles = { receiverOnline: ready, ...evaluateTrial({ sender, receiver, sName, rName, nonce, journal: j, rStdout: rRes.stdout, sStdout: sRes?.stdout ?? null }) };
   const failed = Object.entries(oracles).filter(([, v]) => !v).map(([k]) => k);
-  const recovered = [[receiver, rRes], [sender, sRes]].flatMap(([app, res]) => (res ? toolResults(app, res.stdout).filter((t) => t.isError).map((t) => `${app}: ${short(t.tool, 60)}`) : []));
+  const recovered = recoveredLog.filter((x) => x.tag === tag).map((x) => `${x.app}: ${short(x.line, 90)}`);
   return record({ layer: 3, app: `${sender}→${receiver}`, pair: `${sender}→${receiver}`, check: `trial ${n}: PING-${nonce} / PONG-${nonce}`, status: failed.length ? "FAIL" : "PASS", recovered, reason: `failed oracles: ${failed.join(", ")}`, attempted: `${sName} → ${rName}`, observed: JSON.stringify(oracles), evidence: ev });
 }
 
@@ -576,6 +635,9 @@ const withoutOurs = (table) => Object.fromEntries(Object.entries(table).filter((
 
 async function layer4() {
   const before = Object.fromEntries(APPS.map((a) => [a, othersSnapshot(a)]));
+  // uninstall deletes up.json: read the hub's pid first, or "stopped" could not fail.
+  let hubPid = null;
+  try { hubPid = readJson(path.join(ROOM_DIR, "up.json")).pid; } catch {}
   const cli = path.join(fs.realpathSync(path.join(APP_HOME, "current")), "bin", "agentlinx.mjs");
   const r = await run("L4-uninstall", process.execPath, [cli, "uninstall", "--yes", "--json"], { timeoutMs: 120_000 });
   scanStderr("uninstall", r.files[1], r.stderr);
@@ -588,21 +650,26 @@ async function layer4() {
     for (const [when, t] of [["before", before[app]], ["after", after]]) if (t.__unreadable) problems.push(`could not read the table ${when}: ${t.__unreadable}`);
     if ("agentlinx" in after) problems.push("agentlinx entry still present");
     if (JSON.stringify(withoutOurs(before[app])) !== JSON.stringify(withoutOurs(after))) problems.push("another server's entry changed");
+    if (Object.keys(withoutOurs(before[app])).length === 0) notCovered.push(`${app}: "other entries untouched" had nothing to compare (only AgentLinx's entry existed); tests/regression/one-command-up.test.mjs covers it in a temp HOME.`);
     for (const dir of APP_DEFS[app].skillDirs) for (const sk of SKILLS) if (fs.existsSync(path.join(dir, sk))) problems.push(`skill left: ${path.join(dir, sk)}`);
     record({ layer: 4, app, check: "entry and skills removed, other entries untouched", status: problems.length ? "FAIL" : "PASS", reason: problems.join("; "), attempted: "compare MCP tables before/after", observed: `${Object.keys(before[app]).length} → ${Object.keys(after).length} entries`, evidence: [evidence(`L4-${app}.json`, JSON.stringify({ before: before[app], after }, null, 2))] });
   }
   let alive = false;
-  try { process.kill(readJson(path.join(ROOM_DIR, "up.json")).pid, 0); alive = true; } catch {}
-  record({ layer: 4, app: "uninstall", check: "room stopped and ~/.agentlinx/app removed", status: !alive && !fs.existsSync(APP_HOME) ? "PASS" : "FAIL", reason: `room alive=${alive}, app dir exists=${fs.existsSync(APP_HOME)}`, attempted: "pid check, stat", observed: `alive=${alive}`, evidence: [] });
+  if (hubPid) { try { process.kill(hubPid, 0); alive = true; } catch {} }
+  record({ layer: 4, app: "uninstall", check: "room stopped and ~/.agentlinx/app removed", status: hubPid && !alive && !fs.existsSync(APP_HOME) ? "PASS" : "FAIL", reason: hubPid ? `hub pid ${hubPid} alive=${alive}, app dir exists=${fs.existsSync(APP_HOME)}` : "no hub pid recorded before uninstall: nothing to check", attempted: "hub pid (read before uninstall) and stat", observed: `pid ${hubPid} alive=${alive}`, evidence: [] });
 }
 
 // ---------------------------------------------------------------- lifecycle (opt-in: --lifecycle <tarball>)
 
 /** AgentLinx's own data, which a plain `uninstall` keeps on purpose (only --purge deletes it). */
-const KEPT_BY_DESIGN = new Set([".agentlinx", ".agentlinx/identity", ".agentlinx/rooms", ".agentlinx/audit.log", ".config/agentlinx", ".config/agentlinx/rooms.json"]);
+const KEPT_BY_DESIGN = new Set([".agentlinx", ".agentlinx/identity", ".agentlinx/rooms", ".agentlinx/audit.log", ".config/agentlinx", ".config/agentlinx/rooms.json", ".local/state/agentlinx", ".local/state/agentlinx/logs"]);
+/** Differences that are not AgentLinx's own writes, each with its cause. Listed, not failed. */
+const EXPLAINED_DIFFS = [
+  { key: ".claude.json#mcpServers", from: "<no key>", to: "{}", cause: "Claude Code's own `claude mcp add` creates the table and `claude mcp remove` leaves it empty; AgentLinx edits Claude Code only through those commands" },
+];
 function keptSnapshot() {
   const out = new Set();
-  for (const top of [".agentlinx", ".config/agentlinx"]) {
+  for (const top of [".agentlinx", ".config/agentlinx", ".local/state/agentlinx"]) {
     const abs = path.join(HOME, top);
     if (!fs.existsSync(abs)) continue;
     out.add(top);
@@ -620,8 +687,13 @@ function touchedSnapshot() {
     [".agents"], [".gemini/config/mcp_config.json"], [".gemini/config/mcp_config.json.before-agentlinx"], [".gemini/config/skills"],
     [".omp/agent/mcp.json"], [".omp/agent/mcp.json.before-agentlinx"], [".omp/agent/skills"],
     [".config/opencode/opencode.json"], [".config/opencode/opencode.json.before-agentlinx"],
-    [".pi"], [".cursor/mcp.json"], [".config/Claude/claude_desktop_config.json"],
+    [".pi"], [".cursor/mcp.json"], [".cursor/mcp.json.before-agentlinx"],
+    [".config/Claude/claude_desktop_config.json"], [".config/Claude/claude_desktop_config.json.before-agentlinx"],
     [".agentlinx/app"], [".agentlinx/created.json"],
+    // What agy caches for each MCP server it starts; uninstall removes AgentLinx's.
+    [".gemini/antigravity-cli/mcp", /^agentlinx$/],
+    // Legacy state path: nothing AgentLinx runs for a user should write here.
+    [".omp/audit.log"], [".omp/identity"],
   ];
   const snap = {};
   const walk = (abs, depth, only) => {
@@ -630,22 +702,25 @@ function touchedSnapshot() {
     const rel = path.relative(HOME, abs);
     if (st.isDirectory()) {
       if (!only) snap[rel] = "dir";
-      if (depth < 5) for (const e of fs.readdirSync(abs)) if (!only || only.test(e)) walk(path.join(abs, e), depth + 1, null);
+      if (depth < 8) for (const e of fs.readdirSync(abs)) if (!only || only.test(e)) walk(path.join(abs, e), depth + 1, null);
     } else if (st.isFile()) snap[rel] = sha(abs);
     else snap[rel] = "other";
   };
   for (const [r, only] of roots) walk(path.join(HOME, r), 0, only ?? null);
-  try { snap[".claude.json#mcpServers"] = JSON.stringify(readJson(path.join(HOME, ".claude.json")).mcpServers ?? {}); } catch {}
+  // A missing key and an empty table are different states: compare them as such.
+  try { const d = readJson(path.join(HOME, ".claude.json")); snap[".claude.json#mcpServers"] = "mcpServers" in d ? JSON.stringify(d.mcpServers) : "<no key>"; } catch (err) { snap[".claude.json#mcpServers"] = `<unreadable: ${err.message}>`; }
   return snap;
 }
 
+const INSTALL_CWD = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-install-cwd-"));
 async function installViaTerminal(tarball) {
   // What a person does: `npx -y agentlinx up` in a terminal and answers the one question "y".
   const cmd = `printf 'y\\n' | script -qec ${JSON.stringify(`npx -y --package=${tarball} agentlinx up --detach`)} /dev/null`;
-  const r = await run("LC-install", "sh", ["-c", cmd], { timeoutMs: 300_000 });
+  // Outside every project: npx puts the current project's node_modules/.bin on PATH.
+  const r = await run("LC-install", "sh", ["-c", cmd], { cwd: INSTALL_CWD, timeoutMs: 300_000 });
   const out = r.stdout.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
   const expected = APPS.filter((a) => which(APP_DEFS[a].bin));
-  const missing = expected.filter((a) => !new RegExp(`added\\s+${{ claude: "Claude Code", codex: "Codex", omp: "omp", antigravity: "Antigravity" }[a]}`).test(out));
+  const missing = expected.filter((a) => !new RegExp(`^\\s*added\\s+${{ claude: "Claude Code", codex: "Codex", omp: "omp", antigravity: "Antigravity" }[a]}\\b`, "m").test(out));
   const up = /room "lab" is up/.test(out);
   // npx caches by package spec: prove the copy that runs is the tarball under test, every file of
   // it, not a stale one.
@@ -708,6 +783,8 @@ async function main() {
   };
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { finish(versions, "ABORTED"); process.exit(130); });
   process.stdout.write(`AgentLinx real-app verification → ${OUT}\n`);
+  const above = projectAbove(path.join(OUT, "repos", "x"));
+  if (!record({ layer: 0, app: "harness", check: "test repos sit outside every project (agents load parent CLAUDE.md/AGENTS.md)", status: above ? "FAIL" : "PASS", reason: `${above} is above the test repos: pass --out outside it`, attempted: "walk up from the repos folder", observed: above ?? "none", evidence: [] })) return finish(versions);
   let before = null;
   let keptBefore = null;
   if (argv.lifecycle) {
@@ -722,7 +799,7 @@ async function main() {
     if (!(await installViaTerminal(tarball))) return finish(versions);
     // A second `up` changes nothing: no question, no edit, the running room reported.
     const once = touchedSnapshot();
-    const again = await run("LC-up-again", "sh", ["-c", `script -qec ${JSON.stringify(`npx -y --package=${tarball} agentlinx up --detach`)} /dev/null < /dev/null`], { timeoutMs: 180_000 });
+    const again = await run("LC-up-again", "sh", ["-c", `script -qec ${JSON.stringify(`npx -y --package=${tarball} agentlinx up --detach`)} /dev/null < /dev/null`], { cwd: INSTALL_CWD, timeoutMs: 180_000 });
     const twice = touchedSnapshot();
     const changed = Object.keys({ ...once, ...twice }).filter((k) => once[k] !== twice[k]);
     const againOut = again.stdout.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
@@ -781,7 +858,10 @@ async function main() {
   if (before) {
     const after = touchedSnapshot();
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
-    const diff = keys.filter((k) => before[k] !== after[k]).map((k) => `${k}: ${before[k] === undefined ? "added" : after[k] === undefined ? "removed" : "changed"}`);
+    const changed = keys.filter((k) => before[k] !== after[k]);
+    const explained = changed.map((k) => ({ k, e: EXPLAINED_DIFFS.find((x) => x.key === k && x.from === before[k] && x.to === after[k]) })).filter((x) => x.e);
+    const diff = changed.filter((k) => !explained.some((x) => x.k === k)).map((k) => `${k}: ${before[k] === undefined ? "added" : after[k] === undefined ? "removed" : `changed (${short(before[k], 40)} → ${short(after[k], 40)})`}`);
+    for (const x of explained) notCovered.push(`L5 explained difference ${x.k}: ${before[x.k]} → ${after[x.k]}. ${x.e.cause}.`);
     const newKept = [...keptSnapshot()].filter((k) => !keptBefore.has(k));
     const unexpected = newKept.filter((k) => !KEPT_BY_DESIGN.has(k));
     record({ layer: 5, app: "uninstall", check: "what uninstall keeps is only AgentLinx's own data (keys, transcripts, room list)", status: unexpected.length ? "FAIL" : "PASS", reason: `unexpected: ${unexpected.join(", ")}`, attempted: "~/.agentlinx and ~/.config/agentlinx before install vs after uninstall", observed: newKept.length ? `created and kept: ${newKept.join(", ")}` : "nothing new kept", evidence: [] });
@@ -802,6 +882,7 @@ function markErrors(app, stdout) {
     if (app === "claude") for (const c of e.message?.content ?? []) if (c.type === "tool_result") c.is_error = true;
     if (app === "codex" && e.item?.type === "mcp_tool_call") e.item.status = "failed";
     if (app === "omp" && e.type === "tool_execution_end") e.isError = true;
+    if (app === "antigravity" && e.step_update?.step_type === "tool" && e.step_update.state === "DONE") e.step_update.state = "ERROR";
   });
 }
 /** The same calls, but not to AgentLinx: another server's tool, or a shell line that only mentions it. */
@@ -810,13 +891,14 @@ function renameTools(app, stdout) {
     if (app === "claude") for (const c of e.message?.content ?? []) if (c.type === "tool_use") c.name = String(c.name).replace("mcp__agentlinx__", "mcp__other__");
     if (app === "codex" && e.item?.type === "mcp_tool_call") e.item.server = "other";
     if (app === "omp" && e.type === "tool_execution_start" && typeof e.args?.command === "string") e.args.command = `echo ${e.args.command}`;
+    if (app === "antigravity" && e.step_update?.tool_info?.parameters?.ServerName === "agentlinx") e.step_update.tool_info.parameters.ServerName = "other";
   });
 }
 
 function selfTest(dir) {
   let runDir = dir;
   if (!runDir) {
-    const idx = path.join(REPO_ROOT, ".verify-runs", "index.jsonl");
+    const idx = path.join(RUNS_DIR, "index.jsonl");
     const runs = fs.existsSync(idx) ? jsonLines(fs.readFileSync(idx, "utf8")).filter((r) => (r.counts?.PASS ?? 0) > 0) : [];
     runDir = runs.at(-1)?.out ?? null;
   }
@@ -893,7 +975,7 @@ function finish(versions, forced = null) {
   const manifest = [];
   try { for (const f of fs.readdirSync(path.join(OUT, "evidence")).sort()) manifest.push(`${sha(path.join(OUT, "evidence", f))}  evidence/${f}`); } catch {}
   try { fs.writeFileSync(path.join(OUT, "MANIFEST.sha256"), `${manifest.join("\n")}\n`); } catch {}
-  const report = { verdict, scope, counts, anomalies: anomalies.length, versions, identity: id, apps: APPS, trials: TRIALS, layers: [...LAYERS], pairs, out: OUT, receipts, anomalyList: anomalies };
+  const report = { verdict, scope, counts, anomalies: anomalies.length, versions, identity: id, apps: APPS, trials: TRIALS, layers: [...LAYERS], pairs, out: OUT, receipts, anomalyList: anomalies, recovered: recoveredLog };
   fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
   const pct = (x) => `${Math.round(x * 100)}%`;
   const md = [
@@ -910,6 +992,12 @@ function finish(versions, forced = null) {
     "", "## Receipts", "",
     "| L | App | Check | Status | Observed / reason | Evidence |", "|---|---|---|---|---|---|",
     ...receipts.map((r) => `| ${r.layer} | ${r.app} | ${r.check} | ${r.status === "PASS" && r.recovered?.length ? "PASS*" : r.status} | ${short(r.status === "PASS" ? (r.recovered?.length ? `${r.observed} · recovered: ${r.recovered.join("; ")}` : r.observed) : r.reason, 220).replace(/\|/g, "\\|")} | ${(r.evidence ?? []).map((e) => e.replace(/^evidence\//, "")).join("<br>")} |`),
+    "", "## Recovered model errors (PASS*: delivered anyway; reported, not failing)", "",
+    ...(recoveredLog.length ? [
+      `${recoveredLog.length} wrong tool calls in ${new Set(recoveredLog.map((x) => x.tag)).size} of ${allN} trials, by cause:`,
+      ...Object.entries(recoveredLog.reduce((a, x) => ({ ...a, [`${x.app}: ${x.cause}`]: (a[`${x.app}: ${x.cause}`] ?? 0) + 1 }), {})).map(([k, n]) => `- ${n} × ${k}`),
+      "", ...recoveredLog.map((x) => `- ${x.tag} (${x.source}): ${x.line.replace(/\|/g, "\\|")}`),
+    ] : ["None."]),
     "", "## Anomalies (unexplained output; each one fails the run until explained or fixed)", "",
     ...(anomalies.length ? anomalies.map((a) => `- **${a.app}** (${a.source}): ${a.line.replace(/\|/g, "\\|")}`) : ["None."]),
     "", "## Not covered by this run (a PASS says nothing about these)", "",
@@ -921,6 +1009,7 @@ function finish(versions, forced = null) {
     "- The npm registry package: this run installs from a local tarball or an existing install.",
     "- Everything runs in this computer's real HOME, one trial after another in the same room.",
     "- Apps not installed here, not signed in, or without a checked trace parser (see BLOCKED rows).",
+    ...notCovered.map((n) => `- ${n}`),
     "", "## Explained noise (not counted)", "", ...KNOWN_NOISE.map((k) => `- ${k.app}: \`${k.re.source}\` (${k.hits} lines): ${k.cause}`),
   ].join("\n");
   fs.writeFileSync(path.join(OUT, "report.md"), `${md}\n`);

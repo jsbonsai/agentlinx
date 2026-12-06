@@ -264,7 +264,8 @@ hub and left out: a connection whose verified principal is the hub's own device 
 name is `omp-link-cli-<pid>`. An in-flight `agentlinx` invocation on the same machine does not
 show up as a peer, while agents on the hub's computer are listed like any other. A different
 device that *chooses* a `omp-link-cli-…` name stays visible, so nothing can hide itself by its
-name. The hub's own row (`<host>-hub`) is listed and, in `link_list`, labelled as the room
+name; the dashboard hides the same marked connections and nothing else. `peers` and `status`
+list agents. In `link_list` the hub's own row (`<host>-hub`) is listed and labelled as the room
 host: messages from the person running the room come from it. With no usable hub it prints
 `{connected:false, ok:false, reason:"no-hub", error}` and exits `3` — never a silent
 empty roster.
