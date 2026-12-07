@@ -5,10 +5,12 @@
  * Without wake, a message to an idle agent is appended to its context and waits for the next
  * prompt a person types. With wake it starts a turn, so two agents can ping-pong forever and
  * spend real money while nobody watches. The budget bounds that: at most `perHour` wakes in any
- * sliding hour from other agents. Two senders never count against it and always wake:
+ * sliding hour from other agents. Two senders never count against it and always wake, both
+ * identified by the device the hub verified on their TLS connection (`originPrincipalId`), never
+ * by a name, because every member chooses its own name:
  *
- *   - names starting with `claude-` (the supervising Claude session), and
- *   - the hub's own name (`omp-link send` from the hub owner arrives under it).
+ *   - this device's own agents (siblings: the supervising Claude session on this machine), and
+ *   - the hub's device (the hub owner's `agentlinx send`).
  *
  * A message that the budget refuses is still delivered; it only waits for the next turn. The
  * first refusal of a spell posts one notice, and the next allowed wake re-arms it.
@@ -20,8 +22,13 @@ export const DEFAULT_WAKE_BUDGET = 20;
 export const WAKE_WINDOW_MS = 60 * 60 * 1000;
 /** Upper bound for a configured budget; anything larger is a typo, not a policy. */
 export const MAX_WAKE_BUDGET = 10_000;
-/** Senders whose name starts with this always wake and never spend the budget. */
-export const WAKE_EXEMPT_PREFIX = "claude-";
+/** The devices whose messages always wake and never spend the budget. */
+export interface WakeTrust {
+  /** This agent's own device principal: its siblings share it. */
+  self: string;
+  /** The hub's device principal, when known. */
+  hub: string | null | undefined;
+}
 
 /** `--link-wake` / `OMP_LINK_WAKE`: the flag wins; the env accepts `1`, `true`, `yes`, `on`. */
 export function resolveWakeEnabled(flag: unknown, env: string | undefined): boolean {
@@ -44,9 +51,14 @@ export function parseWakeBudget(...candidates: unknown[]): number {
   return DEFAULT_WAKE_BUDGET;
 }
 
-export function isWakeExempt(from: string, hubName: string | null | undefined): boolean {
-  if (from.startsWith(WAKE_EXEMPT_PREFIX)) return true;
-  return !!hubName && from === hubName;
+/**
+ * `senderPrincipal` must be the hub-bound `originPrincipalId` of the message, not anything the
+ * sender wrote. A missing principal is never exempt.
+ */
+export function isWakeExempt(senderPrincipal: string | null | undefined, trust: WakeTrust): boolean {
+  if (typeof senderPrincipal !== "string" || senderPrincipal.length === 0) return false;
+  if (senderPrincipal === trust.self) return true;
+  return typeof trust.hub === "string" && trust.hub.length > 0 && senderPrincipal === trust.hub;
 }
 
 export interface WakeDecision {
@@ -74,8 +86,8 @@ export class WakeBudget {
   }
 
   /** Decide for one message that reached an idle agent. Spends a wake when it allows one. */
-  decide(from: string, hubName: string | null | undefined): WakeDecision {
-    if (isWakeExempt(from, hubName)) return { wake: true, exempt: true, notice: null };
+  decide(senderPrincipal: string | null | undefined, trust: WakeTrust): WakeDecision {
+    if (isWakeExempt(senderPrincipal, trust)) return { wake: true, exempt: true, notice: null };
     this.prune();
     if (this.stamps.length < this.perHour) {
       this.stamps.push(this.now());
@@ -100,7 +112,7 @@ export class WakeBudget {
       ? ` For about ${Math.max(1, Math.ceil((this.stamps[0] + WAKE_WINDOW_MS - this.now()) / 60_000))} more minutes, a`
       : " A";
     return `${head}${until} message from another agent is added to this conversation without `
-      + `starting a turn; it is read on the next turn. Messages from ${WAKE_EXEMPT_PREFIX}* and `
+      + "starting a turn; it is read on the next turn. Messages from this device's own agents and "
       + "from the hub owner still wake this agent.";
   }
 }

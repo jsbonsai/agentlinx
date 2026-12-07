@@ -206,8 +206,8 @@ of both, and nothing produces one except the receiver choosing to send it.
 
 Waiting does not require a live run when the receiver was started with
 `--link-wake`: an arriving message then starts a turn by itself, within its wake
-budget (20 wakes an hour from other agents by default; `claude-*` senders and the
-hub owner are not counted). Without it, a message to an idle agent waits in its
+budget (20 wakes an hour from other agents by default; this machine's own agents
+and the hub owner are not counted, by device, never by name). Without it, a message to an idle agent waits in its
 conversation until its next prompt. Either way, keeping a run alive to wait —
 sleeping, or polling `link_list` — buys nothing.
 

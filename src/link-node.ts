@@ -400,6 +400,8 @@ export class LinkNode {
   private hubRoster: TerminalDescriptor[] = [];
   /** The name the hub gives its own row in the roster it attests (the row it marks `isSelf`). */
   private hubOwnName: string | null = null;
+  /** The principal on the hub's own attested roster row (`isSelf`): the hub's device. */
+  private hubOwnPrincipal: string | null = null;
   /** Client only: the name the hub's roster lists for this terminal (see `absorbRoster`). */
   private hubAssignedName: string | null = null;
   /** The label this agent sends in its hello, or null when it sends none. */
@@ -3932,6 +3934,7 @@ export class LinkNode {
     this.helloCarriedInviteSecret = false;
     this.hubRoster = [];
     this.hubOwnName = null;
+    this.hubOwnPrincipal = null;
     this.hubAssignedName = null;
     this.rejectPendingRequests(reason);
     this.resolvePendingReceipts("not delivered: lost the hub");
@@ -4396,9 +4399,10 @@ export class LinkNode {
   private absorbRoster(terminals: TerminalDescriptor[] | undefined): void {
     if (!Array.isArray(terminals)) return;
     // The hub's own row is the one it marks `isSelf` in its attestation. Kept before the flag is
-    // cleared below: `--link-wake` exempts that name, the one `omp-link send` (the owner) uses.
+    // cleared below. `--link-wake` exempts the hub's device (its principal), never a name.
     const hubRow = terminals.find((t) => !!t && t.isSelf === true && typeof t.name === "string");
     this.hubOwnName = hubRow ? hubRow.name : null;
+    this.hubOwnPrincipal = hubRow && typeof hubRow.principalId === "string" && hubRow.principalId.length > 0 ? hubRow.principalId : null;
     // The hub routes this terminal by the name IT holds for it, which can differ from the one
     // this node asked for: a name taken in the room gets an `@<6 hex>` suffix, and a device
     // paired by invite keeps the name stored when it joined. Record it and say so once, so a
@@ -5145,6 +5149,16 @@ export class LinkNode {
   }
 
   /**
+   * The hub's device principal: this node's own when it hosts, else the one on the hub's own row
+   * of the last roster it attested over the pinned TLS connection. Null while not in a room.
+   */
+  public get hubPrincipalId(): string | null {
+    if (this.role === "hub") return this.identity.principalId;
+    if (this.role === "client") return this.hubOwnPrincipal;
+    return null;
+  }
+
+  /**
    * Authoritative membership. On a hub this is built from live connections; on a client it is
    * whatever the hub last published, because a client has no inbound connections of its own.
    */
@@ -5338,6 +5352,7 @@ export class LinkNode {
     this.threads.clear();
     this.hubRoster = [];
     this.hubOwnName = null;
+    this.hubOwnPrincipal = null;
     this.hubAssignedName = null;
     this.role = "disconnected";
   }

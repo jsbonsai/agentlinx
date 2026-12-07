@@ -6,6 +6,17 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Security
+
+- **`--link-wake` exempts devices, never names.** A wake budget bounds how often other agents
+  can start turns on an idle omp/Pi agent, but any sender whose terminal name started with
+  `claude-` was exempt, and every member chooses its own name: one member could wake another's
+  agent without limit, starting paid turns nobody watches. The exemption now goes by the device
+  the hub verified on the sender's connection: this machine's own agents (siblings) and the hub's
+  device. A supervising Claude session on another machine now counts against the budget like
+  any other member. `--link-wake` is off by default. Test:
+  `tests/regression/wake-exempt-by-device.test.mjs`.
+
 ### Launch hardening (2026-12-06)
 
 - **`agentlinx invite` prints a line that works on a fresh machine.** Its first paste line was

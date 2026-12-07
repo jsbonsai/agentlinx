@@ -57,7 +57,7 @@ import {
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
-import { WakeBudget, parseWakeBudget, resolveWakeEnabled, WAKE_EXEMPT_PREFIX } from "./src/wake.js";
+import { WakeBudget, parseWakeBudget, resolveWakeEnabled } from "./src/wake.js";
 import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH, framePeerMessage, framePeerMessageParts } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
@@ -298,7 +298,7 @@ export default function (pi: ExtensionAPI) {
     description:
       "Start a turn when a peer message reaches this agent while it is idle (also OMP_LINK_WAKE=1). "
       + "Off by default: an idle agent otherwise reads the message on the next prompt. Wakes from "
-      + `other agents are budgeted per hour (--link-wake-budget); ${WAKE_EXEMPT_PREFIX}* senders and the hub owner are exempt.`,
+      + "other agents are budgeted per hour (--link-wake-budget); this device's own agents and the hub owner are exempt.",
     type: "boolean",
     default: false,
   });
@@ -501,7 +501,11 @@ export default function (pi: ExtensionAPI) {
       pi.sendMessage(message);
       return;
     }
-    const decision = wakeBudget().decide(message.details.from ?? "", linkNode?.hubTerminalName ?? null);
+    // By the device the hub verified for the sender, never by its name: names are self-chosen.
+    const decision = wakeBudget().decide(message.details.originPrincipalId, {
+      self: linkNode?.identity.principalId ?? "",
+      hub: linkNode?.hubPrincipalId ?? null,
+    });
     if (!decision.wake) {
       pi.sendMessage(message);
       if (decision.notice) {
@@ -1288,7 +1292,7 @@ export default function (pi: ExtensionAPI) {
         : `Link is ${state}${currentRoom ? ` in room "${currentRoom.label}"` : ""} with ${details.peers.length} other agent(s).`;
       const lines = [summary];
       if (details.wake) {
-        lines.push(`  Wake on: ${details.wake.usedThisHour} of ${details.wake.budgetPerHour} wakes from other agents used this hour (${WAKE_EXEMPT_PREFIX}* and the hub owner are exempt).`);
+        lines.push(`  Wake on: ${details.wake.usedThisHour} of ${details.wake.budgetPerHour} wakes from other agents used this hour (this device's own agents and the hub owner are exempt).`);
       }
       // Names are hub-authenticated display names already, so nothing peer-controlled is printed raw.
       for (const t of details.threads) {
