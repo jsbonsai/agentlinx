@@ -145,4 +145,12 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
     process by the last node constructed, so the reader's folder was served. With the control
     readable, the result above stood. Default invites refused everything (capability gate).
     Fixed for rc-3: inspection refuses a home folder, a parent of it or `/`.
+12. The CTO agent then ran rc-2 on a real LAN (hub in a container under systemd, a Pi and a Claude
+    Code member on another machine): attach, both-way messages, restarts of the app and of the
+    hub, and an outsider refused all passed. It found that `agentlinx invite`'s first paste line
+    named the old `omp-link` CLI, that `join` without `--omp-dir` exited 2, and that `serve
+    --bind` was an unknown flag. Fixed for rc-4, each with a test that fails on rc-3. The rc-3
+    real-app run failed 2 of 86: Antigravity's account hit its weekly quota mid-run (429,
+    "Individual quota reached", reset in about 6 days). Not a product fault, and still not a pass:
+    an app that cannot run leaves the release without full evidence.
 

@@ -180,8 +180,10 @@ export const COMMANDS = Object.freeze([
       "fingerprint is refused before anything is sent: paste the whole line /link invite printed.",
       "Never creates a room. Discovery offers candidates; you choose one.",
       "From a terminal, --omp-dir names a state directory whose fresh identity joins by the",
-      "invite, and the room is remembered in that directory's link.json before the CLI exits.",
-      "A secret of - is read from OMP_LINK_INVITE_CODE, so it stays off the command line.",
+      "invite (default ~/.agentlinx/rooms/<room>), and the room is remembered in that",
+      "directory's link.json before the CLI exits; --connect also registers it and wires this",
+      "machine's agents. A secret of - is read from AGENTLINX_INVITE_CODE (or",
+      "OMP_LINK_INVITE_CODE), so it stays off the command line.",
       "--name is the name the host stores for the joined device and routes it by from then on",
       "(default: this machine's short hostname); --room labels the room in link.json.",
       "With no positionals, AGENTLINX_TICKET (the single line `up` prints) supplies the endpoint,",
@@ -277,7 +279,7 @@ export const COMMANDS = Object.freeze([
       "what this machine's agents share (metadata, content, diff); --grant read,files adds the",
       "file inbox. That decision is yours, taken here, before the line leaves your screen.",
       "--json adds endpoint, fingerprint, room and joinCommand: the one line the other machine",
-      "pastes. It passes the secret in OMP_LINK_INVITE_CODE for that command, never on argv.",
+      "pastes. It passes the secret in AGENTLINX_INVITE_CODE for that command, never on argv.",
     ],
   }),
   command({
@@ -404,7 +406,7 @@ export const COMMANDS = Object.freeze([
   command({
     name: "serve",
     surface: "cli",
-    usage: "serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]",
+    usage: "serve [--network <mode>] [--bind <addr>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]",
     summary: "Host a room from a shell with no agent attached (a headless hub)",
     details: [
       "Hosts the room: peers can join, pair and chat against it, and it answers",
@@ -418,6 +420,7 @@ export const COMMANDS = Object.freeze([
     ],
     flags: [
       flag("--network", "value", "Reach: loopback (default), lan or tailscale", "mode"),
+      flag("--bind", "value", "Listen on this one address instead of the one --network picks", "addr"),
       flag("--room", "value", "Human label for the room (default link)", "label"),
       flag("--name", "value", "Display name of this hub (default <hostname>-hub)", "name"),
       flag("--hold-every", "value", "Hold every n-th message of a thread for the owner; the 50th stops it (default 10; 0 never holds or stops)", "n"),

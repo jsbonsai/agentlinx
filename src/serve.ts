@@ -43,6 +43,11 @@ export interface ServeOptions {
    * `--network lan` never binds a wildcard and needs no flag.
    */
   allowAnyInterface?: boolean;
+  /**
+   * `--bind <addr>`: listen on this one address instead of the one `networkMode` picks. Unset,
+   * LinkNode's own ladder decides (AGENTLINX_BIND, link.json, then the mode's default).
+   */
+  bindHost?: string;
   /** One JSON object per line on stdout instead of the human banner. */
   json?: boolean;
   /** Suppress stdout banner/events (used when embedded inside `agentlinx up`). */
@@ -176,6 +181,7 @@ export async function startServe(options: ServeOptions = {}): Promise<ServeHandl
     // not something a headless, un-watchable process may hand out.
     allowRemoteExec: false,
     allowAnyInterface: options.allowAnyInterface,
+    ...(options.bindHost ? { bindHost: options.bindHost } : {}),
     workspaceRoot,
     customOmpDir: options.customOmpDir,
     holdEvery,

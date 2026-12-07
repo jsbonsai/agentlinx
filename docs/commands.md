@@ -119,7 +119,7 @@ same job before `omp-link` sees the arguments.
 | `shared` | both | `shared [--limit <n>]` | 0..0 | `--limit <n>` | — |
 | `doctor` | both | `doctor` | 0..0 | — | `link-doctor` |
 | `cleanup` | cli | `cleanup [--apply]` | 0..0 | `--apply` | — |
-| `serve` | cli | `serve [--network <mode>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]` | 0..0 | `--network <mode>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>`, `--omp-dir <dir>`, `--allow-any-interface` | — |
+| `serve` | cli | `serve [--network <mode>] [--bind <addr>] [--room <label>] [--name <name>] [--hold-every <n>] [--port <n>] [--omp-dir <dir>] [--allow-any-interface]` | 0..0 | `--network <mode>`, `--bind <addr>`, `--room <label>`, `--name <name>`, `--hold-every <n>`, `--port <n>`, `--omp-dir <dir>`, `--allow-any-interface` | — |
 | `help` | both | `help [command]` | 0..1 | — | `--help`, `-h` |
 | `update` | cli | `update` | 0..0 | — | — |
 | `version` | cli | `version` | 0..0 | — | `--version`, `-v` |
@@ -312,8 +312,15 @@ process's memory only, and prints the line to paste on the other machine:
 One-time invite, expires in 5 minutes. Single use.
   WARNING: the code below IS the credential. Anyone who reads it before it is used can join this room message-only, with no confirmation on your side. Do not paste it into a shared channel, a ticket, or anything that logs it.
   On the other machine run:
-  omp-link join 192.168.1.42:9900 f3a9...c1 AA:BB:...:FF
+  AGENTLINX_INVITE_CODE=f3a9...c1 npx -y agentlinx join 192.168.1.42:47900 - AA:BB:...:FF --omp-dir ~/.agentlinx/rooms/lab --room lab --connect
+
+  Or the same invite as one line (also registers the room and wires that machine's agents):
+  AGENTLINX_TICKET=alx1.... npx -y agentlinx join --connect
 ```
+
+Both lines do the same: join with a fresh identity in `~/.agentlinx/rooms/<room>`, register the
+room and wire that machine's agent apps. The secret rides in the environment of that one
+command, never on argv.
 
 A joiner admitted by invite gets **message-only rights** (`NO_PERMISSIONS` + `message`), not
 `DEFAULT_PERMISSIONS`: possession of the secret stands in for the SAS comparison with no
@@ -570,6 +577,7 @@ Flags (defaults from the registry):
 | Flag | Default | Effect |
 |---|---|---|
 | `--network <mode>` | `loopback` (`lan`/`tailscale` opt in off-loopback) | Bound reach, stated where a supervisor can read it; `lan` with no address binds this machine's LAN address |
+| `--bind <addr>` | the address `--network` picks | Listen on this one address instead: `--network lan` takes the first private IPv4, which on a machine with Docker or VM bridges can be a bridge. Same as `AGENTLINX_BIND`; a wildcard still needs `--allow-any-interface` |
 | `--room <label>` | `link` | Human label of the hosted room |
 | `--name <name>` | `<hostname>-hub` | This hub's display name |
 | `--hold-every <n>` | `10` | Hold every n-th message of a thread for the owner; the 50th since the owner spoke stops the thread. A held message waits `holdExpiryMs` for the owner before it is denied as expired; `--json` reports each decision as `{event: "thread", kind, pair, id, from, to, chars}` — never the text |

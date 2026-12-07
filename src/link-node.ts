@@ -4435,7 +4435,7 @@ export class LinkNode {
       this.onNotification?.(
         `The hub routes this terminal as "${clean}", not "${sanitizeDisplayName(this.terminalName) || this.terminalName}": `
         + "a name already taken in the room gets a suffix, and a device paired by invite keeps the name "
-        + "stored when it joined (omp-link join --name sets it).",
+        + "stored when it joined (agentlinx join --name sets it).",
         "warning",
       );
     }

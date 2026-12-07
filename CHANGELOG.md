@@ -8,6 +8,16 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Launch hardening (2026-12-06)
 
+- **`agentlinx invite` prints a line that works on a fresh machine.** Its first paste line was
+  `OMP_LINK_INVITE_CODE=… omp-link join … --omp-dir ~/.omp-link/joined/<room>`, which needs a
+  global install of the old CLI. It is now
+  `AGENTLINX_INVITE_CODE=… npx -y agentlinx join <endpoint> - <fingerprint> --omp-dir ~/.agentlinx/rooms/<room> --room <room> --connect`,
+  the long form of the ticket line. `agentlinx join <endpoint> - <fingerprint>` without
+  `--omp-dir` now pairs into `~/.agentlinx/rooms/<room or hub-id>` instead of exiting 2, and its
+  usage text names `agentlinx`. `agentlinx serve --bind <addr>` now exists (it was refused as an
+  unknown flag although the help and the hub's warning named it). Found by the owner's CTO agent
+  on a real LAN with rc-2.
+
 - **Security: a peer granted read can no longer inspect an agent started in a home folder.**
   Path confinement and the name denylist refused `~/.ssh`, `*.pem` and `/etc`, but a security
   review of rc-2 read shell history, `~/.config` tokens, keys saved without an extension,

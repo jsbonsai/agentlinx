@@ -109,13 +109,20 @@ function spawnServe(ompDir, args = []) {
         reject(new Error(`serve never reported listening.\nstdout: ${state.stdout}\nstderr: ${state.stderr}`));
       }
     }, 50);
-    child.on("close", () => clearInterval(timer));
+    // A serve that exits before listening (a refused flag, a taken port) must fail the test, not
+    // leave it waiting forever: rejecting after a resolve is a no-op.
+    child.on("close", (code) => {
+      clearInterval(timer);
+      reject(new Error(`serve exited (${code}) before listening.\nstdout: ${state.stdout}\nstderr: ${state.stderr}`));
+    });
   });
   info.catch(() => {});
   return { child, info, state };
 }
 
 function closeCode(child) {
+  // A child that has already closed would never emit "close" again.
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode ?? 0);
   return new Promise((resolve) => child.on("close", (code) => resolve(code ?? 0)));
 }
 
@@ -238,12 +245,48 @@ describe("REGRESSION S5B: write verbs on the local hub (release/deny/resume/invi
     const human = await runCli(serveDir, ["invite"]);
     assert.strictEqual(human.code, 0, human.stderr);
     assert.match(human.stdout, /expires in 5 minutes/);
-    assert.match(human.stdout, /omp-link join \S+ \S+ [0-9A-F:]+/);
+    // Its first paste line works on a machine with nothing installed: AgentLinx's own CLI, the
+    // secret in the environment, a fresh room directory, and --connect to register and wire. It
+    // named `omp-link join … ~/.omp-link/joined/…` until a launch-eve review on a fresh machine.
+    assert.match(human.stdout, /AGENTLINX_INVITE_CODE=[0-9a-f]{64} (npx -y )?agentlinx join \S+ - [0-9A-F:]+ --omp-dir ~\/\.agentlinx\/rooms\/lab --room lab --connect/);
+    assert.doesNotMatch(human.stdout, /omp-link/, "the invite card must not name the old CLI");
+    assert.match(doc.joinCommand, /^AGENTLINX_INVITE_CODE=\S+ (npx -y )?agentlinx join /);
     // The code IS the credential; the audit log must never see it.
     assert.ok(
       readAudit(serveDir).every((r) => !JSON.stringify(r).includes(doc.code)),
       "the invite secret reached the audit log",
     );
+  });
+
+  test("join with no --omp-dir and no --room pairs into ~/.agentlinx/rooms/hub-<id> instead of exiting 2", async () => {
+    const invite = JSON.parse((await runCli(serveDir, ["invite", "--json"])).stdout);
+    const home = path.join(root, "join-home");
+    fs.mkdirSync(home, { recursive: true });
+    const res = await runCli(
+      serveDir,
+      ["join", `127.0.0.1:${servingInfo.port}`, "-", servingInfo.fingerprint, "--json"],
+      { HOME: home, AGENTLINX_INVITE_CODE: invite.code },
+    );
+    assert.strictEqual(res.code, 0, `${res.stdout}\n${res.stderr}`);
+    const doc = JSON.parse(res.stdout);
+    const expected = path.join(home, ".agentlinx", "rooms", `hub-${servingInfo.fingerprint.replace(/:/g, "").slice(0, 12).toLowerCase()}`);
+    assert.strictEqual(doc.ompDir, expected);
+    assert.ok(fs.existsSync(path.join(expected, "identity", "device-cert.pem")), "a fresh identity must exist in the default directory");
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(expected, "link.json"), "utf8")).currentRoomId, servingInfo.roomId);
+  });
+
+  test("serve --bind listens on the named address", async () => {
+    const dir = path.join(root, "serve-bind");
+    fs.mkdirSync(dir, { recursive: true });
+    const bound = spawnServe(dir, ["--network", "lan", "--bind", "127.0.0.1"]);
+    try {
+      const info = await bound.info;
+      assert.strictEqual(info.bindHost, "127.0.0.1", JSON.stringify(info));
+      assert.strictEqual(info.modeSource, "option", JSON.stringify(info));
+    } finally {
+      bound.child.kill("SIGTERM");
+      await closeCode(bound.child).catch(() => {});
+    }
   });
 
   test("join --omp-dir pairs a FRESH identity by invite, writes its link.json and exits 0", async () => {

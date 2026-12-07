@@ -860,6 +860,58 @@ Do **not** use `/link create` to recover — it mints a new `roomId`.
 
 ---
 
+## A headless hub that survives reboots
+
+`agentlinx serve` runs in the foreground until SIGTERM and keeps a pid file in its state
+directory, so a `systemd --user` unit can supervise it. The repository's
+`contrib/agentlinx-serve.service` hosts a loopback room, with install steps and the exit codes
+that must not restart it. For a LAN hub, a unit like this one ran through restarts in the
+launch-eve test (one-NIC container, Debian 13, Node 22):
+
+```ini
+# ~/.config/systemd/user/agentlinx-hub.service
+[Unit]
+Description=AgentLinx hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/agentlinx serve --network lan --room fleet --name fleet-hub --omp-dir %h/.agentlinx/rooms/fleet --no-input
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=2 3 4
+
+[Install]
+WantedBy=default.target
+```
+
+`systemctl --user enable --now agentlinx-hub`, and `loginctl enable-linger $USER` so it runs
+without a login session. Name the state directory with `--omp-dir`: it holds the hub's identity,
+and every member pins that identity, so it must not move. `~/.agentlinx/rooms/<room>` is also
+where `agentlinx status --room <room>` looks; a `serve --room fleet` without `--omp-dir` uses the
+default state directory, and `status --room fleet` then says there is no such room (use
+`agentlinx status --omp-dir <dir>` for such a hub). Add `--bind <addr>` if the address
+`--network lan` picks is the wrong one: it takes the first private IPv4, which on a machine with
+Docker or VM bridges can be the bridge.
+
+## Pi or omp runs the old omp-link instead of AgentLinx
+
+### Symptom
+
+The agent answers with an old loopback room, or runs `omp-link` through its shell, although
+`agentlinx connect --apply` wired it.
+
+### Cause
+
+A legacy omp-link package is still loaded: an `omp-link` entry in `~/.pi/agent/settings.json`
+`packages`, or the `omp-link` extension symlinks under `~/.omp` and `~/.pi`. Its tools and skill
+win over the MCP server's. `connect` does not detect it yet.
+
+### Fix
+
+Remove the omp-link entry or symlink, start a new agent session, and check that `link_status`
+reports the AgentLinx room.
+
 ## Reading `doctor`
 
 Two different reports share the name. `omp-link doctor` inspects the **installation and the

@@ -1378,6 +1378,7 @@ async function runServe(flags) {
       holdEvery: hold.value,
       port: port.value,
       allowAnyInterface: flags.allowAnyInterface === true,
+      bindHost: typeof flags.bind === "string" && flags.bind.trim() ? flags.bind.trim() : undefined,
       json: flags.json === true,
       // --omp-dir wins over OMP_DIR (L7): a serve that forgets the dedicated state dir would
       // mint a second identity under ~/.omp, and every sibling verb would then be a stranger.
@@ -1971,7 +1972,7 @@ async function runInvite(flags) {
     emit(`  ${joinCommand}`);
   } else {
     const endpoint = plainLine(String(invite.endpoint || ""), 128);
-    emit(`  omp-link join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
+    emit(`  ${joinCli()} join ${endpoint} ${plainLine(String(invite.code || ""), 200)} ${plainLine(String(invite.fingerprint || ""), 96)}`);
   }
   // The same invite as one line: it joins, registers the room and (with --connect) wires the
   // other machine's harnesses. Offered only when every part of a ticket is known and well formed.
@@ -1983,7 +1984,7 @@ async function runInvite(flags) {
       const ticket = mod.encodeJoinTicket({ endpoint: invite.endpoint, fingerprint: invite.fingerprint, code: invite.code, room: ticketRoom });
       if (mod.decodeJoinTicket(ticket)) {
         emit(`\n  Or the same invite as one line (also registers the room and wires that machine's agents):\n`);
-        emit(`  AGENTLINX_TICKET=${ticket} ${existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx"} join --connect${grant ? ` --grant ${flags.grant.trim()}` : ""}`);
+        emit(`  AGENTLINX_TICKET=${ticket} ${joinCli()} join --connect${grant ? ` --grant ${flags.grant.trim()}` : ""}`);
         if (grant) {
           emit(`\n  This invite admits the joiner with: message, ${Object.keys(grant).join(", ")}.`);
           emit(`  The --grant on the line above is that machine offering your agents the same; it may remove it.`);
@@ -2001,8 +2002,18 @@ const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const SAFE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 
 /**
+ * How the other machine runs AgentLinx: `npx -y agentlinx` works on a machine with nothing
+ * installed; a git checkout is a developer's, whose `agentlinx` is on PATH.
+ */
+function joinCli() {
+  return existsSync(join(REPO_DIR, ".git")) ? "agentlinx" : "npx -y agentlinx";
+}
+
+/**
  * The one line the other machine pastes. The secret rides in the environment of that one
- * command (`join` reads `-` from OMP_LINK_INVITE_CODE), never in its argv, where `ps` shows it.
+ * command (`join` reads `-` from AGENTLINX_INVITE_CODE), never in its argv, where `ps` shows it.
+ * It is the ticket line's long form: same directory, and --connect registers the room and wires
+ * that machine's agents, so the line is complete on a machine with nothing installed.
  * Every piece is checked against a strict shape first, because this string is meant to be run
  * by a shell: anything that does not fit gives no command at all rather than a quoted guess.
  */
@@ -2015,11 +2026,12 @@ function buildJoinCommand(invite) {
   // A fresh directory per room: join refuses one that already holds an identity.
   const dirLabel = room || `hub-${fingerprint.replace(/:/g, "").slice(0, 12).toLowerCase()}`;
   const parts = [
-    `OMP_LINK_INVITE_CODE=${code}`,
-    "omp-link", "join", endpoint, "-", fingerprint,
-    "--omp-dir", `~/.omp-link/joined/${dirLabel}`,
+    `AGENTLINX_INVITE_CODE=${code}`,
+    joinCli(), "join", endpoint, "-", fingerprint,
+    "--omp-dir", `~/.agentlinx/rooms/${dirLabel}`,
   ];
   if (room) parts.push("--room", room);
+  parts.push("--connect");
   return parts.join(" ");
 }
 
@@ -2131,7 +2143,7 @@ async function runJoin(flags, positionals) {
     const raw = String(process.env.AGENTLINX_TICKET || "").trim();
     if (!raw) {
       console.error("Paste the whole line `agentlinx up` printed: it sets AGENTLINX_TICKET for this one command.");
-      console.error("Or: agentlinx join <endpoint> <invite-secret|-> <fingerprint> --omp-dir DIR [--name NAME] [--room LABEL]");
+      console.error("Or: agentlinx join <endpoint> <invite-secret|-> <fingerprint> [--omp-dir DIR] [--name NAME] [--room LABEL]");
       return EXIT.USAGE;
     }
     let ticket = null;
@@ -2160,14 +2172,17 @@ async function runJoin(flags, positionals) {
   }
   const roomFlag = typeof flags.room === "string" ? flags.room.trim() : "";
   // join always pairs a FRESH identity in its own directory (a job's, never this machine's own
-  // key). A ticket names the room, so the directory defaults to that room's; without a ticket
-  // --omp-dir is required. A directory that already holds an identity is refused either way.
+  // key). The directory defaults to the room's, ~/.agentlinx/rooms/<room>, the one a ticket
+  // uses; with no room named, to one per host (hub-<first 12 hex of its fingerprint>). A
+  // directory that already holds an identity is refused either way.
   const explicitDir = typeof flags.ompDir === "string" && flags.ompDir.trim()
     ? flags.ompDir.trim()
     : (typeof flags.dir === "string" && flags.dir.trim() ? flags.dir.trim() : "");
-  const ompDir = explicitDir || (viaTicket ? join(homedir(), ".agentlinx", "rooms", roomFlag || ticketRoom) : "");
+  const defaultLabel = roomFlag || ticketRoom
+    || (/^([0-9A-Fa-f]{2}[:-]?){31}[0-9A-Fa-f]{2}$/.test(fingerprint) ? `hub-${fingerprint.replace(/[:-]/g, "").slice(0, 12).toLowerCase()}` : "");
+  const ompDir = explicitDir || (SAFE_NAME.test(defaultLabel) ? join(homedir(), ".agentlinx", "rooms", defaultLabel) : "");
   if (!endpoint || !secret || !fingerprint || !ompDir) {
-    console.error("Usage: omp-link join <endpoint> <invite-secret|-> <fingerprint> --omp-dir DIR [--name NAME] [--room LABEL]");
+    console.error("Usage: agentlinx join <endpoint> <invite-secret|-> <fingerprint> [--omp-dir DIR] [--name NAME] [--room LABEL]");
     return EXIT.USAGE;
   }
   // `-` keeps the credential off argv: the invite's paste line sets it for this one command.
@@ -2192,7 +2207,7 @@ async function runJoin(flags, positionals) {
   }
   if (!/^([0-9A-Fa-f]{2}[:-]?){31}[0-9A-Fa-f]{2}$/.test(fingerprint)) {
     console.error(`"${fingerprint}" is not an SPKI fingerprint. The third argument is the host's 32-byte `);
-    console.error("SHA-256 fingerprint in colon hex, as printed by omp-link invite.");
+    console.error("SHA-256 fingerprint in colon hex, as printed by agentlinx invite.");
     return EXIT.USAGE;
   }
   const target = endpoint.replace(/^wss?:\/\//, "");
