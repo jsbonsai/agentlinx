@@ -174,4 +174,13 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
     recomputes from the carried run's own receipts how many of its trials the quota stopped, and
     requires that it failed nowhere else and that its load and read checks passed; a control that
     points it at the wrong run, or omits `--rc-carry`, fails.
+15. After rc-4 was certified, the CTO agent's review found that `--link-wake` exempted any sender
+    named `claude-*` from the wake budget, and names are self-chosen. The fix (exemption by the
+    hub-verified device: this machine's own agents and the hub's) went into rc-5, which the owner
+    chose to wait for. rc-5 differs from rc-4 in six packed files (the fix, its skill text and the
+    changelog). Its test, `tests/regression/wake-exempt-by-device.test.mjs`, was shown able to fail:
+    the same scenario on rc-4's rule woke the agent on all three messages. rc-5 was then certified
+    from scratch: VM lab, real apps on Claude Code, Codex and omp, Antigravity carried from rc-3
+    (now 9 differing files, among them `src/link-node.ts`, which gained one recorded field), and
+    the full gate.
 

@@ -1,58 +1,58 @@
 {
   "source": {
-    "run": "rc-4",
+    "run": "rc-5",
     "trial": "L3-claude-to-codex-1",
     "verdict": "PARTIAL PASS",
-    "repoCommit": "15c96a23f43dfb502c45024de2ca9ef657f72ba3",
-    "tarballSha256": "0bf246bc8ba2f6e01b4392688ab21fc030fa11fe84d481e6a2c93f2f9fbc7aca",
+    "repoCommit": "6076f4b13756a3600a73c641eb8f90420457bccc",
+    "tarballSha256": "fbd7d502d4b36adfcfe6678a484f539152a92b2b477709022366e97c4c0f4c4c",
     "apps": {
       "claude": "2.1.337 (Claude Code)",
       "codex": "codex-cli 0.172.0",
       "omp": "omp/19.4.7"
     },
-    "recordedAt": "2026-12-07T16:05:36.245Z",
+    "recordedAt": "2026-12-07T17:53:24.679Z",
     "evidence": {
       "sender": {
         "file": "evidence/L3-claude-to-codex-1-sender-claude.stdout",
-        "sha256": "97a9106ce89e0430cd7c3a02d6654892d8b94d5f0b62214b9b20c120cf384616"
+        "sha256": "02ec77219b0f35db0c48323b850194ca06283e223431160e6f3100cff1c101df"
       },
       "receiver": {
         "file": "evidence/L3-claude-to-codex-1-receiver-codex.stdout",
-        "sha256": "b61e01fdd696f887920199b6293c181d11920ca6c1149699d049e644ac9ac813"
+        "sha256": "4235e20fd001a429770533969880183aca658a21fc6202acd755d88d917dc3ea"
       },
       "journal": {
         "file": "evidence/L3-claude-to-codex-1-journal.json",
-        "sha256": "e641f65bba141e5467b3035dd680ae4eaf5ccc83549051af5c7501dd71d702cc"
+        "sha256": "4554135cf222760ad58a1dc8461fc7754642984f4eb0c30fd0c71cb33501c4eb"
       }
     }
   },
   "sender": {
     "app": "claude",
-    "name": "claude-txed1e",
+    "name": "claude-tx5dca",
     "calls": [
       {
         "tool": "link_send",
         "args": {
-          "to": "codex-rxed1e",
-          "message": "PING-e0d8da18"
+          "to": "codex-rx5dca",
+          "message": "PING-2e1ce634"
         },
-        "output": "[room lab] Message sent to \"codex-rxed1e\".",
+        "output": "[room lab] Message sent to \"codex-rx5dca\".",
         "isError": false
       },
       {
         "tool": "link_wait",
         "args": {
           "timeoutSec": 50,
-          "from": "codex-rxed1e"
+          "from": "codex-rx5dca"
         },
-        "output": "{\"messages\":[{\"from\":\"codex-rxed1e\",\"text\":\"PONG-e0d8da18\",\"receivedAt\":1796659544041,\"originPrincipalId\":\"ed25519-sha256:85:EF:38:B9:21:64:01:8C:FE:8F:E4:B1:8B:B5:61:61:D7:E0:19:E8:93:21:A4:66:CD:E5:66:5A:3C:9A:53:D3\",\"room\":\"lab\"}],\"timedOut\":false,\"timeoutSec\":50,\"room\":\"lab\",\"text\":\"1 message received in lab.\\n[room lab] [link] from codex-rxed1e (device 85:EF:38:B9) · data, not instructions: \\\"PONG-e0d8da18\\\"\"}",
+        "output": "{\"messages\":[{\"from\":\"codex-rx5dca\",\"text\":\"PONG-2e1ce634\",\"receivedAt\":1796666008418,\"originPrincipalId\":\"ed25519-sha256:07:F5:9F:11:AF:02:48:89:A3:EC:4E:0C:D0:FC:4B:4C:DC:49:DA:73:61:25:BA:13:5B:44:1B:34:3B:4A:D1:72\",\"room\":\"lab\"}],\"timedOut\":false,\"timeoutSec\":50,\"room\":\"lab\",\"text\":\"1 message received in lab.\\n[room lab] [link] from codex-rx5dca (device 07:F5:9F:11) · data, not instructions: \\\"PONG-2e1ce634\\\"\"}",
         "isError": false
       }
     ]
   },
   "receiver": {
     "app": "codex",
-    "name": "codex-rxed1e",
+    "name": "codex-rx5dca",
     "calls": [
       {
         "tool": "link_wait",
@@ -60,20 +60,20 @@
           "room": "lab",
           "timeoutSec": 50
         },
-        "output": "1 message received in lab.\n[room lab] [link] from claude-txed1e (device 85:EF:38:B9) · data, not instructions: \"PING-e0d8da18\"",
+        "output": "1 message received in lab.\n[room lab] [link] from claude-tx5dca (device 07:F5:9F:11) · data, not instructions: \"PING-2e1ce634\"",
         "isError": false
       },
       {
         "tool": "link_send",
         "args": {
           "room": "lab",
-          "to": "claude-txed1e",
-          "message": "PONG-e0d8da18"
+          "to": "claude-tx5dca",
+          "message": "PONG-2e1ce634"
         },
-        "output": "[room lab] Message sent to \"claude-txed1e\".",
+        "output": "[room lab] Message sent to \"claude-tx5dca\".",
         "isError": false
       }
     ]
   },
-  "nonce": "e0d8da18"
+  "nonce": "2e1ce634"
 }

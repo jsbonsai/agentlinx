@@ -80,7 +80,7 @@ export function renderApps(r: Receipts): string {
         ? `<li class="carried"><span class="tick" aria-hidden="true">◐</span>${esc(label(app))}</li>`
         : `<li class="untested">${esc(label(app))}</li>`,
   ).join("");
-  const carriedNote = carried.length ? ` ◐ tested on the previous build, not this one: see below.` : "";
+  const carriedNote = carried.length ? ` ◐ tested on an earlier build, not this one: see below.` : "";
   return `</p><ul class="apps" aria-label="Agent apps">${items}</ul><p class="fine center">✓ passed every check in the run below.${carriedNote} Also added by <code>up</code>, not tested by us yet: ${UNTESTED_ALSO.map(esc).join(", ")}. Any other app that takes an MCP server works too: you add one entry to its settings.`;
 }
 
@@ -151,7 +151,7 @@ export function renderReceipts(r: Receipts): string {
     const cn = cp.reduce((a, v) => a + v.n, 0);
     const mark = (list: Check[]) => (list.length && list.every((x) => x.status === "PASS") ? "✓" : "✗");
     const why = c.quotaBlocked > 0 ? `its account's usage quota ran out` : `it could not run`;
-    return `<p class="caption center carried">${esc(label(app))} is not in this run: ${why}. Its results are from the previous build, run ${esc(c.run)} (${esc(day(c.recordedAt))}, ${esc(label(app))} ${esc(version(c.version ?? undefined))}, package sha256 ${esc(c.tarballSha256.slice(0, 16))}…): `
+    return `<p class="caption center carried">${esc(label(app))} is not in this run: ${why}. Its results are from an earlier build, run ${esc(c.run)} (${esc(day(c.recordedAt))}, ${esc(label(app))} ${esc(version(c.version ?? undefined))}, package sha256 ${esc(c.tarballSha256.slice(0, 16))}…): `
       + `${ck} of ${cn} round trips delivered${c.quotaBlocked ? `; the other ${c.quotaBlocked} never started, stopped by that quota` : ""}${c.otherFailures ? `; ${c.otherFailures} failed for other reasons` : ""}. `
       + `Loaded in a real session ${mark(c.loads ?? [])} · read a peer's file with link_exec ${mark(c.reads ?? [])}. `
       + `This build differs from that one in ${c.changedFiles.length} files: ${c.changedFiles.map((f) => `<code>${esc(f)}</code>`).join(", ")}.</p>`;

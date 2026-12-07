@@ -1,14 +1,14 @@
 {
-  "run": "rc-4",
+  "run": "rc-5",
   "verdict": "PARTIAL PASS",
   "scope": "partial: apps antigravity not run",
   "counts": {
     "PASS": 59
   },
-  "recordedAt": "2026-12-07T16:05:36.245Z",
-  "repoCommit": "15c96a23f43dfb502c45024de2ca9ef657f72ba3",
+  "recordedAt": "2026-12-07T17:53:24.679Z",
+  "repoCommit": "6076f4b13756a3600a73c641eb8f90420457bccc",
   "repoDirty": 0,
-  "tarballSha256": "0bf246bc8ba2f6e01b4392688ab21fc030fa11fe84d481e6a2c93f2f9fbc7aca",
+  "tarballSha256": "fbd7d502d4b36adfcfe6678a484f539152a92b2b477709022366e97c4c0f4c4c",
   "apps": {
     "claude": "2.1.337 (Claude Code)",
     "codex": "codex-cli 0.172.0",
@@ -173,9 +173,13 @@
       "changedFiles": [
         "CHANGELOG.md",
         "bin/omp-link.mjs",
+        "index.ts",
+        "skills/omp-link-coordination/SKILL.md",
+        "skills/pi-link-coordination/SKILL.md",
         "src/command-registry.mjs",
         "src/link-node.ts",
-        "src/serve.ts"
+        "src/serve.ts",
+        "src/wake.ts"
       ]
     }
   }
