@@ -1,19 +1,18 @@
 {
-  "run": "rc-2",
-  "verdict": "PASS",
-  "scope": "full",
+  "run": "rc-4",
+  "verdict": "PARTIAL PASS",
+  "scope": "partial: apps antigravity not run",
   "counts": {
-    "PASS": 86
+    "PASS": 59
   },
-  "recordedAt": "2026-12-06T21:52:38.402Z",
-  "repoCommit": "53b14d2a95e9b217a0079f84adc9a25d9b81c85b",
+  "recordedAt": "2026-12-07T16:05:36.245Z",
+  "repoCommit": "15c96a23f43dfb502c45024de2ca9ef657f72ba3",
   "repoDirty": 0,
-  "tarballSha256": "fd72e461e61b775a40c92e85cc52ce009b293572751aafa990aed9c374e28229",
+  "tarballSha256": "0bf246bc8ba2f6e01b4392688ab21fc030fa11fe84d481e6a2c93f2f9fbc7aca",
   "apps": {
     "claude": "2.1.337 (Claude Code)",
     "codex": "codex-cli 0.172.0",
-    "omp": "omp/19.4.7",
-    "antigravity": "1.5.25"
+    "omp": "omp/19.4.7"
   },
   "pairs": {
     "claude→codex": {
@@ -22,11 +21,6 @@
       "recovered": 0
     },
     "claude→omp": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
-    "claude→antigravity": {
       "k": 3,
       "n": 3,
       "recovered": 0
@@ -41,37 +35,12 @@
       "n": 3,
       "recovered": 0
     },
-    "codex→antigravity": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
     "omp→claude": {
       "k": 3,
       "n": 3,
-      "recovered": 1
+      "recovered": 0
     },
     "omp→codex": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
-    "omp→antigravity": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
-    "antigravity→claude": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
-    "antigravity→codex": {
-      "k": 3,
-      "n": 3,
-      "recovered": 0
-    },
-    "antigravity→omp": {
       "k": 3,
       "n": 3,
       "recovered": 0
@@ -89,10 +58,6 @@
     {
       "app": "omp",
       "status": "PASS"
-    },
-    {
-      "app": "antigravity",
-      "status": "PASS"
     }
   ],
   "loads": [
@@ -106,10 +71,6 @@
     },
     {
       "app": "omp",
-      "status": "PASS"
-    },
-    {
-      "app": "antigravity",
       "status": "PASS"
     }
   ],
@@ -143,10 +104,6 @@
       "status": "PASS"
     },
     {
-      "check": "entry and skills removed, other entries untouched",
-      "status": "PASS"
-    },
-    {
       "check": "room stopped and ~/.agentlinx/app removed",
       "status": "PASS"
     },
@@ -158,5 +115,68 @@
       "check": "every touched path is exactly as before install",
       "status": "PASS"
     }
-  ]
+  ],
+  "carried": {
+    "antigravity": {
+      "run": "rc-3",
+      "verdict": "FAIL",
+      "recordedAt": "2026-12-07T08:57:38.346Z",
+      "repoCommit": "5641d6173c6d08bea8e1f0f723038a29e0f5e077",
+      "tarballSha256": "159aee5bfb67abeeecb48f13d3fb80dcb23e5b1f917c0ea8c5feea7d8adfeaf4",
+      "version": "1.5.25",
+      "pairs": {
+        "claude→antigravity": {
+          "k": 3,
+          "n": 3,
+          "recovered": 0
+        },
+        "codex→antigravity": {
+          "k": 3,
+          "n": 3,
+          "recovered": 0
+        },
+        "omp→antigravity": {
+          "k": 3,
+          "n": 3,
+          "recovered": 0
+        },
+        "antigravity→claude": {
+          "k": 3,
+          "n": 3,
+          "recovered": 0
+        },
+        "antigravity→codex": {
+          "k": 3,
+          "n": 3,
+          "recovered": 0
+        },
+        "antigravity→omp": {
+          "k": 1,
+          "n": 3,
+          "recovered": 0
+        }
+      },
+      "quotaBlocked": 2,
+      "otherFailures": 0,
+      "reads": [
+        {
+          "app": "antigravity",
+          "status": "PASS"
+        }
+      ],
+      "loads": [
+        {
+          "app": "antigravity",
+          "status": "PASS"
+        }
+      ],
+      "changedFiles": [
+        "CHANGELOG.md",
+        "bin/omp-link.mjs",
+        "src/command-registry.mjs",
+        "src/link-node.ts",
+        "src/serve.ts"
+      ]
+    }
+  }
 }
