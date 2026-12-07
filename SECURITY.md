@@ -2,10 +2,10 @@
 
 ## Reporting a Vulnerability
 
-We take the security of `omp-link` seriously. If you discover a security vulnerability, please do not disclose it publicly via GitHub issues or discussions.
+If you find a security vulnerability in AgentLinx, please do not report it in a public issue or discussion.
 
-Instead, please report security vulnerabilities responsibly:
-- **Email**: `security@omp-link.internal` (or reach out to the maintainers via private channels)
+Report it privately through GitHub instead:
+- **Where**: the repository's Security tab → "Report a vulnerability" (https://github.com/jsbonsai/agentlinx/security/advisories/new). Only the maintainers can see the report.
 - **Response Time**: Maintainers will acknowledge receipt within 48 hours and provide an assessment and timeline for a fix.
 - **Coordination**: Please give us reasonable time to release a patch before disclosing details publicly.
 
