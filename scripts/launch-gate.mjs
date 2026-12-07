@@ -450,7 +450,8 @@ async function siteClaims(pages, siteDir = path.join(REPO, "site")) {
     const ck = cp.reduce((a, v) => a + v.k, 0);
     const cn = cp.reduce((a, v) => a + v.n, 0);
     const lbl = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", omp: "omp" }[app] ?? app;
-    const said = [`${lbl} is not in this run`, `run ${c.run}`, `package sha256 ${String(c.tarballSha256).slice(0, 16)}`, `${ck} of ${cn} round trips delivered`, `differs from that one in ${(c.changedFiles ?? []).length} files`];
+    const said = [`${lbl} is not in this run`, `run ${c.run}`, `package sha256 ${String(c.tarballSha256).slice(0, 16)}`, `${ck} of ${cn} round trips delivered`, `differs from that one in ${(c.changedFiles ?? []).length} files`,
+      ...(c.quotaBlocked ? [`the other ${c.quotaBlocked} never started, stopped by that quota`] : [])];
     const missing = said.filter((x) => !text.includes(x));
     record("claims", `${lbl}, carried from an earlier run, is explained on the page: run, package, counts and changed files`, missing.length === 0, missing.length ? `page lacks: ${missing.join(" | ")}` : said.join(" · "));
   }
@@ -495,8 +496,21 @@ async function releaseCandidate() {
     if (!record("rc", `carried ${app}: --rc-carry ${app}=<run dir> given`, !!dir && fs.existsSync(path.join(dir, "report.json")), dir ?? "not given")) continue;
     const cr = JSON.parse(fs.readFileSync(path.join(dir, "report.json"), "utf8"));
     const pairsMatch = JSON.stringify(Object.fromEntries(Object.entries(cr.pairs ?? {}).filter(([p]) => p.split("→").includes(app)))) === JSON.stringify(c.pairs);
+    // Recomputed here from that run's own receipts, not taken from the page's data: the quota
+    // explanation, and the floor a carried app must meet (no failure other than its quota, and
+    // its load and read checks passed).
+    const rec = fs.readFileSync(path.join(dir, "receipts.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const involves = (r) => String(r.pair ?? r.app ?? "").split("→").includes(app);
+    const fails = rec.filter((r) => r.status === "FAIL" && involves(r));
+    const quota = fails.filter((r) => r.layer === 3 && r.pair && (r.evidence ?? []).some((f) => /\.stderr$/.test(f) && fs.existsSync(path.join(dir, f)) && /RESOURCE_EXHAUSTED|quota reached/i.test(fs.readFileSync(path.join(dir, f), "utf8"))));
+    const loads = rec.filter((r) => r.layer === 2 && r.app === app);
+    const reads = rec.filter((r) => r.layer === 3 && /reads a peer's file/.test(r.check) && r.app === app);
+    const floor = fails.length === quota.length && loads.length > 0 && loads.every((r) => r.status === "PASS") && reads.length > 0 && reads.every((r) => r.status === "PASS");
+    const same = c.quotaBlocked === quota.length && c.otherFailures === fails.length - quota.length;
+    const floorOk = record("rc", `carried ${app}: in that run it failed only where its quota stopped it, and its load and read checks passed; the page's quota count is that run's`, floor && same,
+      `failures ${fails.length}, of them quota ${quota.length} (page ${c.quotaBlocked}), other ${fails.length - quota.length} (page ${c.otherFailures}); loads ${loads.map((r) => r.status).join(",") || "none"}; reads ${reads.map((r) => r.status).join(",") || "none"}`, [path.join(dir, "receipts.jsonl")]);
     if (record("rc", `carried ${app}: the page's run, package and counts are that run's own`, path.basename(dir) === c.run && cr.identity?.tarball?.sha256 === c.tarballSha256 && cr.identity?.repoDirty === 0 && pairsMatch,
-      `run ${path.basename(dir)} vs ${c.run}; package ${cr.identity?.tarball?.sha256?.slice(0, 16)} vs ${String(c.tarballSha256).slice(0, 16)}; pairs ${pairsMatch ? "match" : "differ"}`, [path.join(dir, "report.md")])) carriedChecked.add(app);
+      `run ${path.basename(dir)} vs ${c.run}; package ${cr.identity?.tarball?.sha256?.slice(0, 16)} vs ${String(c.tarballSha256).slice(0, 16)}; pairs ${pairsMatch ? "match" : "differ"}`, [path.join(dir, "report.md")]) && floorOk) carriedChecked.add(app);
   }
   const s = sha(fs.readFileSync(tarball));
   record("rc", "the run tested this exact package (sha256)", report.identity?.tarball?.sha256 === s, `${report.identity?.tarball?.sha256 ?? "not recorded"} vs ${s}`);

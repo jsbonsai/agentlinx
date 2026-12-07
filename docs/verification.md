@@ -47,7 +47,8 @@ and what none of it covers.
   (`web/site/render.ts`) and the gate compute this independently and must agree.
 - **A release candidate is one package.** `--rc-run <run> --rc-tarball <tgz>` checks that the run
   tested that exact file (sha256), started from a clean tree, included all four apps and passed its
-  own self-test, and that the tree under test still packs to exactly that file (`npm pack` is
+  own self-test (one stated exception: an app that could not run, carried from an earlier run with
+  `--rc-carry`, item 14), and that the tree under test still packs to exactly that file (`npm pack` is
   byte-reproducible; a mismatch names the differing files). Packing is the definition of what
   ships: an earlier list of "shipped" paths missed README, CHANGELOG, setup.sh and the plugin
   manifest.
@@ -156,9 +157,12 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
 13. Correction to item 11's scope, from reading the code after the CTO agent's step (e) on rc-4:
     `agentlinx mcp --rooms` (what `connect` wires) already refused `$HOME` and `/` as a launch
     workspace in rc-2 and fell back to an empty folder, and a `serve`/`up` hub shares an empty
-    folder of its own. The rc-2 gap reached the omp/Pi in-agent extension started in `$HOME` and an
-    explicit `--workspace` naming a parent of home. My probe drove LinkNode directly, which is the
-    extension's path; I generalised from it to "agents" without checking the other two paths.
+    folder of its own. Checked in rc-2's packed source: the gap reached agents whose workspace is the
+    folder they were started in (the omp/Pi in-agent extension, and the single-room `agentlinx-mcp`
+    without `--rooms`, which `connect` never registers but a hand-made MCP config can), started in
+    `$HOME`, and an explicit `--workspace` naming a parent of home. My probe drove LinkNode
+    directly, which is those agents' path; I generalised from it to "agents" without checking the
+    others.
     Step (e) on rc-4, on a real LAN: capability gate before the grant, 20 of 20 secret names refused
     inside the project, 21 of 21 escapes refused with no content returned, exec refused, the parent
     of home refused by every action with the new message. Seven findings, none in containment,
@@ -166,5 +170,8 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
 14. rc-4's release evidence carries Antigravity from rc-3 (owner's decision; see the homepage
     line and scripts/homepage-replay.mjs --carry). The first full gate on rc-4 failed 1 of 72: the
     "all four apps took part" check had not been taught the carried rule. It now counts an app that
-    ran, or one whose carried line was checked against its own run in the same gate.
+    ran, or one whose carried line was checked against its own run in the same gate. That check
+    recomputes from the carried run's own receipts how many of its trials the quota stopped, and
+    requires that it failed nowhere else and that its load and read checks passed; a control that
+    points it at the wrong run, or omits `--rc-carry`, fails.
 
