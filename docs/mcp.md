@@ -162,6 +162,9 @@ OMP_DIR = "/Users/you/.omp"
 `link_exec` inspects. Set it to the repository you intend to expose, and read
 [concepts.md#workspace](concepts.md#workspace) before you do — the workspace is exported whether
 or not you meant to export it, and a nested repository inside it is reachable through the parent.
+A `cwd` that is a home folder, a parent of one, or `/` exports nothing: every inspection action
+refuses it ([SECURITY.md](../SECURITY.md) §4), so an app that starts its MCP servers there shares
+messages only.
 
 ## Verifying the connection
 

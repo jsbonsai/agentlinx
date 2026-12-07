@@ -57,6 +57,10 @@ permissions you granted that principal.
 | `execRequest` | *Request* shell execution. Insufficient alone — also needs a live `ExecGrant` | `rpc_request{action:"exec"}` | no |
 | `inspect` | Legacy alias. Honoured **positive-only** and only where the granular capability is unset | `inspectMetadata`, `readContent`, `readDiff` | no |
 
+Whatever is granted, the three inspection capabilities share nothing when the agent's workspace is
+a home folder, a parent of one, or the filesystem root: every inspection action refuses it and the
+denial is audited (`isOverbroadWorkspaceRoot`). A read grant shares a project, not a home.
+
 Evaluation is deny-biased (`isActionPermitted`):
 
 1. `permissions === undefined` → denied,

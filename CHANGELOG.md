@@ -8,6 +8,17 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Launch hardening (2026-12-06)
 
+- **Security: a peer granted read can no longer inspect an agent started in a home folder.**
+  Path confinement and the name denylist refused `~/.ssh`, `*.pem` and `/etc`, but a security
+  review of rc-2 read shell history, `~/.config` tokens, keys saved without an extension,
+  `.docker/config.json` and AgentLinx's own `paired-devices.json` from an agent whose workspace
+  was `$HOME`, through an explicit read grant. Every inspection action now refuses a workspace
+  that is the home folder, a parent of it, or the filesystem root, and tells the user to start
+  the agent in a project folder. Default invites grant messages only, so this never applied
+  without `--grant read` or `agentlinx devices allow`. The denylist also gains shell histories,
+  token caches (`token`, `api_token`, `token.json`) and `private_key`. Pinned by
+  `tests/regression/home-workspace-refusal.test.mjs`, which fails on rc-2.
+
 - **Security (availability): a flood of unknown keys can no longer lock out your own agents.**
   The hub's per-address connection budget (60 a minute) was taken before the client certificate
   was looked at, so paired devices and strangers shared it, and every process on the hub's own

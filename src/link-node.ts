@@ -127,6 +127,8 @@ import {
   getRegisteredWorkspace,
   registerWorkspace,
   validateOutboundFile,
+  isOverbroadWorkspaceRoot,
+  OVERBROAD_WORKSPACE_REFUSAL,
 } from "./inspection.js";
 
 import { TransferReceiver } from "./transfer-receiver.js";
@@ -3539,6 +3541,22 @@ export class LinkNode {
       const wsId = req.params?.workspace || "default";
       const wsPolicy = getRegisteredWorkspace(wsId);
       const cwd = wsPolicy ? wsPolicy.canonicalRoot : this.workspaceRoot;
+
+      // Checked on the root these actions resolve, before any of them runs: a home folder or the
+      // filesystem root shares nothing, whatever the peer was granted (isOverbroadWorkspaceRoot).
+      if (isOverbroadWorkspaceRoot(cwd)) {
+        appendAuditLog({
+          type: "authorization_denied",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          action: req.action,
+          principalId: callerPrincipalId ?? null,
+          peer: callerDisplayName ?? null,
+          reason: "workspace is a home folder or the filesystem root",
+        });
+        sendRes(false, undefined, OVERBROAD_WORKSPACE_REFUSAL);
+        return;
+      }
 
       switch (req.action) {
         case "git_status": {

@@ -41,7 +41,41 @@ export const SENSITIVE_PATTERNS = [
   /\.kube([\\/].*)?$/i,
   /\.tfvars(\.json)?$/i,
   /\.sops/i,
+  // Shell and REPL histories (.bash_history, .zsh_history, .python_history, .zhistory, fish_history):
+  // typed passwords and tokens end up there.
+  /(^|[\\/])\.[\w-]*history$/i,
+  /(^|[\\/])fish_history$/i,
+  // Token caches (`token`, `.token`, `api_token`, Google's quickstart `token.json`) and private keys
+  // saved without an extension. Plural `tokens.json` (design tokens) and `token.ts` are not matched.
+  /(^|[._-])token(\.(txt|json))?$/i,
+  /private[_-]?key/i,
 ];
+
+/**
+ * A workspace root that would hand a peer granted read a whole home folder or filesystem: the
+ * filesystem root, this user's home folder, or a parent of it (`/home`, `/Users`). A home folder
+ * holds more secrets than any name list covers (shell history, app tokens under ~/.config, keys
+ * saved without an extension), so inspection refuses such a root outright instead of trusting
+ * `SENSITIVE_PATTERNS` to be complete. A read grant shares a project, never a home.
+ */
+export function isOverbroadWorkspaceRoot(rootDir: string, homeDir: string = os.homedir()): boolean {
+  const canonical = (p: string): string => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const root = canonical(rootDir);
+  if (root === path.parse(root).root) return true;
+  if (!homeDir) return false;
+  const home = canonical(homeDir);
+  return home === root || home.startsWith(root + path.sep);
+}
+
+export const OVERBROAD_WORKSPACE_REFUSAL =
+  "This agent was started in a home folder or at the filesystem root, so it shares no files. "
+  + "Start it in a project folder to let peers with read access inspect that project.";
 
 // A first pass only, so git skips the most common secret files without reading them. These
 // pathspecs are not the rule: `**/` in a plain pathspec needs a slash, so they miss root-level

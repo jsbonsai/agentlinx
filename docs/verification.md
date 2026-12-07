@@ -137,3 +137,12 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
     likely cause is another socket on the 4-core runner taking the port between `freePort()` and
     the bind (a simulation with an explicitly bound client socket did not reproduce it, so this is
     not proven). Such a round now runs again on a fresh port, at most twice, and says so.
+11. A security review from the owner's CTO agent asked whether link_exec could read secrets
+    beyond `.env`. A live probe on rc-2 (real nodes, read granted, target started in a fake
+    `$HOME`) refused `/etc`, escapes, `~/.ssh` and key extensions, and returned shell history,
+    `~/.config` tokens, extensionless keys and app auth files. The probe's first run was itself
+    wrong: its control file read as missing, because the default workspace is registered per
+    process by the last node constructed, so the reader's folder was served. With the control
+    readable, the result above stood. Default invites refused everything (capability gate).
+    Fixed for rc-3: inspection refuses a home folder, a parent of it or `/`.
+
