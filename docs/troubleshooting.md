@@ -906,6 +906,22 @@ started with `serve --network lan` also reads the network mode from `link.json` 
 "loopback" for a hub that listens on the LAN: `agentlinx status --json` (`bindHost`) is the
 reliable reading.
 
+## A Pi or omp agent on another machine stays offline after the hub restarts
+
+In 3.5.0, an agent that joined a room on another machine through the Pi/omp extension
+(`pi --link …`) does not rejoin by itself when that room's hub restarts: it keeps no connection
+and drops out of `agentlinx peers`. Agents added with `agentlinx connect` (the MCP server) do
+rejoin, usually within a minute. Until 3.5.1, restart that Pi or omp session after restarting
+the hub; it rejoins on start.
+
+## The Pi or omp extension uses `~/.agentlinx` instead of the folder you joined with
+
+The extension picks its state folder in this order: `AGENTLINX_DIR`, then `OMP_DIR`, then the
+first of `~/.agentlinx`, `~/.omp` and `~/.pi` that exists. So after
+`agentlinx join … --omp-dir ~/.pi`, an extension on a machine that also has `~/.agentlinx` reads
+`~/.agentlinx` and does not see that room. Start it with the folder named instead of deleting
+anything: `AGENTLINX_DIR=~/.pi pi --link …`.
+
 ## Pi or omp runs the old omp-link instead of AgentLinx
 
 ### Symptom
