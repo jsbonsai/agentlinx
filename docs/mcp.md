@@ -164,7 +164,10 @@ OMP_DIR = "/Users/you/.omp"
 or not you meant to export it, and a nested repository inside it is reachable through the parent.
 A `cwd` that is a home folder, a parent of one, or `/` exports nothing: every inspection action
 refuses it ([SECURITY.md](../SECURITY.md) §4), so an app that starts its MCP servers there shares
-messages only.
+messages only. `agentlinx mcp --rooms` (what `connect` registers) goes further: without
+`--workspace` it shares only a launch folder holding `.git` or `.agentlinx.json`, and otherwise
+points peers at an empty `mcp-workspace` folder in the room's state directory. That fallback is
+silent today: a peer's read finds nothing and no message says why.
 
 ## Verifying the connection
 

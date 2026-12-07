@@ -153,4 +153,18 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
     real-app run failed 2 of 86: Antigravity's account hit its weekly quota mid-run (429,
     "Individual quota reached", reset in about 6 days). Not a product fault, and still not a pass:
     an app that cannot run leaves the release without full evidence.
+13. Correction to item 11's scope, from reading the code after the CTO agent's step (e) on rc-4:
+    `agentlinx mcp --rooms` (what `connect` wires) already refused `$HOME` and `/` as a launch
+    workspace in rc-2 and fell back to an empty folder, and a `serve`/`up` hub shares an empty
+    folder of its own. The rc-2 gap reached the omp/Pi in-agent extension started in `$HOME` and an
+    explicit `--workspace` naming a parent of home. My probe drove LinkNode directly, which is the
+    extension's path; I generalised from it to "agents" without checking the other two paths.
+    Step (e) on rc-4, on a real LAN: capability gate before the grant, 20 of 20 secret names refused
+    inside the project, 21 of 21 escapes refused with no content returned, exec refused, the parent
+    of home refused by every action with the new message. Seven findings, none in containment,
+    are listed in SECURITY.md §4 and docs/troubleshooting.md for 3.5.1.
+14. rc-4's release evidence carries Antigravity from rc-3 (owner's decision; see the homepage
+    line and scripts/homepage-replay.mjs --carry). The first full gate on rc-4 failed 1 of 72: the
+    "all four apps took part" check had not been taught the carried rule. It now counts an app that
+    ran, or one whose carried line was checked against its own run in the same gate.
 

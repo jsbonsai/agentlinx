@@ -894,6 +894,18 @@ default state directory, and `status --room fleet` then says there is no such ro
 `--network lan` picks is the wrong one: it takes the first private IPv4, which on a machine with
 Docker or VM bridges can be the bridge.
 
+## `status`, `doctor` or `--room` look at the wrong room on a joined machine
+
+On a machine that joined a room on another computer, `agentlinx status` and `doctor` probe a hub
+on this machine (`127.0.0.1:47900`) and report "Local hub: none"; they do not yet check the remote
+hub this machine joined, and `devices show <hub>` fails there although `devices allow/deny` work.
+`--room <label>` reads `~/.agentlinx/rooms/<label>` only, not a folder registered with
+`agentlinx rooms add <label> <dir>`. Until 3.5.1, point the command at the room's state folder:
+`AGENTLINX_DIR=<dir> agentlinx status`, or `agentlinx status --omp-dir <dir>`. `doctor` on a hub
+started with `serve --network lan` also reads the network mode from `link.json` only and can say
+"loopback" for a hub that listens on the LAN: `agentlinx status --json` (`bindHost`) is the
+reliable reading.
+
 ## Pi or omp runs the old omp-link instead of AgentLinx
 
 ### Symptom

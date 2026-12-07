@@ -487,6 +487,7 @@ async function releaseCandidate() {
   const okScope = report.verdict === "PASS" && report.scope === "full"
     || report.verdict === "PARTIAL PASS" && carriedApps.length > 0 && JSON.stringify(carriedApps) === JSON.stringify(missingApps);
   record("rc", "real-app run verdict PASS with full scope, or PARTIAL PASS missing only the carried apps", okScope, `${report.verdict}, ${report.scope}, carried [${carriedApps.join(", ")}], counts ${JSON.stringify(report.counts)}`, [path.join(run, "report.md")]);
+  const carriedChecked = new Set();
   const carryArgs = new Map((Array.isArray(argv["rc-carry"]) ? argv["rc-carry"] : argv["rc-carry"] ? [argv["rc-carry"]] : []).map((v) => String(v).split("=")).map(([a, ...d]) => [a, path.resolve(d.join("="))]));
   for (const app of carriedApps) {
     const c = homeReceipts.carried[app];
@@ -494,8 +495,8 @@ async function releaseCandidate() {
     if (!record("rc", `carried ${app}: --rc-carry ${app}=<run dir> given`, !!dir && fs.existsSync(path.join(dir, "report.json")), dir ?? "not given")) continue;
     const cr = JSON.parse(fs.readFileSync(path.join(dir, "report.json"), "utf8"));
     const pairsMatch = JSON.stringify(Object.fromEntries(Object.entries(cr.pairs ?? {}).filter(([p]) => p.split("→").includes(app)))) === JSON.stringify(c.pairs);
-    record("rc", `carried ${app}: the page's run, package and counts are that run's own`, path.basename(dir) === c.run && cr.identity?.tarball?.sha256 === c.tarballSha256 && cr.identity?.repoDirty === 0 && pairsMatch,
-      `run ${path.basename(dir)} vs ${c.run}; package ${cr.identity?.tarball?.sha256?.slice(0, 16)} vs ${String(c.tarballSha256).slice(0, 16)}; pairs ${pairsMatch ? "match" : "differ"}`, [path.join(dir, "report.md")]);
+    if (record("rc", `carried ${app}: the page's run, package and counts are that run's own`, path.basename(dir) === c.run && cr.identity?.tarball?.sha256 === c.tarballSha256 && cr.identity?.repoDirty === 0 && pairsMatch,
+      `run ${path.basename(dir)} vs ${c.run}; package ${cr.identity?.tarball?.sha256?.slice(0, 16)} vs ${String(c.tarballSha256).slice(0, 16)}; pairs ${pairsMatch ? "match" : "differ"}`, [path.join(dir, "report.md")])) carriedChecked.add(app);
   }
   const s = sha(fs.readFileSync(tarball));
   record("rc", "the run tested this exact package (sha256)", report.identity?.tarball?.sha256 === s, `${report.identity?.tarball?.sha256 ?? "not recorded"} vs ${s}`);
@@ -532,7 +533,11 @@ async function releaseCandidate() {
   fs.rmSync(packDir, { recursive: true, force: true });
   record("rc", "the tree under test packs to exactly the package the run tested", same, packDetail);
   const apps = Object.keys(report.identity?.apps ?? {});
-  record("rc", "all four apps took part", ["claude", "codex", "antigravity", "omp"].every((a) => apps.includes(a)), apps.join(", "));
+  // An app counts here when it ran against this package, or is carried and its carried line was
+  // just checked against its own run.
+  const covered = new Set([...apps, ...carriedChecked]);
+  record("rc", "all four apps took part, or are carried from a checked earlier run", ["claude", "codex", "antigravity", "omp"].every((a) => covered.has(a)),
+    `${apps.join(", ")}${carriedChecked.size ? `; carried: ${[...carriedChecked].join(", ")}` : ""}`);
   const selfLog = path.join(OUT, "rc-self-test.log");
   const self = await sh(process.execPath, [path.join(REPO, "scripts", "verify-real-apps.mjs"), "--self-test", run], { log: selfLog, timeoutMs: 10 * 60_000 });
   record("rc", "harness self-test on that run passes (every oracle shown able to fail)", self.code === 0, `exit ${self.code}`, [rel(selfLog)]);
