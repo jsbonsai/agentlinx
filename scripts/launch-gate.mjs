@@ -434,9 +434,26 @@ async function siteClaims(pages, siteDir = path.join(REPO, "site")) {
   // The evidence sections.
   const receipts = JSON.parse(fs.readFileSync(path.join(REPO, "web", "src", "home", "receipts.json"), "utf8"));
   const replay = JSON.parse(fs.readFileSync(path.join(REPO, "web", "src", "home", "replay-data.json"), "utf8"));
-  record("claims", "the receipts come from a release run (verdict PASS, scope full, clean tree, package sha256)",
-    receipts.verdict === "PASS" && receipts.scope === "full" && receipts.repoDirty === 0 && !!receipts.tarballSha256,
-    `run ${receipts.run}: verdict ${receipts.verdict}, scope ${receipts.scope}, uncommitted ${receipts.repoDirty ?? "unknown"}, package sha256 ${receipts.tarballSha256 ?? "missing"}`);
+  // The one stated exception to "full and passing": a PARTIAL PASS whose missing apps are exactly
+  // the ones carried from an earlier run (web/site/render.ts, scripts/homepage-replay.mjs --carry).
+  const carried = receipts.carried ?? {};
+  const carriedApps = Object.keys(carried).sort();
+  const missingApps = /^partial: apps ([a-z,]+) not run$/.exec(receipts.scope ?? "")?.[1]?.split(",").sort() ?? [];
+  const fullRun = receipts.verdict === "PASS" && receipts.scope === "full";
+  const carriedRun = receipts.verdict === "PARTIAL PASS" && carriedApps.length > 0 && JSON.stringify(carriedApps) === JSON.stringify(missingApps)
+    && Object.values(carried).every((c) => !!c.run && !!c.tarballSha256);
+  record("claims", "the receipts come from a release run (verdict PASS, scope full, or PARTIAL PASS missing only carried apps; clean tree, package sha256)",
+    (fullRun || carriedRun) && receipts.repoDirty === 0 && !!receipts.tarballSha256,
+    `run ${receipts.run}: verdict ${receipts.verdict}, scope ${receipts.scope}, carried [${carriedApps.join(", ")}], uncommitted ${receipts.repoDirty ?? "unknown"}, package sha256 ${receipts.tarballSha256 ?? "missing"}`);
+  for (const [app, c] of Object.entries(carried)) {
+    const cp = Object.values(c.pairs ?? {});
+    const ck = cp.reduce((a, v) => a + v.k, 0);
+    const cn = cp.reduce((a, v) => a + v.n, 0);
+    const lbl = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", omp: "omp" }[app] ?? app;
+    const said = [`${lbl} is not in this run`, `run ${c.run}`, `package sha256 ${String(c.tarballSha256).slice(0, 16)}`, `${ck} of ${cn} round trips delivered`, `differs from that one in ${(c.changedFiles ?? []).length} files`];
+    const missing = said.filter((x) => !text.includes(x));
+    record("claims", `${lbl}, carried from an earlier run, is explained on the page: run, package, counts and changed files`, missing.length === 0, missing.length ? `page lacks: ${missing.join(" | ")}` : said.join(" · "));
+  }
   record("claims", "the replay and the receipts come from the same run", replay.source?.run === receipts.run, `${replay.source?.run} vs ${receipts.run}`);
   record("claims", "no DRAFT banner on the page", !has("DRAFT:"));
   const expected = testedFromReceipts(receipts);
@@ -446,8 +463,9 @@ async function siteClaims(pages, siteDir = path.join(REPO, "site")) {
   record("claims", "ticked apps are exactly those that passed every check in the run (two independent readings agree)", JSON.stringify(ticked.sort()) === JSON.stringify(want), `page ticks [${ticked.join(", ")}], receipts say [${want.join(", ")}]`);
   const headline = /Let your (.+?) agents talk to each other/.exec(text)?.[1] ?? "";
   const inHeadline = Object.values(LABEL).filter((l) => headline.includes(l));
-  const untested = inHeadline.filter((l) => !want.includes(l));
-  record("claims", "every app named in the headline is ticked as tested", inHeadline.length > 0 && untested.length === 0, untested.length ? `headline names untested: ${untested.join(", ")}` : headline);
+  const carriedLabels = Object.keys(receipts.carried ?? {}).map((a) => LABEL[a] ?? a);
+  const untested = inHeadline.filter((l) => !want.includes(l) && !carriedLabels.includes(l));
+  record("claims", "every app named in the headline is ticked as tested, or carried and explained", inHeadline.length > 0 && untested.length === 0, untested.length ? `headline names untested: ${untested.join(", ")}` : `${headline}${carriedLabels.length ? ` (carried: ${carriedLabels.join(", ")})` : ""}`);
   if (argv["rc-tarball"]) {
     const s = sha(fs.readFileSync(path.resolve(String(argv["rc-tarball"]))));
     record("claims", "the receipts are for the release-candidate package", receipts.tarballSha256 === s, `receipts ${receipts.tarballSha256?.slice(0, 16)}…, package ${s.slice(0, 16)}…`);
@@ -460,7 +478,25 @@ async function releaseCandidate() {
   const tarball = argv["rc-tarball"] ? path.resolve(String(argv["rc-tarball"])) : null;
   if (!record("rc", "--rc-tarball given with --rc-run", !!tarball)) return;
   const report = JSON.parse(fs.readFileSync(path.join(run, "report.json"), "utf8"));
-  record("rc", "real-app run verdict PASS with full scope", report.verdict === "PASS" && report.scope === "full", `${report.verdict}, ${report.scope}, counts ${JSON.stringify(report.counts)}`, [path.join(run, "report.md")]);
+  // A carried app (receipts.carried) is the only allowed gap, and each one is checked here against
+  // its own run: --rc-carry <app>=<run dir> must name it, and that run's package and counts must be
+  // the ones the page shows.
+  const homeReceipts = JSON.parse(fs.readFileSync(path.join(REPO, "web", "src", "home", "receipts.json"), "utf8"));
+  const carriedApps = Object.keys(homeReceipts.carried ?? {}).sort();
+  const missingApps = /^partial: apps ([a-z,]+) not run$/.exec(report.scope ?? "")?.[1]?.split(",").sort() ?? [];
+  const okScope = report.verdict === "PASS" && report.scope === "full"
+    || report.verdict === "PARTIAL PASS" && carriedApps.length > 0 && JSON.stringify(carriedApps) === JSON.stringify(missingApps);
+  record("rc", "real-app run verdict PASS with full scope, or PARTIAL PASS missing only the carried apps", okScope, `${report.verdict}, ${report.scope}, carried [${carriedApps.join(", ")}], counts ${JSON.stringify(report.counts)}`, [path.join(run, "report.md")]);
+  const carryArgs = new Map((Array.isArray(argv["rc-carry"]) ? argv["rc-carry"] : argv["rc-carry"] ? [argv["rc-carry"]] : []).map((v) => String(v).split("=")).map(([a, ...d]) => [a, path.resolve(d.join("="))]));
+  for (const app of carriedApps) {
+    const c = homeReceipts.carried[app];
+    const dir = carryArgs.get(app);
+    if (!record("rc", `carried ${app}: --rc-carry ${app}=<run dir> given`, !!dir && fs.existsSync(path.join(dir, "report.json")), dir ?? "not given")) continue;
+    const cr = JSON.parse(fs.readFileSync(path.join(dir, "report.json"), "utf8"));
+    const pairsMatch = JSON.stringify(Object.fromEntries(Object.entries(cr.pairs ?? {}).filter(([p]) => p.split("→").includes(app)))) === JSON.stringify(c.pairs);
+    record("rc", `carried ${app}: the page's run, package and counts are that run's own`, path.basename(dir) === c.run && cr.identity?.tarball?.sha256 === c.tarballSha256 && cr.identity?.repoDirty === 0 && pairsMatch,
+      `run ${path.basename(dir)} vs ${c.run}; package ${cr.identity?.tarball?.sha256?.slice(0, 16)} vs ${String(c.tarballSha256).slice(0, 16)}; pairs ${pairsMatch ? "match" : "differ"}`, [path.join(dir, "report.md")]);
+  }
   const s = sha(fs.readFileSync(tarball));
   record("rc", "the run tested this exact package (sha256)", report.identity?.tarball?.sha256 === s, `${report.identity?.tarball?.sha256 ?? "not recorded"} vs ${s}`);
   record("rc", "the run started from a clean tree", report.identity?.repoDirty === 0, `uncommitted ${report.identity?.repoDirty}`);

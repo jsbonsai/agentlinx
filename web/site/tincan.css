@@ -123,6 +123,8 @@ h1 em { font-style: normal; color: var(--pink-deep); }
 .apps li { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px; border: 2px solid var(--ink); font-weight: 800; background: var(--card); }
 .apps li.untested { border-style: dashed; background: transparent; font-weight: 600; }
 .apps li .tick { color: var(--ok); }
+.apps li.carried { border-style: dotted; }
+.apps li.carried .tick { color: var(--ink); }
 .draft { background: var(--pink); color: #fff; font-weight: 800; text-align: center; padding: 10px 16px; border-radius: 14px; margin: 0 0 18px; }
 
 /* faq */

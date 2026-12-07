@@ -10,10 +10,16 @@ type Side = { app: string; name: string; calls: Call[] };
 export type ReplayData = { nonce: string; sender: Side; receiver: Side; source: { run: string; trial: string; recordedAt: string; repoCommit?: string | null; apps?: Record<string, string> } };
 type Pair = { k: number; n: number; recovered?: number };
 type Check = { app: string; status: string };
+/** An app that could not run against this package, shown with its results from an earlier run. */
+export type Carried = {
+  run: string; verdict: string; recordedAt: string; repoCommit: string | null; tarballSha256: string; version: string | null;
+  pairs: Record<string, Pair>; quotaBlocked: number; otherFailures: number; reads: Check[]; loads: Check[]; changedFiles: string[];
+};
 export type Receipts = {
   run: string; verdict: string; scope: string; counts: Record<string, number>; recordedAt: string;
   repoCommit: string | null; repoDirty?: number | null; tarballSha256?: string | null; apps: Record<string, string>;
   pairs: Record<string, Pair>; reads: Check[]; loads: Check[]; uninstall: { check: string; status: string }[];
+  carried?: Record<string, Carried>;
 };
 
 export const APP_LABEL: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", omp: "omp" };
@@ -30,10 +36,17 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { year: "
 
 /**
  * A full, passing run from a clean commit, of a recorded package: the only kind the page shows
- * without a DRAFT banner. scripts/launch-gate.mjs applies the same rule independently.
+ * without a DRAFT banner. The one exception is stated on the page: a PARTIAL PASS whose only
+ * missing apps are carried from an earlier run, each with its own run, package and counts.
+ * scripts/launch-gate.mjs applies the same rule independently.
  */
 export function isReleaseEvidence(r: Receipts): boolean {
-  return r.verdict === "PASS" && r.scope === "full" && r.repoDirty === 0 && !!r.tarballSha256;
+  if (r.repoDirty !== 0 || !r.tarballSha256) return false;
+  if (r.verdict === "PASS" && r.scope === "full") return true;
+  const carried = Object.keys(r.carried ?? {}).sort();
+  const missing = /^partial: apps ([a-z,]+) not run$/.exec(r.scope ?? "")?.[1]?.split(",").sort() ?? [];
+  return r.verdict === "PARTIAL PASS" && carried.length > 0 && JSON.stringify(carried) === JSON.stringify(missing)
+    && Object.values(r.carried ?? {}).every((c) => !!c.run && !!c.tarballSha256);
 }
 
 /**
@@ -59,12 +72,16 @@ export function renderDraft(r: Receipts): string {
 
 export function renderApps(r: Receipts): string {
   const tested = testedApps(r);
+  const carried = Object.keys(r.carried ?? {});
   const items = ORDER.map((app) =>
     tested.includes(app)
       ? `<li><span class="tick" aria-hidden="true">✓</span>${esc(label(app))}</li>`
-      : `<li class="untested">${esc(label(app))}</li>`,
+      : carried.includes(app)
+        ? `<li class="carried"><span class="tick" aria-hidden="true">◐</span>${esc(label(app))}</li>`
+        : `<li class="untested">${esc(label(app))}</li>`,
   ).join("");
-  return `</p><ul class="apps" aria-label="Agent apps">${items}</ul><p class="fine center">✓ passed every check in the run below. Also added by <code>up</code>, not tested by us yet: ${UNTESTED_ALSO.map(esc).join(", ")}. Any other app that takes an MCP server works too: you add one entry to its settings.`;
+  const carriedNote = carried.length ? ` ◐ tested on the previous build, not this one: see below.` : "";
+  return `</p><ul class="apps" aria-label="Agent apps">${items}</ul><p class="fine center">✓ passed every check in the run below.${carriedNote} Also added by <code>up</code>, not tested by us yet: ${UNTESTED_ALSO.map(esc).join(", ")}. Any other app that takes an MCP server works too: you add one entry to its settings.`;
 }
 
 /** What the model was shown, as readable text: a result's `text` field if it carries one. */
@@ -128,6 +145,17 @@ export function renderReceipts(r: Receipts): string {
     : `<li>${esc(what)}: not in this run</li>`;
   const uninstallPass = (r.uninstall ?? []).filter((c) => c.status === "PASS").length;
   const versions = Object.entries(r.apps ?? {}).filter(([app]) => pairs.some(([p]) => p.split("→").includes(app))).map(([app, ver]) => `${label(app)} ${version(ver)}`).join(" · ");
+  const carried = Object.entries(r.carried ?? {}).map(([app, c]) => {
+    const cp = Object.values(c.pairs ?? {});
+    const ck = cp.reduce((a, v) => a + v.k, 0);
+    const cn = cp.reduce((a, v) => a + v.n, 0);
+    const mark = (list: Check[]) => (list.length && list.every((x) => x.status === "PASS") ? "✓" : "✗");
+    const why = c.quotaBlocked > 0 ? `its account's usage quota ran out` : `it could not run`;
+    return `<p class="caption center carried">${esc(label(app))} is not in this run: ${why}. Its results are from the previous build, run ${esc(c.run)} (${esc(day(c.recordedAt))}, ${esc(label(app))} ${esc(version(c.version ?? undefined))}, package sha256 ${esc(c.tarballSha256.slice(0, 16))}…): `
+      + `${ck} of ${cn} round trips delivered${c.quotaBlocked ? `; the other ${c.quotaBlocked} never started, stopped by that quota` : ""}${c.otherFailures ? `; ${c.otherFailures} failed for other reasons` : ""}. `
+      + `Loaded in a real session ${mark(c.loads ?? [])} · read a peer's file with link_exec ${mark(c.reads ?? [])}. `
+      + `This build differs from that one in ${c.changedFiles.length} files: ${c.changedFiles.map((f) => `<code>${esc(f)}</code>`).join(", ")}.</p>`;
+  }).join("");
   return `<p class="center" style="font: 800 34px/1.1 var(--display)">${k} of ${n} round trips delivered.</p>`
     + `<div class="pairs">${grid}</div>`
     + `<ul class="fine" style="list-style: none; padding: 0; text-align: center">`
@@ -136,5 +164,6 @@ export function renderReceipts(r: Receipts): string {
     + `<li>Install and uninstall checks: ${uninstallPass} of ${(r.uninstall ?? []).length} passed</li>`
     + `<li>${recovered} of the ${k} delivered after the model retried a tool call (reported, not hidden)</li>`
     + `</ul>`
-    + `<p class="caption center">Run ${esc(r.run)}, ${esc(day(r.recordedAt))}, on Linux, verdict ${esc(r.verdict)}${r.repoCommit ? `, commit ${esc(r.repoCommit.slice(0, 12))}` : ""}${r.tarballSha256 ? `, package sha256 ${esc(r.tarballSha256.slice(0, 16))}…` : ""}. ${esc(versions)}. The harness is in the repo: <code>scripts/verify-real-apps.mjs</code>.</p>`;
+    + `<p class="caption center">Run ${esc(r.run)}, ${esc(day(r.recordedAt))}, on Linux, verdict ${esc(r.verdict)}${r.repoCommit ? `, commit ${esc(r.repoCommit.slice(0, 12))}` : ""}${r.tarballSha256 ? `, package sha256 ${esc(r.tarballSha256.slice(0, 16))}…` : ""}. ${esc(versions)}. The harness is in the repo: <code>scripts/verify-real-apps.mjs</code>.</p>`
+    + carried;
 }

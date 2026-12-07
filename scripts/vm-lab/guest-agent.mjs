@@ -75,6 +75,9 @@ function run(msg) {
     let err = "";
     child.stderr.on("data", (c) => { err += c; });
     child.on("close", (code) => { procs.delete(msg.name); send({ name: msg.name, exit: code, stderr: cap(err) }); });
+    // A child that exits before reading its stdin turns this write into EPIPE, delivered as an
+    // 'error' event; unhandled, it kills the agent and the control channel with it.
+    child.stdin.on("error", (e) => diag(`stdin of ${msg.name}: ${e.code || e.message}`));
     if (msg.stdin) { child.stdin.write(msg.stdin); }
     send({ id: msg.id, done: true, code: 0, stdout: `spawned ${child.pid}`, stderr: "", ms: 0 });
     return;
@@ -83,6 +86,9 @@ function run(msg) {
   let stderr = "";
   child.stdout.on("data", (c) => { stdout += c; });
   child.stderr.on("data", (c) => { stderr += c; });
+  // Same race as above: a command that exits before reading stdin (most do) makes this EPIPE.
+  // Unhandled, that killed the agent mid-run (rc-4 VM lab, 2026-12-07: the laptop went silent).
+  child.stdin.on("error", (e) => diag(`stdin of id=${msg.id}: ${e.code || e.message}`));
   child.stdin.end(msg.stdin ?? "");
   const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} }, msg.timeoutMs ?? 120_000);
   child.on("close", (code, signal) => {
