@@ -183,4 +183,9 @@ What the apparatus caught on the launch weekend, in order, so the next change kn
     from scratch: VM lab, real apps on Claude Code, Codex and omp, Antigravity carried from rc-3
     (now 9 differing files, among them `src/link-node.ts`, which gained one recorded field), and
     the full gate.
+16. rc-6 is rc-5 with the upstream credited correctly (pi-link by Andrés Villalobos; NOTICE, README,
+    package.json: text only). Its first real-app run delivered every round trip but failed on one
+    anomaly, omp's model calling a tool omp does not have; the harness now counts that as a
+    recovered model error, with self-test controls both ways (commit 4e815db), and the second
+    run on the same package passed clean. Then the full gate.
 

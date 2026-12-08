@@ -1,16 +1,16 @@
 {
-  "run": "rc-5",
+  "run": "rc-6",
   "verdict": "PARTIAL PASS",
   "scope": "partial: apps antigravity not run",
   "counts": {
     "PASS": 59
   },
-  "recordedAt": "2026-12-07T17:53:24.679Z",
-  "repoCommit": "6076f4b13756a3600a73c641eb8f90420457bccc",
+  "recordedAt": "2026-12-08T17:31:12.234Z",
+  "repoCommit": "4e815db88fbd1375570e908b494cec390b1e397e",
   "repoDirty": 0,
-  "tarballSha256": "fbd7d502d4b36adfcfe6678a484f539152a92b2b477709022366e97c4c0f4c4c",
+  "tarballSha256": "08fd45d54ca2ed3050c92b65bb16c4ee14eba1c365b151d8d59a66d822f8cf06",
   "apps": {
-    "claude": "2.1.337 (Claude Code)",
+    "claude": "2.1.339 (Claude Code)",
     "codex": "codex-cli 0.172.0",
     "omp": "omp/19.4.7"
   },
@@ -172,8 +172,11 @@
       ],
       "changedFiles": [
         "CHANGELOG.md",
+        "NOTICE",
+        "README.md",
         "bin/omp-link.mjs",
         "index.ts",
+        "package.json",
         "skills/omp-link-coordination/SKILL.md",
         "skills/pi-link-coordination/SKILL.md",
         "src/command-registry.mjs",
