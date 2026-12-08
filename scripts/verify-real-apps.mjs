@@ -99,6 +99,9 @@ const MODEL_MISUSE = [
   { re: /missing required argument `[a-z_]+`/, cause: "left out a required argument (the app's own schema check)" },
   { re: /"[a-z_]+" is required and must be a non-empty string/, cause: "left out a required argument (AgentLinx's schema check)" },
   { re: /unknown (argument|option|flag)/i, cause: "passed an argument the tool does not take" },
+  // The app refused a tool the model made up (omp, rc-6: "bashtool"). Only when the missing tool
+  // is the one called and is not AgentLinx's: AgentLinx's own tools missing stays an anomaly.
+  { re: /^(?!mcp__agentlinx)([A-Za-z][\w-]*) [\s\S]*\bTool \1 not found\b/, cause: "called a tool the app does not have (not an AgentLinx tool)" },
 ];
 const recoveredLog = [];
 function classifyToolError(t) {
@@ -972,6 +975,18 @@ function selfTest(dir) {
       const wrong = ALL.filter((k) => (mustFail.includes(k) ? o[k] : !o[k]));
       record({ layer: "S", app: r.app, check: `${r.check.split(":")[0]} (${nonce}), ${label}: ${mustFail.length ? `${mustFail.join(" + ")} must fail, the rest hold` : "every oracle holds"}`, status: wrong.length ? "FAIL" : "PASS", reason: `wrong: ${wrong.join(", ")} → ${JSON.stringify(o)}`, attempted: label, observed: JSON.stringify(o), evidence: [path.relative(runDir, jf), path.relative(runDir, rf), path.relative(runDir, sf)] });
     }
+  }
+  // The model-misuse list may excuse a wrong call only when AgentLinx itself did not fail.
+  const misuseCases = [
+    [{ tool: "bashtool", text: '{"command":"mcp__agentlinx_link_wait --help"}', error: "Tool bashtool not found" }, true],
+    [{ tool: "mcp__agentlinx_link_send", text: '{"to":"x"}', error: "Tool mcp__agentlinx_link_send not found" }, false],
+    [{ tool: "mcp__agentlinx_link_wait", text: "", error: "Tool bashtool not found" }, false],
+    [{ tool: "link_send", text: "", error: "link_send: command not found" }, true],
+    [{ tool: "mcp__agentlinx_link_send", text: "", error: "ECONNREFUSED 127.0.0.1:47900" }, false],
+  ];
+  for (const [t, excused] of misuseCases) {
+    const got = !!classifyToolError(t);
+    record({ layer: "S", app: "*", check: `tool error "${t.error}" from ${t.tool}: ${excused ? "excused as the model's misuse" : "never excused"}`, status: got === excused ? "PASS" : "FAIL", reason: got ? "classified as model misuse" : "not classified", attempted: "classifyToolError", observed: String(got), evidence: [] });
   }
   const failed = receipts.filter((x) => x.status !== "PASS").length;
   const verdict = trials.length === 0 ? "FAIL" : failed ? "FAIL" : "PASS";
