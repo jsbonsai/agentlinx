@@ -84,6 +84,6 @@
     "node": ">=22.18"
   },
   "contributors": [
-    "alvivar (omp-link, original author)"
+    "Andrés Villalobos (alvivar, pi-link, original author) (https://github.com/alvivar/pi-link)"
   ]
 }

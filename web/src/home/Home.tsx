@@ -311,7 +311,7 @@ export function Home() {
         </main>
 
         <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-paper-4">
-          <span>MIT · a fork of omp-link by alvivar</span>
+          <span>MIT · a fork of pi-link by alvivar</span>
           <span className="flex gap-4">
             <a className="hover:text-paper" href={REPO_URL}>GitHub</a>
             <a className="hover:text-paper" href={`${REPO_URL}/blob/main/SECURITY.md`}>Security</a>

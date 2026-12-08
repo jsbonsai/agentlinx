@@ -437,5 +437,5 @@ are forwarded by the launcher: `omp --link --bind <addr>` (a wildcard additional
 
 ## Origin & Credits
 
-`omp-link` is an intelligent network fork of [Alberto Vivar's `pi-link`](https://github.com/alvivar/pi-link).  
+`omp-link` is an intelligent network fork of [Andrés Villalobos's `pi-link`](https://github.com/alvivar/pi-link).  
 Alberto designed the foundational localhost protocol (WebSocket transport, inbox delivery, context window metrics, compaction gating). `omp-link` extends this architecture with Tailscale/LAN hub-hosted networking, mutual TLS 1.3 device authentication with SPKI pinning, capability-scoped RPC, and a room-centric `/link` command surface.

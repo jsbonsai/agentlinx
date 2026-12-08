@@ -1,7 +1,9 @@
 AgentLinx
 Copyright 2026 jsbonsai
 
-This project is a fork of omp-link (https://github.com/alvivar/omp-link),
-Copyright 2026 alvivar, released under the MIT License (see LICENSE).
+This project is a fork of pi-link (https://github.com/alvivar/pi-link) by
+Andrés Villalobos (alvivar), Copyright 2026 alvivar, released under the MIT
+License (see LICENSE). It forked at pi-link 0.4.0 and was published as
+omp-link by jsbonsai before it became AgentLinx.
 
 Includes the multi-room MCP server, Streamable HTTP/HTTPS transport, and CLI/ecosystem extensions by jsbonsai.

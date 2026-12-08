@@ -114,9 +114,10 @@ for you, check `ss -ltnp | grep 9900` first.
 
 The code is the result of four stages. Knowing them explains most of its quirks.
 
-### Stage 1: upstream omp-link (by alvivar, MIT)
+### Stage 1: upstream pi-link (by Andrés Villalobos, alvivar, MIT)
 
-[omp-link](https://github.com/alvivar/omp-link) is a coordination mesh for
+[pi-link](https://github.com/alvivar/pi-link) (forked at 0.4.0, then published as omp-link by
+jsbonsai) is a coordination mesh for
 [Oh-My-Pi](https://github.com/can1357/oh-my-pi) and [Pi](https://github.com/badlogic/pi-mono)
 agent terminals. It designed the core model that AgentLinx keeps:
 

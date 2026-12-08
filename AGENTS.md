@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **AgentLinx note (2026-12-03):** this repo is now **AgentLinx**, a fork of omp-link. Read
+> **AgentLinx note (2026-12-03):** this repo is now **AgentLinx**, a fork of pi-link (alvivar), by way of omp-link. Read
 > [`HANDOFF.md`](HANDOFF.md) first: status, lineage, the multi-room server (`src/multi/`,
 > `bin/agentlinx-mcp.mjs`), debugging and the backlog. The invariants below are still current and
 > binding. A few counts are stale: the MCP server now has **7** tools (`link_wait` added), the
