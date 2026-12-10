@@ -59,6 +59,7 @@ No parameters. Works with the link off — this is the tool to call first.
 {
   "state": "connected",
   "usable": true,
+  "reconnectAttempt": null,
   "room": { "roomId": "6f1c0a5e-...", "label": "backend", "endpoint": "192.168.1.42:9900" },
   "role": "client",
   "agentInstanceId": "9d2e7c41-...",
@@ -77,6 +78,7 @@ No parameters. Works with the link off — this is the tool to call first.
 |---|---|
 | `state` | `off`, `starting`, `pairing`, `hosting`, `connected`, `reconnecting`, `blocked` |
 | `usable` | `true` only for `hosting` and `connected`. Gate every other tool call on this |
+| `reconnectAttempt` | While `state` is `reconnecting` to a hub on another machine (from 3.5.1): attempts so far, 0 before the first. `null` in every other state |
 | `room` | `null` when no room is remembered |
 | `role` | `hub`, `client`, `disconnected` |
 | `peers` | Excludes self. `workspace` is the peer's cwd basename |

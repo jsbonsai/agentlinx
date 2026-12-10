@@ -605,6 +605,8 @@ export class LinkNode {
 
   // Client role only: sent chat/direct_message frames waiting for a hub receipt. The frame's
   // own `id` keys the entry so a receipt's `inReplyTo` matches exactly the send it answers.
+  private lastHubCloseCode: number | null = null;
+
   private pendingReceipts = new Map<string, {
     resolve: (outcome: SendOutcome) => void;
     timeout: NodeJS.Timeout;
@@ -3860,7 +3862,8 @@ export class LinkNode {
 
       // Only the socket this node currently owns may settle the connect promise or reset node
       // state. A superseded attempt failing later must not report failure for the live one.
-      ws.on("close", () => {
+      ws.on("close", (code: number) => {
+        if (this.clientWs === ws) this.lastHubCloseCode = typeof code === "number" ? code : null;
         this.finalizeClientDisconnect(
           ws,
           "Hub connection closed",
@@ -5152,6 +5155,15 @@ export class LinkNode {
    * The hub's device principal: this node's own when it hosts, else the one on the hub's own row
    * of the last roster it attested over the pinned TLS connection. Null while not in a room.
    */
+  /**
+   * The WebSocket close code of the last hub connection this client owned (4403: the host
+   * revoked or refused this device; 4409: superseded), or null for a transport loss with no
+   * close frame seen yet. Read by the extension to decide whether a lost hub is worth retrying.
+   */
+  public get lastHubClose(): number | null {
+    return this.lastHubCloseCode;
+  }
+
   public get hubPrincipalId(): string | null {
     if (this.role === "hub") return this.identity.principalId;
     if (this.role === "client") return this.hubOwnPrincipal;

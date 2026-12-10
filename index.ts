@@ -105,6 +105,14 @@ const SERVE_RETRY_BASE_MS = 1_000;
 const SERVE_RETRY_MAX_MS = 15_000;
 
 /**
+ * Backoff while a hub on another machine does not answer: 1 s doubling to 30 s, with jitter, for
+ * as long as it takes. A hub that went quiet comes back on its own; a member that gave up after a
+ * single silence needed its whole session restarted (fleet, 3.5.0).
+ */
+const REMOTE_RETRY_BASE_MS = 1_000;
+const REMOTE_RETRY_MAX_MS = 30_000;
+
+/**
  * `--link-wake`: how long a wake may take to become a running turn. Messages that arrive in that
  * gap wait for it; past it they are delivered on their own (the wake did not start a turn).
  */
@@ -403,6 +411,10 @@ export default function (pi: ExtensionAPI) {
   let successionInFlight = false;
   /** The node a served-room retry loop is running for, so one node never runs two. */
   let serveRetryFor: LinkNode | null = null;
+  /** The node a remote-hub retry loop is running for, so one node never runs two. */
+  let remoteRetryFor: LinkNode | null = null;
+  /** Attempts so far in the running reconnect loop; 0 when none runs. Shown on the card. */
+  let reconnectAttempt = 0;
   let currentRoom: RoomRecord | null = resolveCurrentRoom(config);
 
   function rememberRoom(room: RoomRecord): void {
@@ -672,7 +684,8 @@ export default function (pi: ExtensionAPI) {
     }
     const peers = otherTerminals().length;
     const label = currentRoom?.label || linkNode?.currentSessionId || "link";
-    ctx.ui.setStatus("link", `Link: ${label} · ${state} · ${peers} peer${peers === 1 ? "" : "s"}`);
+    const shown = state === "reconnecting" && reconnectAttempt > 0 ? `reconnecting ${reconnectAttempt}` : state;
+    ctx.ui.setStatus("link", `Link: ${label} · ${shown} · ${peers} peer${peers === 1 ? "" : "s"}`);
   }
 
   /**
@@ -923,7 +936,15 @@ export default function (pi: ExtensionAPI) {
   async function attemptLocalSuccession(): Promise<void> {
     if (!currentRoom || !linkNode || successionInFlight) return;
     const wasLocal = currentRoom.endpoint.startsWith("127.0.0.1");
-    if (!wasLocal && !servedRoom(currentRoom.roomId, linkNode)) return;
+    if (!wasLocal && !servedRoom(currentRoom.roomId, linkNode)) {
+      // A room this device created, recorded under a LAN address, keeps its 3.5.0 behaviour:
+      // its hub is a sibling here, which the remote retry must never stand in for.
+      if (currentRoom.hubPrincipalId === linkNode.identity.principalId) return;
+      // The hub is on another machine: nothing here can host its room, so wait for it to answer
+      // again under the identity this device pinned for it.
+      void retryRemoteRoom(currentRoom.roomId, linkNode);
+      return;
+    }
     successionInFlight = true;
     try {
       await runLocalSuccession();
@@ -977,6 +998,90 @@ export default function (pi: ExtensionAPI) {
       await joinEndpoint(`127.0.0.1:${linkNode.port}`, {
         pinnedFingerprint: linkNode.identity.fingerprint,
       });
+    }
+  }
+
+  /**
+   * Rejoin a room whose hub is on another machine after the connection to it was lost (silence,
+   * a closed socket, a hub restart). Same LinkNode, so the same device identity, agent instance
+   * and wake budget; the hub is pinned to the fingerprint recorded when the room was joined, so a
+   * different machine answering at that address is refused, never trusted. Retries until the hub
+   * answers, the user runs `/link off` (which drops the node), another room is picked, or the pin
+   * mismatches (blocked, never retried).
+   */
+  async function retryRemoteRoom(roomId: string, node: LinkNode): Promise<void> {
+    if (remoteRetryFor === node) return;
+    const label = currentRoom?.label ?? "the room";
+    // The host closed this device out on purpose (revoked or refused: 4403), or this agent
+    // instance connected again elsewhere (4409). Neither is a quiet hub; retrying would knock on
+    // a door the owner shut, or fight the newer connection.
+    const closed = node.lastHubClose;
+    if (closed === 4403 || closed === 4409) {
+      tell(
+        closed === 4403
+          ? `The host of room "${label}" ended this device's access. Not reconnecting; ask the owner for a new invite.`
+          : `This agent connected to room "${label}" again from another session. Not reconnecting here.`,
+        "warning",
+      );
+      return;
+    }
+    remoteRetryFor = node;
+    reconnectAttempt = 0;
+    transition = "reconnecting";
+    updateStatusLine();
+    tell(`Lost the hub of room "${label}". Reconnecting automatically; /link off stops it.`, "warning");
+    let delay = REMOTE_RETRY_BASE_MS;
+    try {
+      for (;;) {
+        // Never the reason a process stays up.
+        await new Promise((r) => setTimeout(r, delay + Math.floor(Math.random() * (delay / 2))).unref?.());
+        delay = Math.min(delay * 2, REMOTE_RETRY_MAX_MS);
+        if (linkNode !== node || usable() || awaitingPairing || blockedReason) return;
+        if (currentRoom?.roomId !== roomId || !currentRoom.hubFingerprint) return;
+        if ((transition as string | null) === "starting") continue; // a user's own attempt is in flight
+        reconnectAttempt += 1;
+        const room = currentRoom;
+        const err = await joinEndpoint(room.endpoint, { pinnedFingerprint: room.hubFingerprint, label: room.label });
+        if (!err && usable()) {
+          appendAuditLog({
+            type: "hub_reconnected",
+            timestamp: Date.now(),
+            roomId,
+            agentInstanceId: node.agentInstanceId,
+            attempts: reconnectAttempt,
+          });
+          tell(`Reconnected to room "${room.label}" after ${reconnectAttempt} attempt${reconnectAttempt === 1 ? "" : "s"}.`, "info");
+          return;
+        }
+        if (blockedReason) {
+          tell(`Stopped reconnecting to room "${room.label}": ${err}`, "error");
+          return;
+        }
+        if (awaitingPairing) {
+          // The pinned host answered but no longer knows this device (its store was reset). One
+          // pairing request has gone to its owner; stand down rather than knock again unattended.
+          awaitingPairing = null;
+          intentionalDisconnect = true;
+          await linkNode?.stop();
+          tell(
+            `The host of room "${room.label}" no longer recognises this device. Stopped reconnecting; `
+            + `ask the owner for a new invite.`,
+            "warning",
+          );
+          return;
+        }
+        if (linkNode === node) {
+          transition = "reconnecting";
+          updateStatusLine();
+        }
+      }
+    } finally {
+      if (remoteRetryFor === node) {
+        remoteRetryFor = null;
+        reconnectAttempt = 0;
+        if (transition === "reconnecting") transition = null;
+      }
+      updateStatusLine();
     }
   }
 
@@ -1193,7 +1298,10 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (state === "starting" || state === "reconnecting") {
-      return `Link · ${state === "starting" ? "Starting" : "Reconnecting"}\nRoom "${label}" — no peer traffic is flowing yet.`;
+      const head = state === "starting"
+        ? "Starting"
+        : reconnectAttempt > 0 ? `Reconnecting (attempt ${reconnectAttempt})` : "Reconnecting";
+      return `Link · ${head}\nRoom "${label}" — no peer traffic is flowing yet.`;
     }
 
     const node = linkNode!;
@@ -1268,6 +1376,7 @@ export default function (pi: ExtensionAPI) {
       const details = {
         state,
         usable: usable(),
+        reconnectAttempt: state === "reconnecting" ? reconnectAttempt : null,
         room: currentRoom ? { roomId: currentRoom.roomId, label: currentRoom.label, endpoint: currentRoom.endpoint } : null,
         role: linkNode?.role || "disconnected",
         agentInstanceId: linkNode?.agentInstanceId || null,
@@ -1289,7 +1398,9 @@ export default function (pi: ExtensionAPI) {
       };
       const summary = state === "off"
         ? "Link is off."
-        : `Link is ${state}${currentRoom ? ` in room "${currentRoom.label}"` : ""} with ${details.peers.length} other agent(s).`;
+        : state === "reconnecting"
+          ? `Link is reconnecting${currentRoom ? ` to room "${currentRoom.label}"` : ""}${reconnectAttempt > 0 ? ` (attempt ${reconnectAttempt})` : ""}: messages sent to this agent meanwhile are not delivered.`
+          : `Link is ${state}${currentRoom ? ` in room "${currentRoom.label}"` : ""} with ${details.peers.length} other agent(s).`;
       const lines = [summary];
       if (details.wake) {
         lines.push(`  Wake on: ${details.wake.usedThisHour} of ${details.wake.budgetPerHour} wakes from other agents used this hour (this device's own agents and the hub owner are exempt).`);

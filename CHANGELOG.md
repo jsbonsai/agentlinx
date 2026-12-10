@@ -6,6 +6,20 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Fixed
+
+- **omp/Pi members rejoin a hub on another machine by themselves.** When the hub of a room on
+  another machine went quiet or restarted, an omp/Pi member printed "Lost contact with the link
+  hub … Disconnected." and stayed off until its session was restarted (fleet, 3.5.0). It now
+  retries the remembered endpoint with backoff (1 s doubling to 30 s, with jitter) under the same
+  device identity and agent instance, pinned to the hub fingerprint recorded at join, so a
+  different machine at that address is refused and blocks. The card and `link_status` show
+  `reconnecting` with the attempt count; success is audited `hub_reconnected`; `/link off` stops
+  it. A host that revoked the device (close 4403) is never retried, and a host that forgot it gets
+  at most one pairing request before the member stands down. Messages sent to the member while it
+  was gone are still not queued. Test:
+  `tests/regression/remote-hub-reconnect.test.mjs`.
+
 ### Security
 
 - **`--link-wake` exempts devices, never names.** A wake budget bounds how often other agents

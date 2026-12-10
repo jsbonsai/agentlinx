@@ -27,7 +27,8 @@ if (!stateDir) {
 setCustomAuditLogPath(path.join(stateDir, "audit.log"));
 
 const node = new LinkNode({
-  port: 0,
+  // A fixed port lets a test restart the hub where its members expect it.
+  port: Number(process.env.OMP_LINK_PORT || 0),
   bindHost: "127.0.0.1",
   networkMode: "loopback",
   customOmpDir: stateDir,
@@ -35,6 +36,19 @@ const node = new LinkNode({
   sessionId: "liveness",
   workspaceRoot: stateDir,
 });
+
+// Opt-in hooks for the reconnect tests: report pairing requests, and revoke a device on demand.
+node.onPairingRequested = () => console.log("PAIR_REQUEST");
+const revokeFile = process.env.OMP_LINK_REVOKE_FILE;
+if (revokeFile) {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const timer = setInterval(() => {
+    if (!existsSync(revokeFile)) return;
+    clearInterval(timer);
+    console.log(`REVOKED:${node.revokeDevice(readFileSync(revokeFile, "utf8").trim())}`);
+  }, 100);
+  timer.unref();
+}
 
 await node.startHub();
 console.log(`PORT:${node.port}`);

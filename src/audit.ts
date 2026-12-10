@@ -111,6 +111,7 @@ export type AuditEventType =
   | "hub_start_failed"
   | "hub_server_error"
   | "local_hub_succession"
+  | "hub_reconnected"
   | "peer_disconnected"
   | "peer_liveness_timeout"
   | "peer_connection_superseded"

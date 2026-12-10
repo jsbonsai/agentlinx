@@ -153,7 +153,7 @@ INTERFACES.md.
 
 | Symptom | Cause | Action |
 |---|---|---|
-| Pi/omp member on a remote hub stays offline after the hub restarts | The extension has no client auto-reconnect; local succession only covers a local hub | Restart the session (or try `/link on`, untested). 3.5.1 fix. |
+| Pi/omp member on a remote hub stays offline after the hub restarts or goes quiet | 3.5.0: the extension has no client auto-reconnect; local succession only covers a local hub | On 3.5.0 restart the session or run `/link on`. Fixed on branch `fix/remote-hub-reconnect` (3.5.1, not yet released): reconnects with backoff, shows `reconnecting <n>`. |
 | Pi seat sees no room, or the wrong room | `getOmpDir` picked `~/.agentlinx` before `~/.pi` | Set `AGENTLINX_DIR` to the dir it joined with |
 | Pi seat lost its `link_*` tools after `pi -c` | Tools removed once are not re-registered on resume | Launch with `--tools +link_*`. 3.5.1 fix. |
 | Message "delivered" but the seat never acted | Wake off, or wake budget spent; or a peer gated out of the pair | Check the recipient's session for "Wake budget spent"; `agentlinx status`; owner gate state |
@@ -225,7 +225,7 @@ The lab is documented in `CONTRIBUTING.md`, "The VM lab", lines 145 and on. Shor
 
 ## 8. Open bugs and the 3.5.1 list
 
-1. **Extension: no reconnect to a remote hub** after the hub restarts (`onHubDisconnected` →
+1. **Extension: no reconnect to a remote hub** (fix on branch `fix/remote-hub-reconnect`, not yet released) after the hub restarts (`onHubDisconnected` →
    `attemptLocalSuccession` returns early for a remote hub; there is no retry loop).
 2. **Wake budget is silent to the sender.** An over-budget message is delivered without a turn.
    Add a delivered-not-woken notice on the receipt, and budget-left in `link_status`.
@@ -237,7 +237,13 @@ The lab is documented in `CONTRIBUTING.md`, "The VM lab", lines 145 and on. Shor
    `agentlinx@<version>` and make `--connect` opt-in.
 7. **Seven low findings from the CTO agent's LAN security review on rc-4** (none in
    containment). They are listed in `SECURITY.md` §4 and `docs/troubleshooting.md`.
-8. **Earlier list:**
+8. **"Delivered" to a silent hub is lost.** The hub sends a receipt only to refuse, and a client
+   counts 500 ms of silence as delivered. While a hub is frozen, sends report delivered for up to
+   `clientHubSilenceTimeoutMs` (45 s) and go nowhere. Fix needs a positive receipt (a protocol
+   change).
+9. **Seat with its own state dir on the hub's machine**, joined at `127.0.0.1`, still takes the
+   local-succession path, not the remote retry. Not covered by the reconnect fix.
+10. **Earlier list:**
    - `serve --room` state dir;
    - legacy omp-link detection;
    - a `text` alias on `link_send`;

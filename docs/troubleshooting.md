@@ -700,9 +700,8 @@ for a clean disconnect.
 
 ### Fix
 
-Nothing to repair on the hub — the roster is now correct. On the peer, reconnect with
-`/link on`; there is no reconnect backoff, so a client of a remote hub stays off until
-someone acts.
+Nothing to repair on the hub — the roster is now correct. An omp/Pi peer of a remote hub
+reconnects by itself (from 3.5.1; in 3.5.0 it stays off until someone runs `/link on`).
 
 If peers are being dropped while they are demonstrably alive (a slow link, a heavily
 loaded machine, a VM that stalls for seconds at a time), raise the budget in
@@ -811,8 +810,12 @@ The hub's process exited, the transport failed, or the hub went silent. On the c
 `ws.on("close")` sets `role = "disconnected"` and fires `onHubDisconnected`; a hub that
 stops answering without closing anything reaches the same state through the client's
 liveness sweep after `clientHubSilenceTimeoutMs` (45 s by default), audited
-`hub_liveness_timeout`. `linkState()` maps a node in that role to `off`. **There is no
-reconnect backoff in v3.5.0**, so a client of a *remote* hub stays off until you act.
+`hub_liveness_timeout`. **From 3.5.1** an omp/Pi client of a *remote* hub then reconnects by
+itself: `retryRemoteRoom` (`index.ts`) retries the remembered endpoint, pinned to the remembered
+fingerprint, with backoff from 1 s doubling to 30 s plus jitter, for as long as it takes. The card
+and `link_status` say `reconnecting` with the attempt count; success is audited
+`hub_reconnected`; `/link off` stops it; a pin mismatch blocks and is never retried. In 3.5.0 the
+client stayed off until you ran `/link on`.
 
 If the hub was a sibling terminal on **this machine**, it is different:
 `onHubDisconnected` calls `attemptLocalSuccession`, and one of the survivors takes the room
@@ -826,8 +829,8 @@ The terminal hosting "backend" exited. This terminal is now hosting the room; pe
 ```
 
 Read that last clause narrowly: remote peers keep a valid pin because the successor
-presents the same device certificate, but with no reconnect backoff they still rejoin by
-running `/link on`.
+presents the same device certificate, and from 3.5.1 they reconnect by themselves (in 3.5.0
+they needed `/link on`).
 
 Two limits on that. `/link off` sets `intentionalDisconnect`, so leaving deliberately never
 triggers a takeover — only a hub that vanished does. And succession is **local only**: when
@@ -909,10 +912,19 @@ reliable reading.
 ## A Pi or omp agent on another machine stays offline after the hub restarts
 
 In 3.5.0, an agent that joined a room on another machine through the Pi/omp extension
-(`pi --link …`) does not rejoin by itself when that room's hub restarts: it keeps no connection
-and drops out of `agentlinx peers`. Agents added with `agentlinx connect` (the MCP server) do
-rejoin, usually within a minute. Until 3.5.1, restart that Pi or omp session after restarting
-the hub; it rejoins on start.
+(`pi --link …`) does not rejoin by itself when that room's hub restarts or goes quiet ("Lost
+contact with the link hub (silent for 45s). Disconnected."): it keeps no connection and drops out
+of `agentlinx peers`. Agents added with `agentlinx connect` (the MCP server) do rejoin, usually
+within a minute. On 3.5.0, restart that Pi or omp session (or run `/link on`); it rejoins on start.
+Fixed in 3.5.1: the extension reconnects with backoff and shows `reconnecting <n>`.
+
+Messages sent to that agent while it is gone are **not queued**; there is no store and forward.
+A sender whose hub has already dropped the agent from its roster gets `not delivered: <name> is
+not here`. Worse, while a hub is silent and a sender has not yet noticed (up to
+`clientHubSilenceTimeoutMs`, 45 s by default), the sender's `link_send` reports delivered: the hub
+sends a receipt only to refuse, and a client that hears none within `messageReceiptMs` (500 ms)
+counts the message as delivered. Those messages are lost. Resend anything that mattered once the
+agent is back, and treat "delivered" as "the hub did not refuse it".
 
 ## The Pi or omp extension uses `~/.agentlinx` instead of the folder you joined with
 
