@@ -76,6 +76,13 @@ Decisions needed: <list, each with a recommendation, or "none">
 
 DIGEST is a periodic roll-up to a lead or the owner. It replaces many small status messages.
 
+```
+DECISION <id>: <the decision needed> | options: <A>; <B> | recommend: <A, and why in a few words> | by: <deadline, or what waits on it>
+```
+
+DECISION goes to whoever owns the call (the lead or the owner), never to a peer. It is one line,
+it carries exactly one recommendation, and it expects an answer.
+
 **Rules for all cards:**
 
 - End every message that needs no answer with `[FINAL ANSWER - No reply needed]`, and never answer

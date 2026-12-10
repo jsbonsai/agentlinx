@@ -11,6 +11,18 @@ Companion files: [`INTERFACES.md`](INTERFACES.md) (how a seat collaborates over 
 
 ## 1. Release state
 
+**Where everything lives:**
+
+| What | Where |
+|---|---|
+| Repo | `github.com/jsbonsai/agentlinx`, private until the owner says go |
+| Working branch | `quickstart-truth-pass`. Every release candidate was cut from it, and its head is the newest commit. |
+| `main` | `b73e7b1`, from 2026-12-04, an ancestor of the working branch. Merging the working branch into `main` is part of going public. |
+| Fix branches | `fix/wake-exempt-by-device` (`6076f4b`) and `fix/attribution-pi-link` (`2c3693e`), already in the working branch |
+| npm package | `agentlinx`, version `3.5.0` in `package.json`, bins `agentlinx` and `agentlinx-mcp`. Not yet on the registry. |
+| rc-6 tarball | The draft GitHub release `v3.5.0-rc.6` (asset `agentlinx-3.5.0.tgz`), and the owner's release workspace outside the repo (`rc-6/rc-package/` with `SHA256SUMS`, `publish.sh`, `verify-publish.sh` and `STATUS.md`). Rebuild it: `git checkout 2c3693e && npm pack`, which gives the shasum below. |
+| Hashes on record | This table; `CHANGELOG.md` does not carry them. `publish.sh` refuses any file whose sha256 differs. |
+
 | Item | State |
 |---|---|
 | Version | 3.5.0, release candidate rc-6, certified 2026-12-08 |
@@ -168,6 +180,48 @@ INTERFACES.md.
 7. Every new check gets a negative control (shown able to fail) and an adversarial review.
 8. The owner publishes. After that, `verify-publish.sh` runs, then a single publish-result
    message goes to the CTO agent, which repins the fleet once.
+
+### 7a. Commands, by path
+
+All of these are in the repo. Design notes for each check are in `docs/verification.md`, and the
+check-by-check list is in `CONTRIBUTING.md`.
+
+```bash
+npm pack                                            # the tarball; record its sha256
+node scripts/vm-lab.mjs --tarball agentlinx-3.5.0.tgz --out <dir>          # about 10 min
+node scripts/verify-real-apps.mjs --apps claude,codex,omp --out <dir>  # room up and apps wired from the rc tarball; see its header
+node scripts/verify-real-apps.mjs --self-test       # classifier controls; run after any harness change
+node scripts/homepage-replay.mjs <real-apps dir> <trial tag> [--carry antigravity=<earlier dir>]
+npm run build:site                                  # then commit site/
+node scripts/launch-gate.mjs --group all --rc-run <real-apps dir> --rc-tarball <tgz> \
+     [--rc-carry antigravity=<earlier dir>] --out <dir>
+node scripts/launch-gate.mjs --self-test            # claim checks against a page broken on purpose
+```
+
+Each script prints its own usage in its header comment; read the header before the first run.
+The publish step itself is two shell scripts in the owner's workspace:
+
+- `publish.sh` checks the sha256, runs `npm publish <tgz>` from an empty directory, then runs
+  `verify-publish.sh`.
+- `verify-publish.sh` compares npm's shasum, its integrity and the served file's sha256, then
+  runs a fresh `npx agentlinx@3.5.0 --version`.
+
+For a new rc, copy both scripts and change the expected hashes.
+
+### 7b. Standing up the VM lab
+
+The lab is documented in `CONTRIBUTING.md`, "The VM lab", lines 145 and on. Short version:
+
+- Needs a Linux host with KVM, QEMU built with VDE support (`qemu-system-x86_64`),
+  `vde_switch`, gpg and tar, and internet for the first boot.
+- Without root, unpack a QEMU tree and point `AGENTLINX_QEMU_ROOT` at it (default
+  `~/.cache/agentlinx-vm/qemu`).
+- The first run downloads Alpine's netboot files into `~/.cache/agentlinx-vm` and checks them
+  against Alpine's release key.
+- The lab boots three RAM-only VMs (hub, laptop, stranger) on a private 10.77.0.0/24 LAN, and
+  cuts their internet after installing the tarball.
+- It runs 39 checks, each PASS or FAIL with evidence in the run directory, and leaves nothing
+  behind.
 
 ## 8. Open bugs and the 3.5.1 list
 
