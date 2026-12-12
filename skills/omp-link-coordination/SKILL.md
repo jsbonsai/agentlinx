@@ -27,8 +27,8 @@ connection, so there is no client-to-client secrecy. Do not put anything through
 
 ## Tools
 
-Seven: `link_status`, `link_list`, `link_exec`, `link_send`, `link_compact`,
-`link_send_file`, `link_discover`. All but `link_status` and `link_discover`
+Eight: `link_status`, `link_list`, `link_peer_status`, `link_exec`, `link_send`,
+`link_compact`, `link_send_file`, `link_discover`. All but `link_status` and `link_discover`
 require a usable link, and each of the four that touch another machine —
 `link_exec`, `link_send`, `link_compact`, `link_send_file` — requires the
 **receiver** to have granted your device the matching capability. That check runs
@@ -176,6 +176,18 @@ Probes the selected network (Tailscale or LAN, plus loopback) for hubs that
 answer. Results are **unverified candidates**, not trusted peers: joining still
 requires a pinned identity or a four-word code compared by a human. Discovery
 never establishes trust, and being the only result establishes nothing.
+
+### `link_peer_status`
+
+Asks the hub, not the peer, what each agent in the room last said about itself: `state`
+(`working`, `idle`, `waiting-input`, `error`, or `unknown`), `model`, `context_used_pct`,
+`last_turn_ended_at`, and for every row `connected` and `stale` (a record older than ten
+minutes). No agent is woken and no model turn is spent, so use it instead of asking a peer
+"what are you doing?" in a message. An agent that never published, such as a 3.5.0 peer, is
+`unknown`, not an error. A seat that sets `AGENTLINX_PRESENCE=minimal` shows only its state.
+Message content never appears in a record. After a `link_send`, the result's `id` is what the
+room owner passes to `agentlinx receipts <id>` to see whether the message was delivered, read,
+held (and what releases it) or rejected.
 
 ---
 

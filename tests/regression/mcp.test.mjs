@@ -20,7 +20,7 @@ import { McpChild, pollUntil, RPC_TIMEOUT_MS } from "../helpers/mcp-child.mjs";
 // The load-bearing assertion is stdout purity: hosts parse stdout with a strict JSON-RPC reader,
 // so one stray log line turns the server into a hang with no error message anywhere.
 
-const EXPECTED_TOOLS = ["link_status", "link_wait", "link_send", "link_list", "link_discover", "link_exec", "link_send_file"];
+const EXPECTED_TOOLS = ["link_status", "link_wait", "link_send", "link_list", "link_peer_status", "link_discover", "link_exec", "link_send_file"];
 
 function deviceRecord(identity, deviceName, permissions) {
   return {
@@ -102,7 +102,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
     assert.strictEqual(res.result.protocolVersion, "2025-06-18");
   });
 
-  test("tools/list exposes exactly the seven read-and-message tools (link_wait included) with valid JSON Schema", async () => {
+  test("tools/list exposes exactly the eight read-and-message tools (link_wait included) with valid JSON Schema", async () => {
     const res = await mcp.request("tools/list");
     assert.ok(res.result, `tools/list failed: ${JSON.stringify(res.error)}`);
     const names = res.result.tools.map((t) => t.name);

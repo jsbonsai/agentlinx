@@ -6,6 +6,23 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Added
+
+- **Presence: what each agent is doing, without waking it.** pi/omp seats publish a metadata-only
+  record (`state` working/idle/waiting-input/error, `model`, `context_used_pct`,
+  `last_turn_ended_at`) from their own lifecycle events; Claude Code seats publish through
+  `agentlinx presence hook` (see `agentlinx presence snippet`). Read it with
+  `agentlinx status [name | --all] [--json]` or the `link_peer_status` tool. Rows are `connected`,
+  `stale` (older than `presenceStaleMs`, 10 min) or `unknown` (a 3.5.0 peer). `AGENTLINX_PRESENCE=
+  minimal` publishes only state and time; `off` publishes nothing; `AGENTLINX_PRESENCE_LAST_DONE=1`
+  adds the last finished task (off by default). No record contains message content.
+- **Delivery receipts: delivered, read, held, rejected.** The hub now sends a positive `delivered`
+  receipt (to clients that ask for it), so a message lost after the 500 ms window is no longer
+  reported as delivered without a hub confirmation: `link_send` says `unconfirmed` and warns.
+  `link_send` returns the message `id`; `agentlinx receipts <id>` shows the timeline. `read` is
+  reported by the addressee at its next turn start, `held` carries a reason and what releases it
+  (wake budget, owner hold, owner stop), and only the addressee can report either.
+
 ### Fixed
 
 - **omp/Pi members rejoin a hub on another machine by themselves.** When the hub of a room on

@@ -1407,6 +1407,8 @@ const SNAPSHOT_SCHEMAS = Object.freeze({
   status: Object.freeze({ schema: "omp-link.status", schemaVersion: 1 }),
   peers: Object.freeze({ schema: "omp-link.peers", schemaVersion: 1 }),
   held: Object.freeze({ schema: "omp-link.held", schemaVersion: 1 }),
+  presence: Object.freeze({ schema: "agentlinx.presence", schemaVersion: 1 }),
+  receipt: Object.freeze({ schema: "agentlinx.receipt", schemaVersion: 1 }),
   devices: Object.freeze({ schema: "omp-link.devices", schemaVersion: 1 }),
   pairing: Object.freeze({ schema: "omp-link.pairing", schemaVersion: 1 }),
   write: Object.freeze({ schema: "omp-link.write", schemaVersion: 1 }),
@@ -1548,6 +1550,112 @@ function withTimeout(promise, ms, message) {
     promise,
     new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms).unref?.()),
   ]);
+}
+
+/** `status <name>` / `status --all`: what each agent last said about itself, from the hub's records. */
+async function runPresence(flags, positionals) {
+  const snap = await requestLocalHubRpc("snapshot_presence", {});
+  const all = snap.ok && Array.isArray(snap.result.presence) ? snap.result.presence : [];
+  const want = positionals[0];
+  const rows = want ? all.filter((r) => r.name === want) : all;
+  if (flags.json === true) {
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.presence, { presence: rows });
+    return want && snap.ok && rows.length === 0 ? EXIT.ERROR : readRpcCode(snap);
+  }
+  if (!snap.ok) {
+    emit(`No local hub snapshot: ${snap.error}`);
+    return readRpcCode(snap);
+  }
+  if (rows.length === 0) {
+    emit(want ? `No agent named "${plainLine(want, 64)}" is in the room.` : "No agent is in the room.");
+    return want ? EXIT.ERROR : EXIT.OK;
+  }
+  for (const r of rows) {
+    const age = typeof r.updated_at === "number" ? `${Math.max(0, Math.round((Date.now() - r.updated_at) / 1000))}s ago` : "never";
+    const bits = [
+      plainLine(String(r.name), 64),
+      String(r.state),
+      r.model ? plainLine(String(r.model), 64) : null,
+      typeof r.context_used_pct === "number" ? `ctx ${r.context_used_pct}%` : null,
+      `updated ${age}`,
+      r.connected ? "connected" : "not connected",
+      r.stale ? "STALE" : null,
+    ].filter(Boolean);
+    emit(`  ${bits.join(" · ")}`);
+  }
+  return EXIT.OK;
+}
+
+/** `receipts <id>`: the states one message has reached. Never its text. */
+async function runReceipts(flags, positionals) {
+  const snap = await requestLocalHubRpc("snapshot_receipt", { id: positionals[0] });
+  if (flags.json === true) {
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.receipt, { receipt: snap.ok ? snap.result : null });
+    return snap.ok ? EXIT.OK : (snap.connected ? EXIT.ERROR : readRpcCode(snap));
+  }
+  if (!snap.ok) {
+    emit(snap.connected ? `No such message: ${snap.error}` : `No local hub snapshot: ${snap.error}`);
+    return snap.connected ? EXIT.ERROR : readRpcCode(snap);
+  }
+  const r = snap.result;
+  emit(`${plainLine(String(r.id), 64)}: ${plainLine(String(r.from), 64)} → ${plainLine(String(r.to), 64)}: ${r.status}`);
+  for (const e of r.events) {
+    const why = e.reason ? ` (${plainLine(String(e.reason), 80)})` : "";
+    const rel = e.releases ? `; released when ${plainLine(String(e.releases), 120)}` : "";
+    emit(`  ${new Date(e.at).toISOString()}  ${e.state}${why}${rel}`);
+  }
+  return EXIT.OK;
+}
+
+/** The directories a Claude Code hook should write into: the named one, or every room on this machine. */
+function presenceHookDirs() {
+  if (process.env.AGENTLINX_DIR) return [process.env.AGENTLINX_DIR];
+  if (process.env.OMP_DIR) return [process.env.OMP_DIR];
+  const xdg = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  try {
+    const doc = JSON.parse(readFileSync(join(xdg, "agentlinx", "rooms.json"), "utf-8"));
+    const dirs = (Array.isArray(doc.rooms) ? doc.rooms : [])
+      .map((r) => (typeof r?.dir === "string" ? r.dir.replace(/^~(?=$|\/)/, homedir()) : null))
+      .filter(Boolean);
+    if (dirs.length > 0) return dirs;
+  } catch {}
+  return [resolveOmpDir()];
+}
+
+/** What the Claude Code hooks run. Silent and never failing: a presence hook must not break a prompt. */
+async function runPresenceHook() {
+  try {
+    let text = "";
+    for await (const chunk of process.stdin) {
+      text += chunk;
+      if (text.length > 1_000_000) break;
+    }
+    const { loadTypeScript } = await import("./ts-loader.mjs");
+    const mod = await loadTypeScript(new URL("../src/presence-hook.ts", import.meta.url).href, "omp-link");
+    const record = mod.claudeHookToPresence(JSON.parse(text), process.env);
+    if (record) for (const dir of presenceHookDirs()) { try { mod.writeHookFile(dir, record); } catch {} }
+  } catch {}
+  return EXIT.OK;
+}
+
+function runPresenceSnippet() {
+  const hook = { type: "command", command: "agentlinx presence hook" };
+  const entry = [{ hooks: [hook] }];
+  const settings = {
+    hooks: {
+      SessionStart: entry,
+      UserPromptSubmit: entry,
+      Stop: entry,
+      Notification: entry,
+      PreCompact: entry,
+      SessionEnd: entry,
+    },
+  };
+  emit("Add this to ~/.claude/settings.json (merge into an existing \"hooks\" block):");
+  emit(JSON.stringify(settings, null, 2));
+  emit("");
+  emit("A privacy-lane seat sets AGENTLINX_PRESENCE=minimal (state only) or =off in its environment.");
+  return EXIT.OK;
 }
 
 async function runPeers(flags) {
@@ -3545,7 +3653,18 @@ if (head === "mcp" && argv[0] === "mcp") {
       else console.log(VERSION);
       break;
     case "status":
-      code = await runStatus(flags);
+      code = flags.all === true || positionals[0] ? await runPresence(flags, positionals) : await runStatus(flags);
+      break;
+    case "receipts":
+      code = await runReceipts(flags, positionals);
+      break;
+    case "presence":
+      if (positionals[0] === "hook") code = await runPresenceHook();
+      else if (positionals[0] === "snippet") code = runPresenceSnippet();
+      else {
+        console.error("usage: agentlinx presence <hook | snippet>");
+        code = EXIT.USAGE;
+      }
       break;
     case "peers":
       code = await runPeers(flags);

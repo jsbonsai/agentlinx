@@ -361,11 +361,11 @@ Timeouts are configuration, not a recompile. The file is created and maintained 
 }
 ```
 
-Fifteen `timings` keys are read at terminal start: `handshakeTimeoutMs`, `pairingWindowMs`,
+Sixteen `timings` keys are read at terminal start: `handshakeTimeoutMs`, `pairingWindowMs`,
 `heartbeatIntervalMs`, `heartbeatMissesBeforeDrop`, `clientHubSilenceTimeoutMs`,
 `rpcTimeoutMs`, `transferInactivityMs`, `transferAbsoluteMs`, `discoveryProbeMs`,
 `grantDefaultMs`, `compactTimeoutMs`, `fileAckTimeoutMs`, `execTimeoutMs`,
-`messageReceiptMs` and `holdExpiryMs`. See
+`messageReceiptMs`, `holdExpiryMs` and `presenceStaleMs`. See
 [docs/concepts.md](concepts.md) for defaults and floors.
 
 Loading **never throws**. A malformed file, a wrong-typed value or a key from a newer build

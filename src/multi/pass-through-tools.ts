@@ -34,6 +34,25 @@ export const PASS_THROUGH_DEFINITIONS: Record<string, Record<string, unknown>> =
       "openWorldHint": true
     }
   },
+  "link_peer_status": {
+    "title": "Link Peer Status",
+    "description": "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "One agent's name, exactly as link_list shows it. Omit for everyone."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
   "link_list": {
     "title": "Link List",
     "description": "List the agents connected to the room, and which entry is the room host.",

@@ -78,6 +78,8 @@ export function childEnv(): NodeJS.ProcessEnv {
 }
 
 export interface LinkMessage {
+  /** The wire message id; the parent hands it back to mark the message read. */
+  id?: string;
   from: string;
   text: string;
   receivedAt: number;
@@ -266,7 +268,9 @@ export class LinkConn {
       // `--label`: on a machine that joined a room, the hub routes this agent as
       // `<device name>.<label>`, so several agents of one device stay distinguishable.
       [...this.runtime.preArgs, this.runtime.mcpScript, "--omp-dir", this.room.dir, "--name", this.name, "--label", this.name],
-      { stdio: ["pipe", "pipe", logFd], env: childEnv(), cwd: childWorkspace },
+      // AGENTLINX_MARK_READ: this parent holds the child's messages until the model asks for
+      // them, so it, not the child, says when they were read (link_mark_read).
+      { stdio: ["pipe", "pipe", logFd], env: { ...childEnv(), AGENTLINX_MARK_READ: "explicit" }, cwd: childWorkspace },
     );
     this.proc = child;
     if (typeof logFd === "number") {
@@ -428,6 +432,7 @@ export class LinkConn {
       const text = str(m.text);
       if (text === undefined) continue;
       msgs.push({
+        id: str(m.id),
         from: str(m.from) ?? "peer",
         text,
         receivedAt: num(m.receivedAt) ?? Date.now(),

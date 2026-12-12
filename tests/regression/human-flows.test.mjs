@@ -447,7 +447,10 @@ describe("HUMAN: /link answers the state the user is actually in", () => {
     });
     assert.ok(framed, `the extension never produced a link message for ${JSON.stringify(body)}; got ${JSON.stringify(h.messages)}`);
     assert.strictEqual(seen.content, framePeerMessage("hub-human", hub.identity.principalId, body));
+    // `id` is the wire id of the message: the read receipt names it.
+    assert.strictEqual(typeof seen.details.id, "string");
     assert.deepStrictEqual(seen.details, {
+      id: seen.details.id,
       from: "hub-human",
       text: body,
       originPrincipalId: hub.identity.principalId,

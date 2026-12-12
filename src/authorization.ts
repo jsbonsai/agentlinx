@@ -80,13 +80,21 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
         case "exec":
           return "execRequest";
         case "system_status":
+        case "presence_list":
+        case "receipt_get":
           return "observe";
+        // A member speaks for itself: its own presence, and the word that it read a message.
+        case "presence_publish":
+        case "receipt_update":
+          return "message";
         case "thread_held":
         // Read snapshots (S5a): sibling-only at the owner gate, but a paired peer must
         // still clear a base capability first so a NO_PERMISSIONS caller is refused here and
         // the refusal is audited before the owner gate ever runs.
         case "snapshot_status":
         case "snapshot_peers":
+        case "snapshot_presence":
+        case "snapshot_receipt":
         case "snapshot_held":
         case "snapshot_devices":
           return "observe";

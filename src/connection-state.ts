@@ -24,6 +24,8 @@ export interface ConnectionContext {
   principalId?: string;
   /** Distinguishes terminals sharing one device certificate. Set from client_hello. */
   agentInstanceId?: string;
+  /** Set from client_hello: this client wants a positive "delivered" receipt for its sends. */
+  wantsReceipts?: boolean;
   displayName: string;
   workspaceLabel?: string;
   permissions?: DevicePermissions;

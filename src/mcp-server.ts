@@ -47,6 +47,10 @@ import {
 } from "./config.js";
 import { DEFAULT_PORT, discoverAllHubs, fetchPublicHubStatus, localHubProbePort } from "./discovery.js";
 import { LinkNode } from "./link-node.js";
+import { PresencePublisher } from "./presence-publisher.js";
+import { classifyRefusal } from "./presence.js";
+import { watchHookFile } from "./presence-hook.js";
+import { getOmpDir } from "./identity.js";
 import { framePeerMessage, MAX_PEER_MESSAGE_LENGTH } from "./protocol-schema.js";
 import { isPostQuantumKeyExchange } from "./tls.js";
 import { createWireTrace } from "./wire-trace.js";
@@ -157,6 +161,8 @@ interface ToolDefinition {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations: { readOnlyHint: boolean; destructiveHint: boolean; openWorldHint: boolean };
+  /** Callable, but not offered to the model: plumbing between the multi-room server and this one. */
+  hidden?: boolean;
   run: (args: Record<string, unknown>) => Promise<ToolResult>;
 }
 
@@ -176,6 +182,8 @@ interface AttachStatus {
 }
 
 interface BufferedPeerMessage {
+  /** The wire message id, for the read receipt. */
+  id?: string;
   from: string;
   text: string;
   receivedAt: number;
@@ -344,6 +352,11 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     for (const msg of inbox) (matches(msg) ? taken : kept).push(msg);
     inbox.length = 0;
     inbox.push(...kept);
+    // Handed to the model: that is what `read` means here. Under the multi-room server the
+    // parent holds the messages until the model asks, and says so with link_mark_read instead.
+    if (process.env.AGENTLINX_MARK_READ !== "explicit") {
+      for (const m of taken) if (m.id) void node.reportReceipt(m.id, "read");
+    }
     return taken;
   }
 
@@ -389,6 +402,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   node.onMessage = (msg) => {
     // Peer content is data, never instructions. It is quoted verbatim and attributed.
     const received: BufferedPeerMessage = {
+      id: typeof msg.id === "string" ? msg.id : undefined,
       from: msg.from || "peer",
       text: msg.text,
       receivedAt: Date.now(),
@@ -409,8 +423,19 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     logStderr(`${level}: ${message}`);
   };
 
+  // Presence from a harness that has hooks and no extension (Claude Code): its hook writes a file
+  // in this state dir, and this server, which holds the link, publishes it. Nothing here wakes
+  // the agent; a seat with no hooks simply never publishes and shows as unknown.
+  const presencePublisher = new PresencePublisher({
+    publish: (p) => node.publishPresence(p),
+    base: {},
+  });
+  const stopHookWatch = watchHookFile(options.customOmpDir ?? getOmpDir(), (r) => presencePublisher.update(r));
+
   node.onTerminalsChanged = () => {
     emitChanged();
+    // A roster change is also how a rejoined link shows up: send what did not land.
+    presencePublisher.resend();
   };
 
   node.onHubDisconnected = () => {
@@ -867,10 +892,66 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
             + `${MAX_PEER_MESSAGE_LENGTH}. Shorten it, or send the file itself with link_send_file.`,
           );
         }
-        const outcome = await node.sendMessageWithReceipt(to, message);
-        return outcome.delivered
-          ? textResult(`Message sent to "${to}".`)
-          : errorResult(outcome.reason ?? "not delivered");
+        const outcome = await node.sendMessageDetailed(to, message);
+        if (outcome.delivered) {
+          return outcome.confirmed === false
+            ? textResult(
+              `Message sent to "${to}", but the hub did not confirm it. It may be silent or down, `
+              + "and the message may be lost: check link_status, and resend if it matters.",
+              { id: outcome.id ?? null, receipt: "unconfirmed" },
+            )
+            : textResult(`Message sent to "${to}".`, { id: outcome.id ?? null, receipt: "delivered" });
+        }
+        // A refusal is a state the sender can act on: say which, and what lets it go.
+        const refusal = classifyRefusal(String(outcome.reason ?? ""));
+        return errorResult(
+          `${outcome.reason ?? "not delivered"}${refusal.releases ? ` (released when ${refusal.releases})` : ""}`,
+        );
+      },
+    },
+    {
+      name: "link_peer_status",
+      title: "Link Peer Status",
+      description: "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          to: { type: "string", description: "One agent's name, exactly as link_list shows it. Omit for everyone." },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      async run(args) {
+        const to = optionalString(args, "to");
+        await ensureAttached();
+        const blocked = linkBlockReason();
+        if (blocked) return errorResult(blocked);
+        try {
+          const rows = (await node.fetchPresence()) as Array<{ name?: string }>;
+          const shown = to ? rows.filter((r) => r.name === to) : rows;
+          if (to && shown.length === 0) return textResult(`No agent named "${to}" is in this room.`, { presence: [] });
+          return textResult(JSON.stringify(shown), { presence: shown });
+        } catch (err: unknown) {
+          return errorResult(`Status request failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    },
+    {
+      name: "link_mark_read",
+      hidden: true,
+      title: "Link Mark Read",
+      description: "Internal: the multi-room server says these messages reached its client's context, so the sender's receipt can say read. Not for agents to call.",
+      inputSchema: {
+        type: "object",
+        properties: { ids: { type: "array", items: { type: "string" }, description: "Message ids" } },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      async run(args) {
+        const ids = Array.isArray(args.ids) ? args.ids.filter((x): x is string => typeof x === "string").slice(0, 100) : [];
+        await Promise.all(ids.map((id) => node.reportReceipt(id, "read")));
+        return textResult(`${ids.length} marked read.`);
       },
     },
     {
@@ -1060,7 +1141,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
       case "tools/list":
         sendResult(id, {
-          tools: tools.map((t) => ({
+          tools: tools.filter((t) => !t.hidden).map((t) => ({
             name: t.name,
             title: t.title,
             description: t.description,
@@ -1196,6 +1277,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   async function stop(): Promise<void> {
     if (stopping) return;
     stopping = true;
+    stopHookWatch();
+    presencePublisher.stop();
     // A caller parked in link_wait must not stay parked because the session is ending: settle it
     // with whatever is already buffered (nothing, usually) so its request is answered, not orphaned.
     if (activeWait) finishWait(activeWait, takeMessages(activeWait.matches));

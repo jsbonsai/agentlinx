@@ -62,6 +62,12 @@ export interface ClientHelloMsg extends BaseMessage {
    * any of them choosing a name outside its own device's namespace.
    */
   agentLabel?: string;
+  /**
+   * This client understands the hub's positive "delivered" receipt for a message it sent to a
+   * named peer. A hub sends it only to clients that say so: an older client would read the word
+   * as a refusal.
+   */
+  receipts?: boolean;
 }
 
 export interface ServerHelloMsg extends BaseMessage {

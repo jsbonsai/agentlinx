@@ -58,6 +58,8 @@ import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
 import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
 import { WakeBudget, parseWakeBudget, resolveWakeEnabled } from "./src/wake.js";
+import { PresencePublisher } from "./src/presence-publisher.js";
+import { classifyRefusal, sanitizeLastDone, type PresenceLevel } from "./src/presence.js";
 import { sanitizePeerText, MAX_PEER_MESSAGE_LENGTH, framePeerMessage, framePeerMessageParts } from "./src/protocol-schema.js";
 import {
   appendAuditLog,
@@ -123,7 +125,7 @@ type PeerInjection = {
   content: string;
   customType: "link";
   display: true;
-  details: { from?: string; text: string; originPrincipalId?: string };
+  details: { id?: string; from?: string; text: string; originPrincipalId?: string };
 };
 
 function piVersionSupported(version?: string): boolean {
@@ -387,6 +389,43 @@ export default function (pi: ExtensionAPI) {
    * await, so a second idle-time trigger inside that gap would start a second, concurrent prompt;
    * messages arriving in the gap wait here and join the turn once it runs.
    */
+  /**
+   * Presence: what this agent tells the hub about itself, from its own lifecycle events and with
+   * no model turn. AGENTLINX_PRESENCE=minimal sends the state and a time only (privacy-lane
+   * seats), =off sends nothing. AGENTLINX_PRESENCE_LAST_DONE=1 opts in to the first line of the
+   * last DONE this agent sent; it is never sent otherwise.
+   */
+  const presenceMode = (process.env.AGENTLINX_PRESENCE ?? "full").trim().toLowerCase();
+  const presenceLevel: PresenceLevel = presenceMode === "minimal" ? "minimal" : "full";
+  const presenceOn = presenceMode !== "off";
+  const presenceSendsLastDone = /^(1|true|yes|on)$/i.test(process.env.AGENTLINX_PRESENCE_LAST_DONE ?? "");
+  let presenceCtx: ExtensionContext | null = null;
+  const presence: PresencePublisher | null = presenceOn
+    ? new PresencePublisher({
+      publish: (p) => (linkNode ? linkNode.publishPresence(p) : Promise.resolve(false)),
+      base: {
+        level: presenceLevel,
+        harness: /(^|[\\/])omp(\.|$)/i.test(String(process.argv[1] ?? "")) ? "omp" : "pi",
+        harnessVersion: PI_VERSION || null,
+      },
+    })
+    : null;
+  let lastDone: string | null = null;
+  /** Model and context meter, read from the host's context at the moment of a lifecycle event. */
+  function presenceFacts(): { model: string | null; provider: string | null; contextUsedPct: number | null } {
+    const ctx = presenceCtx as (ExtensionContext & {
+      model?: { id?: string; provider?: string };
+      getContextUsage?: () => { percent: number | null } | undefined;
+    }) | null;
+    let pct: number | null = null;
+    try {
+      const u = ctx?.getContextUsage?.();
+      pct = typeof u?.percent === "number" ? u.percent : null;
+    } catch { pct = null; }
+    return { model: ctx?.model?.id ?? null, provider: ctx?.model?.provider ?? null, contextUsedPct: pct };
+  }
+  /** Ids of peer messages now in this agent's context, reported `read` at the next turn start. */
+  const unreadIds = new Set<string>();
   let wakeStarting = false;
   let wakeStartTimer: ReturnType<typeof setTimeout> | null = null;
   const heldForWake: PeerInjection[] = [];
@@ -519,6 +558,10 @@ export default function (pi: ExtensionAPI) {
       hub: linkNode?.hubPrincipalId ?? null,
     });
     if (!decision.wake) {
+      const heldId = (message.details as { id?: unknown }).id;
+      if (typeof heldId === "string") {
+        void linkNode?.reportReceipt(heldId, "held", "wake-budget", "this agent's next turn, or when its hourly wake budget frees");
+      }
       pi.sendMessage(message);
       if (decision.notice) {
         pi.sendMessage({
@@ -559,7 +602,7 @@ export default function (pi: ExtensionAPI) {
         content: framePeerMessage(msg.from, msg.originPrincipalId, msg.text),
         customType: "link",
         display: true,
-        details: { from: msg.from, text: msg.text, originPrincipalId: msg.originPrincipalId },
+        details: { id: msg.id, from: msg.from, text: msg.text, originPrincipalId: msg.originPrincipalId },
       });
     };
 
@@ -612,6 +655,8 @@ export default function (pi: ExtensionAPI) {
 
     linkNode.onTerminalsChanged = () => {
       updateStatusLine();
+      // A roster change is also how a rejoined link shows up: send what did not land.
+      presence?.resend();
     };
 
     // The hub this client was joined to is gone. If it was a sibling terminal on this machine,
@@ -1467,15 +1512,53 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
-      const outcome = await linkNode!.sendMessageWithReceipt(params.to, params.message);
+      const outcome = await linkNode!.sendMessageDetailed(params.to, params.message);
+      if (outcome.delivered && /^DONE\b/.test(params.message)) lastDone = sanitizeLastDone(params.message);
+      if (outcome.delivered) {
+        return textResult(
+          outcome.confirmed === false
+            ? `Message sent to "${params.to}", but the hub did not confirm it. It may be silent or down, and the message may be lost: check link_status, and resend if it matters.`
+            : `Message sent to "${params.to}".`,
+          { to: params.to, delivered: true, receipt: outcome.confirmed === false ? "unconfirmed" : "delivered", id: outcome.id ?? null },
+        );
+      }
+      // A refusal is a state the sender can act on: say which, and what lets it go.
+      const refusal = classifyRefusal(String(outcome.reason ?? ""));
       return textResult(
-        outcome.delivered
-          ? `Message sent to "${params.to}".`
-          : outcome.reason ?? "not delivered",
-        outcome.delivered
-          ? { to: params.to, delivered: true }
-          : { to: params.to, delivered: false, error: "not_delivered", reason: outcome.reason },
+        `${outcome.reason ?? "not delivered"}${refusal.releases ? ` (released when ${refusal.releases})` : ""}`,
+        {
+          to: params.to,
+          delivered: false,
+          error: "not_delivered",
+          reason: outcome.reason,
+          receipt: refusal.state,
+          reasonCode: refusal.reason,
+          releases: refusal.releases ?? null,
+          id: outcome.id ?? null,
+        },
       );
+    },
+  });
+
+  pi.registerTool({
+    name: "link_peer_status",
+    label: "Link Peer Status",
+    description: "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",
+    promptSnippet: "See what other agents are doing",
+    parameters: Type.Object({
+      to: Type.Optional(Type.String({ description: "One agent's name, exactly as link_list shows it. Omit for everyone." })),
+    }),
+    async execute(_id, params) {
+      const blocked = requireUsable();
+      if (blocked) return textResult(blocked);
+      try {
+        const rows = (await linkNode!.fetchPresence()) as Array<{ name?: string }>;
+        const shown = params.to ? rows.filter((r) => r.name === params.to) : rows;
+        if (params.to && shown.length === 0) return textResult(`No agent named "${params.to}" is in this room.`, { presence: [] });
+        return textResult(JSON.stringify(shown), { presence: shown });
+      } catch (err: unknown) {
+        return textResult(`Status request failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     },
   });
 
@@ -2597,6 +2680,51 @@ export default function (pi: ExtensionAPI) {
       turnRunning = false;
       if (!lastContext && ctx) lastContext = ctx;
       if (wakeStarting) wakeSettled(false);
+    });
+
+    // Presence and read receipts. Events only: nothing here starts a turn or spends a token.
+    if (presence) {
+      pi.on("session_start", async (_event, ctx) => {
+        presenceCtx = ctx;
+        presence.update({ state: "idle", ...presenceFacts() });
+      });
+      pi.on("agent_start", async (_event, ctx) => {
+        presenceCtx = ctx;
+        presence.update({ state: "working", lastErrorCode: null, ...presenceFacts() });
+      });
+      pi.on("agent_end", async (event: { messages?: Array<{ role?: string; stopReason?: string }> }, ctx) => {
+        presenceCtx = ctx;
+        const last = [...(event.messages ?? [])].reverse().find((m) => m.role === "assistant");
+        const failed = last?.stopReason === "error";
+        presence.update({
+          state: failed ? "error" : "idle",
+          lastTurnEndedAt: Date.now(),
+          ...(failed ? { lastErrorCode: "provider-error" } : {}),
+          ...(presenceSendsLastDone ? { lastDone } : {}),
+          ...presenceFacts(),
+        });
+      });
+      pi.on("after_provider_response", async (event: { status?: number }) => {
+        if (typeof event.status === "number" && event.status >= 400) {
+          presence.update({ state: "error", lastErrorCode: `http-${event.status}` });
+        }
+      });
+      pi.on("model_select", async () => {
+        presence.update({ ...presenceFacts() });
+      });
+      pi.on("session_shutdown", async () => {
+        presence.stop();
+      });
+    }
+    pi.on("message_start", async (event: any) => {
+      const m = event?.message as { role?: string; customType?: string; details?: { id?: unknown } } | undefined;
+      if (m?.role === "custom" && m.customType === "link" && typeof m.details?.id === "string") unreadIds.add(m.details.id);
+    });
+    pi.on("turn_start", async () => {
+      if (unreadIds.size === 0) return;
+      const ids = [...unreadIds];
+      unreadIds.clear();
+      for (const id of ids) void linkNode?.reportReceipt(id, "read");
     });
   }
 

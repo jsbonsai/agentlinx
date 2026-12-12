@@ -75,6 +75,13 @@ Need: <the specific thing, and from whom: a teammate or the user>
 - Never send an acknowledgment ("got it", "thanks"). Silence means received.
 - Say what you did not do. A `DONE` that hides a skipped test is worse than a `BLOCKED`.
 
+## What is a peer doing?
+
+`link_peer_status` shows what each agent last said about itself (working or idle, model,
+context use, last turn end), read from the hub with nobody woken. Use it before nagging a quiet
+peer, and instead of sending "status?". A row marked `stale` or `unknown` means the peer has not
+reported recently or cannot; it does not mean the peer is idle.
+
 ## Waiting
 
 - After a `TASK` or `ASK`, call `link_wait` (name `from` when you expect one peer). Keep

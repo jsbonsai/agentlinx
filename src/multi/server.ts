@@ -40,7 +40,7 @@ const BACKOFF_RESET_UPTIME_MS = 60_000;
 const ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 
 /** Tools passed straight through to a room's child. */
-const PASS_THROUGH = ["link_send", "link_list", "link_discover", "link_exec", "link_send_file"] as const;
+const PASS_THROUGH = ["link_send", "link_list", "link_peer_status", "link_discover", "link_exec", "link_send_file"] as const;
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -451,6 +451,21 @@ export function createMultiRuntime(
     return out;
   }
 
+  /** The model is being handed these: tell each room's child, which tells the senders `read`. */
+  function markRead(msgs: Queued[]): void {
+    const byRoom = new Map<string, string[]>();
+    for (const m of msgs) {
+      if (!m.id) continue;
+      const ids = byRoom.get(m.room) ?? [];
+      ids.push(m.id);
+      byRoom.set(m.room, ids);
+    }
+    for (const [room, ids] of byRoom) {
+      const conn = slots.find((s) => s.room.name === room)?.conn;
+      if (conn) void conn.callTool("link_mark_read", { ids }, 10_000).catch(() => {});
+    }
+  }
+
   function frame(msgs: Queued[]): string[] {
     return msgs.map((m) => `[room ${m.room}] ${framePeerMessage(m.from, m.originPrincipalId, m.text)}`);
   }
@@ -630,6 +645,7 @@ export function createMultiRuntime(
             : "";
           return `${r.room}: ${r.phase} as ${r.terminalName}; peers: ${(r.peers as string[]).join(", ") || "none"}${kx}`;
         });
+        markRead(messages);
         lines.push(`${messages.length} message${messages.length === 1 ? "" : "s"} delivered.`, ...frame(messages));
         return text(lines.join("\n"), { rooms, messages });
       }
@@ -659,6 +675,7 @@ export function createMultiRuntime(
             waiters.add(w);
           });
         }
+        markRead(msgs);
         const timedOut = msgs.length === 0;
         const where = slot ? ` in ${slot.room.name}` : "";
         const head = timedOut

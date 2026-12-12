@@ -134,6 +134,16 @@ import {
 import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog, getAuditLogStatus } from "./audit.js";
+import {
+  classifyRefusal,
+  PresenceStore,
+  ReceiptStore,
+  buildPresenceRecord,
+  receiptSummary,
+  type PresencePublish,
+  type ReceiptEvent,
+  type ReceiptState,
+} from "./presence.js";
 import { startUdpDiscoveryResponder, getNetworkInfo, resolveListenAddresses, DEFAULT_PORT, UDP_DISCOVERY_PORT, hubAdvertisedHost } from "./discovery.js";
 import {
   getTimings,
@@ -231,6 +241,15 @@ interface HeldMessage {
 export interface SendOutcome {
   delivered: boolean;
   reason?: string;
+  /** The message's id: what `agentlinx receipts <id>` takes. Absent for a refusal before an id existed. */
+  id?: string;
+  /**
+   * Client side, hubs that send positive receipts only. true: the hub said it routed the message.
+   * false: this hub confirmed earlier sends and said nothing about this one, so it may be
+   * silent or frozen and the message may be lost. Absent: the hub does not send them (an older
+   * hub), so silence proves nothing.
+   */
+  confirmed?: boolean;
 }
 
 /**
@@ -257,6 +276,8 @@ const MAX_ROSTER_ENTRIES = 64;
  * asked, never how long the run may be.
  */
 const THREAD_STOP_AT = 50;
+/** The hub's positive receipt text. Only sent to clients whose hello said `receipts: true`. */
+const RECEIPT_DELIVERED = "delivered";
 /** `--port 0` with a loopback twin: how many ephemeral picks before 127.0.0.1's clash is final. */
 const LOOPBACK_TWIN_PORT0_ATTEMPTS = 5;
 
@@ -606,6 +627,17 @@ export class LinkNode {
   // Client role only: sent chat/direct_message frames waiting for a hub receipt. The frame's
   // own `id` keys the entry so a receipt's `inReplyTo` matches exactly the send it answers.
   private lastHubCloseCode: number | null = null;
+  /** True once this connection's hub has sent a positive receipt; reset when the link ends. */
+  private hubConfirmsReceipts = false;
+  /** Hub role only: what each member last said about itself, and how each message fared. */
+  private presenceStore: PresenceStore | null = null;
+  private receiptStore: ReceiptStore | null = null;
+  private presenceOf(): PresenceStore {
+    return (this.presenceStore ??= new PresenceStore(this.timings.presenceStaleMs));
+  }
+  private receiptsOf(): ReceiptStore {
+    return (this.receiptStore ??= new ReceiptStore());
+  }
 
   private pendingReceipts = new Map<string, {
     resolve: (outcome: SendOutcome) => void;
@@ -1257,6 +1289,17 @@ export class LinkNode {
       return this.attributeOrigin(ctx, appMsg);
     }
 
+    // The hub's positive receipt answers a send this client made. Like any correlated response
+    // it is not authorized by a standing capability: it never reaches `onMessage` (the handler
+    // below consumes or drops it), so a client that muted the hub is not made to refuse it.
+    if (
+      this.role === "client" && ctx === this.clientContext
+      && appMsg.type === "direct_message" && appMsg.text === RECEIPT_DELIVERED
+      && typeof appMsg.inReplyTo === "string"
+    ) {
+      return this.attributeOrigin(ctx, appMsg);
+    }
+
     let permCheck = isActionPermitted(ctx.permissions, appMsg);
     if (!permCheck.permitted && this.role === "client" && ctx === this.clientContext) {
       // What the hub may do here is this machine's own stored record of it, read when the
@@ -1578,6 +1621,7 @@ export class LinkNode {
     // Two terminals on one machine share a device certificate. They are distinct agents, and
     // the hub must be able to tell them apart for routing, grants and the roster.
     ctx.agentInstanceId = msg.agentInstanceId;
+    ctx.wantsReceipts = msg.receipts === true;
     ctx.workspaceLabel = msg.cwd ? path.basename(msg.cwd) : undefined;
 
     // Before anything is admitted or renamed: if this exact agent already holds a connection
@@ -2569,12 +2613,45 @@ export class LinkNode {
   }
 
   /** A hub-authored direct_message receipt answering one held/refused frame (S1's shape). */
+  /** Hub role: remember how a message fared, for `agentlinx receipts <id>` and the sender's tools. */
+  private recordReceipt(
+    msg: ApplicationMessage,
+    senderCtx: ConnectionContext,
+    event: ReceiptEvent,
+    targetCtx?: ConnectionContext | null,
+  ): void {
+    if (this.role !== "hub" || typeof msg.id !== "string") return;
+    const store = this.receiptsOf();
+    if (store.get(msg.id)) {
+      store.add(msg.id, event);
+      return;
+    }
+    store.open({
+      id: msg.id,
+      from: senderCtx.displayName,
+      fromPrincipal: senderCtx.principalId ?? "",
+      fromInstance: senderCtx.agentInstanceId ?? "",
+      to: msg.to ?? "",
+      toPrincipal: targetCtx?.principalId ?? msg.toPrincipalId ?? null,
+      toInstance: targetCtx?.agentInstanceId ?? null,
+      sentAt: Date.now(),
+    }, event);
+  }
+
+  /** A hub refusal sentence, filed as the state it means. The positive receipt is not one. */
+  private noteRefusalReceipt(msg: ApplicationMessage, senderCtx: ConnectionContext, text: string): void {
+    if (text === RECEIPT_DELIVERED) return;
+    const c = classifyRefusal(text);
+    this.recordReceipt(msg, senderCtx, { state: c.state, at: Date.now(), reason: c.reason, releases: c.releases });
+  }
+
   private sendReceipt(
     senderSocket: any,
     senderCtx: ConnectionContext,
     inReplyTo: ApplicationMessage,
     text: string,
   ): void {
+    this.noteRefusalReceipt(inReplyTo, senderCtx, text);
     this.trySendApplicationFrame(senderSocket, senderCtx, {
       type: "direct_message",
       version: PROTOCOL_VERSION,
@@ -2812,6 +2889,12 @@ export class LinkNode {
         this.journalThreadMessage(msg, "delivered");
       }
       this.sendApplicationFrame(targetSocket, targetCtx, msg);
+      if ((msg.type === "chat" || msg.type === "direct_message") && msg.to !== "*") {
+        this.recordReceipt(msg, senderCtx, { state: "delivered", at: Date.now() }, targetCtx);
+        // A positive receipt, to clients that ask for one: without it a sender cannot tell a
+        // message the hub routed from one a silent hub never saw. `*` is a broadcast, not a send.
+        if (senderCtx.wantsReceipts) this.sendReceipt(senderSocket, senderCtx, msg, RECEIPT_DELIVERED);
+      }
     } else {
       // Recipient not found. A chat or direct message that cannot be routed is answered in its
       // own shape so the sender's wait fails fast instead of reporting "Message sent". New id
@@ -2833,6 +2916,67 @@ export class LinkNode {
         this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${msg.to} is not here`);
       }
     }
+  }
+
+  /** Hub role: one row per live member (unknown when it never published) plus seats that left. */
+  private presenceRows(): unknown[] {
+    const members = this.getConnectedTerminalsList()
+      .filter((t) => typeof t.agentInstanceId === "string")
+      .map((t) => ({ name: t.name, principal: t.principalId ?? "", agentInstanceId: t.agentInstanceId as string }));
+    return this.presenceOf().list(members, Date.now());
+  }
+
+  private receiptView(e: ReturnType<ReceiptStore["get"]> & object): Record<string, unknown> {
+    return {
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      status: receiptSummary(e),
+      sent_at: e.sentAt,
+      events: e.events.map((x) => ({ state: x.state, at: x.at, reason: x.reason ?? null, releases: x.releases ?? null })),
+    };
+  }
+
+  /** What this agent says about itself to the hub. Never throws; a link that is down just drops it. */
+  public async publishPresence(p: PresencePublish): Promise<boolean> {
+    try {
+      if (this.role === "hub") {
+        const rec = buildPresenceRecord(p, { name: this.terminalName, principal: this.identity.principalId, agentInstanceId: this.agentInstanceId }, Date.now());
+        return this.presenceOf().publish(rec, Date.now());
+      }
+      const hub = this.hubPrincipalId;
+      if (this.role !== "client" || !hub) return false;
+      const res = await this.executeRemoteRpc(hub, "presence_publish", p);
+      return res.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The receiver's word that a message reached its context (`read`) or is parked (`held`). */
+  public async reportReceipt(id: string, state: "read" | "held", reason?: string, releases?: string): Promise<boolean> {
+    try {
+      if (this.role === "hub") {
+        if (!this.receiptsOf().isAddressee(id, this.identity.principalId, this.agentInstanceId)) return false;
+        return this.receiptsOf().add(id, { state, at: Date.now(), reason, releases });
+      }
+      const hub = this.hubPrincipalId;
+      if (this.role !== "client" || !hub) return false;
+      const res = await this.executeRemoteRpc(hub, "receipt_update", { id, state, reason, releases });
+      return res.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Everyone in the room and what they last said. Throws only when there is no link at all. */
+  public async fetchPresence(): Promise<unknown[]> {
+    if (this.role === "hub") return this.presenceRows();
+    const hub = this.hubPrincipalId;
+    if (this.role !== "client" || !hub) throw new Error("Node not connected");
+    const res = await this.executeRemoteRpc(hub, "presence_list", {});
+    if (!res.ok) throw new Error(res.error ?? "presence_list failed");
+    return Array.isArray(res.result?.presence) ? res.result.presence : [];
   }
 
   /**
@@ -3135,6 +3279,55 @@ export class LinkNode {
         return;
       }
 
+      // Presence and receipts. Hub only: a client has no record of anyone else.
+      if (
+        this.role === "hub"
+        && (req.action === "presence_publish" || req.action === "presence_list"
+          || req.action === "receipt_update" || req.action === "receipt_get")
+      ) {
+        const callerInstance = callerAgentInstanceId ?? "";
+        if (req.action === "presence_publish") {
+          const rec = buildPresenceRecord(
+            req.params,
+            { name: callerDisplayName ?? "unknown", principal: callerPrincipalId ?? "", agentInstanceId: callerInstance },
+            Date.now(),
+          );
+          const kept = !!callerInstance && this.presenceOf().publish(rec, Date.now());
+          sendRes(true, { accepted: kept });
+          return;
+        }
+        if (req.action === "presence_list") {
+          sendRes(true, { presence: this.presenceRows() });
+          return;
+        }
+        if (req.action === "receipt_update") {
+          const p = (req.params ?? {}) as { id?: unknown; state?: unknown; reason?: unknown; releases?: unknown };
+          const id = typeof p.id === "string" ? p.id : "";
+          // Only the instance the message was routed to may say it read it.
+          if (!this.receiptsOf().isAddressee(id, callerPrincipalId, callerInstance)) {
+            sendRes(false, undefined, "not the addressee of that message");
+            return;
+          }
+          if (p.state !== "read" && p.state !== "held") {
+            sendRes(false, undefined, "state must be read or held");
+            return;
+          }
+          const short = (v: unknown) => (typeof v === "string" ? v.replace(/[^\x20-\x7e]/g, "").slice(0, 120) : undefined);
+          this.receiptsOf().add(id, { state: p.state as ReceiptState, at: Date.now(), reason: short(p.reason), releases: short(p.releases) });
+          sendRes(true, { recorded: true });
+          return;
+        }
+        // receipt_get: the sender's own message, nobody else's.
+        const wanted = typeof (req.params as { id?: unknown } | undefined)?.id === "string" ? (req.params as { id: string }).id : "";
+        const entry = this.receiptsOf().get(wanted);
+        if (!entry || entry.fromPrincipal !== callerPrincipalId || entry.fromInstance !== callerInstance) {
+          sendRes(false, undefined, "no such message sent by you");
+          return;
+        }
+        sendRes(true, this.receiptView(entry));
+        return;
+      }
+
       if (req.action === "system_status") {
         const statusData = {
           service: "omp-link",
@@ -3249,6 +3442,20 @@ export class LinkNode {
           }
           if (req.action === "snapshot_peers") {
             sendRes(true, { peers: this.getConnectedTerminalsList() });
+            return;
+          }
+          if (req.action === "snapshot_presence") {
+            sendRes(true, { presence: this.presenceRows() });
+            return;
+          }
+          if (req.action === "snapshot_receipt") {
+            const wanted = typeof (req.params as { id?: unknown } | undefined)?.id === "string" ? (req.params as { id: string }).id : "";
+            const entry = this.receiptsOf().get(wanted);
+            if (!entry) {
+              sendRes(false, undefined, "no such message");
+              return;
+            }
+            sendRes(true, this.receiptView(entry));
             return;
           }
           if (req.action === "snapshot_held") {
@@ -3834,6 +4041,7 @@ export class LinkNode {
           host: os.hostname(),
           cwd: process.cwd(),
           ...(this.agentLabel ? { agentLabel: this.agentLabel } : {}),
+          receipts: true,
         };
 
         this.helloCarriedInviteSecret = !!inviteSecret;
@@ -3939,6 +4147,7 @@ export class LinkNode {
     this.hubOwnName = null;
     this.hubOwnPrincipal = null;
     this.hubAssignedName = null;
+    this.hubConfirmsReceipts = false;
     this.rejectPendingRequests(reason);
     this.resolvePendingReceipts("not delivered: lost the hub");
     this.onTerminalsChanged?.(this.getConnectedTerminalsList().map((t) => t.name));
@@ -4322,7 +4531,21 @@ export class LinkNode {
         const pending = this.pendingReceipts.get(bound.inReplyTo)!;
         this.pendingReceipts.delete(bound.inReplyTo);
         clearTimeout(pending.timeout);
-        pending.resolve({ delivered: false, reason: bound.text });
+        if (bound.text === RECEIPT_DELIVERED) {
+          this.hubConfirmsReceipts = true;
+          pending.resolve({ delivered: true, confirmed: true, id: bound.inReplyTo });
+          return;
+        }
+        pending.resolve({ delivered: false, reason: bound.text, id: bound.inReplyTo });
+        return;
+      }
+      // A positive receipt for a send nobody waits on any more (its window passed, or it came
+      // through a path that never waited): consumed, never shown as a message.
+      if (
+        bound.type === "direct_message" && bound.text === RECEIPT_DELIVERED
+        && typeof bound.inReplyTo === "string" && ctx === this.clientContext
+      ) {
+        this.hubConfirmsReceipts = true;
         return;
       }
       this.onMessage?.(bound);
@@ -4640,14 +4863,21 @@ export class LinkNode {
    * none comes (the hub took the frame — not proof anyone read it). If the client's own record
    * of the hub denies `message`, the gate drops the receipt and the wait still ends true.
    */
-  public async sendMessageWithReceipt(to: string, text: string): Promise<SendOutcome> {
+  /** The long-standing outcome: delivered, and why not. Callers that want the id use `sendMessageDetailed`. */
+  public async sendMessageWithReceipt(to: string, text: string): Promise<{ delivered: boolean; reason?: string }> {
+    const o = await this.sendMessageDetailed(to, text);
+    return o.reason === undefined ? { delivered: o.delivered } : { delivered: o.delivered, reason: o.reason };
+  }
+
+  /** As `sendMessageWithReceipt`, plus the message id and whether the hub confirmed it. */
+  public async sendMessageDetailed(to: string, text: string): Promise<SendOutcome> {
     const msg = this.buildMessageFrame(to, text);
     if (!msg) return { delivered: false, reason: "not delivered: message too long" };
 
     if (this.role === "hub") {
       const outcome = this.deliverFromHub(msg);
-      if (outcome.delivered) return { delivered: true };
-      return { delivered: false, reason: `not delivered: ${outcome.reason ?? `${to} is not here`}` };
+      if (outcome.delivered) return { delivered: true, id: msg.id };
+      return { delivered: false, reason: `not delivered: ${outcome.reason ?? `${to} is not here`}`, id: msg.id };
     }
 
     const ws = this.clientWs, ctx = this.clientContext;   // narrowed once: the callback below cannot re-narrow fields
@@ -4655,7 +4885,7 @@ export class LinkNode {
       return await new Promise<SendOutcome>((resolve) => {
         const timer = setTimeout(() => {
           this.pendingReceipts.delete(msg.id);
-          resolve({ delivered: true });
+          resolve(this.hubConfirmsReceipts ? { delivered: true, confirmed: false, id: msg.id } : { delivered: true, id: msg.id });
         }, this.timings.messageReceiptMs);
         this.pendingReceipts.set(msg.id, { resolve, timeout: timer });
         this.sendApplicationFrame(ws, ctx, msg);

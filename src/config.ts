@@ -384,6 +384,8 @@ export interface LinkTimings {
   messageReceiptMs: number;
   /** How long a held message waits for the owner before it is denied as expired. */
   holdExpiryMs: number;
+  /** A presence record older than this is shown as stale. */
+  presenceStaleMs: number;
 }
 
 export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
@@ -403,6 +405,8 @@ export const DEFAULT_TIMINGS: Readonly<LinkTimings> = Object.freeze({
   messageReceiptMs: 500,
   // An hour: the owner may be asleep; a pairing's 60 s is for a human already looking.
   holdExpiryMs: 3_600_000,
+  // Ten minutes: a seat that has not said anything for that long is not known to be doing anything.
+  presenceStaleMs: 600_000,
 });
 
 /** Lowest accepted value per key: a typo must degrade to "slow", never to "unusable". */
@@ -423,6 +427,7 @@ const TIMING_FLOORS: Readonly<Record<keyof LinkTimings, number>> = Object.freeze
   messageReceiptMs: 50,
   // Tests need a short one; a floor in the seconds would make the expiry untestable.
   holdExpiryMs: 100,
+  presenceStaleMs: 1_000,
 });
 
 export interface LinkConfig {

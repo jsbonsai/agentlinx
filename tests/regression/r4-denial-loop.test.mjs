@@ -117,8 +117,10 @@ describe("REGRESSION r4 D1: a refusal is never refused in turn", () => {
     assert.strictEqual(denials() - deniedBefore, 1, "and nothing more is audited afterwards");
     assert.deepStrictEqual(
       messages().slice(0, 10),
-      ["loop-a:direct_message", "hub:direct_message"],
-      "the message goes out once and is relayed once; nothing answers it",
+      // The third frame is the hub's positive "delivered" receipt to the sender (it sends one to every
+      // client that asked). It is consumed on arrival: a client that muted the hub is not refused it.
+      ["loop-a:direct_message", "hub:direct_message", "hub:direct_message"],
+      "the message goes out once and is relayed once, the hub confirms once; nothing answers it",
     );
     assert.strictEqual(messages().length, messagesAt500, "no message frame after the refusal");
   });

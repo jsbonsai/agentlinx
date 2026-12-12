@@ -35,6 +35,7 @@ Related: [commands.md](commands.md), [security.md](security.md), [mcp.md](mcp.md
 |---|---|---|---|---|
 | `link_status` | none | yes | no | none (local) |
 | `link_list` | none | yes (`terminals`) | yes | none (local roster) |
+| `link_peer_status` | `to?` | yes (`presence`) | yes | `observe` (asked of the hub) |
 | `link_exec` | `to`, `action`, `command?`, `filePath?`, `pattern?`, `count?` | no | yes | per action, see below |
 | `link_send` | `to`, `message` | no | yes | `message` |
 | `link_compact` | `to`, `customInstructions?` | only on self-target | yes | `compact` |
@@ -102,6 +103,26 @@ Link is off.
 `state: "pairing"` means a code is on screen and nothing has been shared. `state:
 "blocked"` means a pinned identity changed and the link will not auto-retry — stop and
 compare fingerprints.
+
+## link_peer_status
+
+> What the agents in this room last said about themselves, without waking anyone.
+
+`to?`: one agent's name, exactly as `link_list` shows it. Omit for everyone.
+
+`details.presence` is one row per agent, read from the hub's records:
+
+```json
+{ "name": "manager-a", "state": "idle", "model": "claude-sonnet-5-5", "context_used_pct": 12,
+  "last_turn_ended_at": 1797119260190, "harness": "pi", "updated_at": 1797119262000,
+  "connected": true, "stale": false }
+```
+
+`state` is `working`, `idle`, `waiting-input`, `error` or `unknown` (the agent never published:
+a 3.5.0 peer, or a seat with no hooks). `stale` is true when the record is older than
+`presenceStaleMs` (ten minutes). A seat with `AGENTLINX_PRESENCE=minimal` publishes `state` and
+`updated_at` only. No record ever contains message content. The same data is `agentlinx status
+<name>` and `agentlinx status --all` on the machine that hosts the room.
 
 ## link_list
 
