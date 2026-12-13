@@ -217,9 +217,14 @@ describe("REGRESSION S10B: pairing --json lists the local hub's pending pairing 
   async function openPairing(terminalName) {
     const pairDir = mkTmp("s10b-pairer-");
     const pairer = new LinkNode({ port: 0, customOmpDir: pairDir, terminalName });
+    // The baseline must be taken BEFORE connecting: the hub emits `pairing_request` while the
+    // handshake is in flight, so reading the latest id afterwards can already be the new one —
+    // and then the wait below would sit out its whole timeout looking for a "newer" id that
+    // will never come. CI caught this as two tests failing while a fast local run passed.
+    const beforeId = latestPairingId(serving.state);
     const outcome = await pairer.connectToHub(`wss://127.0.0.1:${servingInfo.port}`, servingInfo.fingerprint);
     assert.strictEqual(outcome.state, "pairing-required");
-    const reqId = await waitForNewPairingId(serving.state, latestPairingId(serving.state));
+    const reqId = await waitForNewPairingId(serving.state, beforeId);
     assert.ok(reqId !== false, "the hub must publish the pairing request");
     return { pairer, outcome, reqId };
   }
@@ -340,9 +345,11 @@ describe("REGRESSION S10B: pairing --json lists the local hub's pending pairing 
         const pairDir = mkTmp("s10b-expirer-");
         const pairer = new LinkNode({ port: 0, customOmpDir: pairDir, terminalName: "expirer" });
         try {
+          // Same ordering rule as openPairing(): the baseline predates the handshake.
+          const beforeId = latestPairingId(expiring.state);
           const outcome = await pairer.connectToHub(`wss://127.0.0.1:${info.port}`, info.fingerprint);
           assert.strictEqual(outcome.state, "pairing-required");
-          const reqId = await waitForNewPairingId(expiring.state, latestPairingId(expiring.state));
+          const reqId = await waitForNewPairingId(expiring.state, beforeId);
           assert.ok(reqId !== false, "the expiring hub must publish the request");
 
           // Still listed with an ISO expiry near the 5 s deadline.
