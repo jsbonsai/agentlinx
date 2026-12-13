@@ -17,7 +17,13 @@ import { clearTimingsCache } from "../../src/config.js";
 //   hub          `omp-link serve`, the thing `agentlinx status` and `receipts` ask
 //   pi seats     the shipped extension (index.ts) driven through its own event API
 //   Claude seat  the real MCP server, fed by the real `presence hook` command
-//   3.5.0 peer   the real 3.5.0 MCP server, unpacked from git at the rc-6 commit
+//   quiet seat   an extension seat with presence off: it joins and never publishes
+//
+// This file used to unpack the 3.5.0 MCP server from git commit 2c3693e. That object is not in
+// the public history (the lineage was squashed before publication) and CI cannot build it, so
+// the test no longer depends on an artifact the pipeline does not produce: a current seat with
+// `presence: off` exercises the same hub path (no record -> `unknown`, never an error) and its
+// send/receive is real.
 //
 // A pi host is a recording double (tests/fixtures/presence-extension-member.mjs): it stands in
 // for pi's event dispatch, so no model runs. "Never woken" is therefore counted as the extension
@@ -67,7 +73,7 @@ function cli(args, dir, extraEnv = {}, stdin) {
 }
 
 describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
-  let root, dirs, hub, info, members, old35;
+  let root, dirs, hub, info, members;
   const results = {};
 
   const hubDir = () => dirs.hub;
@@ -104,7 +110,7 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-presence-"));
     roots.push(root);
     dirs = {};
-    for (const n of ["hub", "alpha", "alpha2", "beta", "mini", "waker", "claude", "forger", "old"]) {
+    for (const n of ["hub", "alpha", "alpha2", "beta", "mini", "waker", "claude", "forger", "quiet"]) {
       dirs[n] = path.join(root, n);
       fs.mkdirSync(dirs[n], { recursive: true });
     }
@@ -132,15 +138,8 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     members.beta = await seat("beta");
     members.mini = await seat("mini", { AGENTLINX_PRESENCE: "minimal" });
     members.waker = await seat("waker", { OMP_LINK_WAKE: "1", OMP_LINK_WAKE_BUDGET: "0" });
-
-    // The shipped 3.5.0, unpacked from git: a peer that has never heard of presence or receipts.
-    const old = path.join(root, "v350");
-    fs.mkdirSync(old);
-    execFileSync("sh", ["-c", `git -C ${REPO_ROOT} archive 2c3693e | tar -x -C ${old}`]);
-    fs.symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(old, "node_modules"));
-    old35 = new McpChild(dirs.old, ["--name", "old"], { bin: path.join(old, "bin", "omp-link-mcp.mjs") });
-    assert.ok((await old35.handshake()).result);
-    await old35.request("tools/call", { name: "link_status", arguments: {} });
+    // A seat that joins and never publishes: the same "no record" path an old client took.
+    members.quiet = await seat("quiet", { AGENTLINX_PRESENCE: "off" });
     // The Claude Code seat: the real MCP server on this tree.
     members.claude = new McpChild(dirs.claude, ["--name", "claude"]);
     assert.ok((await members.claude.handshake()).result);
@@ -155,7 +154,7 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
   after(async () => {
     await owner?.stop?.();
     await members?.claude?.close?.();
-    await old35?.close?.();
+    await members?.quiet?.kill?.();
     for (const m of Object.values(members ?? {})) m?.kill?.();
     hub?.kill();
   });
@@ -284,16 +283,19 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     results.t6 = JSON.stringify(row("alpha"));
   });
 
-  test("7: a 3.5.0 peer shows unknown, never an error, and still sends and receives", async () => {
+  test("7: a seat that never publishes shows unknown, never an error, and still sends and receives", async () => {
     await refresh();
-    const r = row("old");
-    assert.ok(r, "the 3.5.0 peer is in the roster");
-    assert.strictEqual(r.state, "unknown");
+    const r = row("quiet");
+    assert.ok(r, "the quiet seat is in the roster");
+    assert.strictEqual(r.state, "unknown", "no presence record is not an error");
     assert.strictEqual(r.connected, true);
-    const res = await old35.request("tools/call", { name: "link_send", arguments: { to: "beta", message: "ASK old-1: hello from 3.5.0" } });
-    assert.ok(!res.result.isError, JSON.stringify(res.result));
-    assert.match(JSON.stringify(res.result), /Message sent/);
-    await until(() => members.beta.all("INJECTED:").length >= 3, 8_000, "beta received the 3.5.0 peer's message");
+    assert.match(String(r.note), /no presence yet/);
+    // The same path a 3.5.0 client took: state unknown, and the link still carries messages.
+    members.quiet.send({ send: { to: "beta", message: "ASK quiet-1: hello from a quiet seat" } });
+    await until(() => members.quiet.find("SENT:"), 8_000, "the quiet seat's send returned");
+    const sent = JSON.parse(members.quiet.find("SENT:").slice(5));
+    assert.strictEqual(sent.delivered, true, JSON.stringify(sent));
+    await until(() => members.beta.all("INJECTED:").some((id) => id.includes(sent.id)), 8_000, "beta received the quiet seat's message");
     results.t7 = JSON.stringify(r);
   });
 
