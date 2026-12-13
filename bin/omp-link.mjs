@@ -853,6 +853,37 @@ async function runDoctor(flags) {
     serve: readServePid(ompDir),
   };
 
+  // Behavior options: what is in force, where it came from, and a fix hint for anything off.
+  try {
+    const { loadTypeScript } = await import("./ts-loader.mjs");
+    const optionsMod = await loadTypeScript(new URL("../src/options.ts", import.meta.url).href, "omp-link");
+    const fromFile = optionsMod.loadConfigOptions(ompDir);
+    const known = new Set(optionsMod.OPTIONS.map((o) => o.name));
+    const findings = [];
+    for (const key of Object.keys(fromFile)) {
+      if (!known.has(key)) findings.push({ id: "option-unknown", severity: "warn", message: `link.json options.${key} is not an option this version knows`, fix: "Remove it, or run `agentlinx config show --effective` for the names." });
+    }
+    const effective = optionsMod.effectiveOptions();
+    for (const o of effective) {
+      if (o.ignored) findings.push({ id: "option-invalid", severity: "warn", message: `${o.name}: ${o.ignored}; ${o.source === "default" ? "the default is in force" : `the ${o.source} value is in force`}`, fix: `Set ${o.env} (or options.${o.name} in link.json) to a valid value; see docs/options.md.` });
+    }
+    const by = Object.fromEntries(effective.map((o) => [o.name, o]));
+    if (by.filesViaMessage.value === true && by.inboxDir.value === "") {
+      findings.push({ id: "files-inbox-default", severity: "info", message: "file relay is on and files land in the state dir's inbox", fix: "Set inboxDir to where this seat's agent should look, e.g. options.inboxDir." });
+    }
+    if (by.presence.value === "off") {
+      findings.push({ id: "presence-off", severity: "info", message: "presence is off: peers and the owner see this seat as unknown", fix: "Set presence to minimal or full to be visible." });
+    }
+    if (by.offlineQueueMax.value > 0 && by.offlineQueueMax.source === "default") {
+      findings.push({ id: "queue-default", severity: "info", message: "offlineQueueMax is set but only by default", fix: "None needed." });
+    }
+    report.options = effective.map((o) => ({ name: o.name, value: o.value, source: o.source, env: o.env }));
+    report.findings = findings;
+  } catch (err) {
+    report.options = [];
+    report.findings = [{ id: "options-unreadable", severity: "warn", message: `could not read the options table: ${err?.message || String(err)}`, fix: "Reinstall AgentLinx." }];
+  }
+
   if (flags.json === true) {
     emitJson(report);
     return report.nodeSupported ? EXIT.OK : EXIT.UNAVAILABLE;
@@ -906,6 +937,14 @@ async function runDoctor(flags) {
     emit(`    pid ${report.serve.pid} (${report.serve.alive ? "running" : "stale pid file"})`);
   }
   emit(`    pid file ${report.serve.pidFile}`);
+  emit("");
+  emit("");
+  emit("  options:");
+  for (const o of report.options) emit(`    ${o.name.padEnd(20)} ${String(o.value === "" ? "(unset)" : o.value).padEnd(10)} ${o.source}`);
+  for (const f of report.findings) {
+    emit(`  ${f.severity === "warn" ? "!" : "-"} ${f.message}`);
+    emit(`      fix: ${f.fix}`);
+  }
   emit("");
   emit("  Note: the hub terminates TLS and routes every message. There is no client-to-client");
   emit("  end-to-end encryption; see SECURITY.md section 1.");
