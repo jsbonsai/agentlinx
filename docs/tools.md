@@ -327,8 +327,15 @@ waiting out the 180 s.
 | `filePath` | string |
 
 ```
-File "schema.sql" transferred successfully to "mac-mini".
+File "schema.sql" transferred to "mac-mini" (7340032 bytes; the sender computed <sha> and the
+receiver recomputed <sha> from its own disk; the two match).
 ```
+
+The success result carries both hashes by name: `sentSha256` (what was streamed) and
+`receiverSha256` (what the receiver read back from its quarantine), plus `sha256` (the delivery
+hash — the receiver's when it verified) and `readBack`. A pre-3.5.2 receiver returns no
+read-back hash; the send is still reported, with `readBack: false`, and is **not** a verified
+delivery. If the two hashes differ the transfer fails and the error names both.
 
 ```
 File transfer failed: Outbound transfer of sensitive file ".env" is blocked

@@ -4,6 +4,69 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
+## Unreleased — a queryable message path (work order item 2)
+
+- **One message's whole path is in `audit.log`.** The hub now records `message_sent` (id, pair,
+  sender, size) and `message_delivered` (id, pair) next to the existing `message_held`,
+  `message_released` and `message_hold_expired`, so a message can be traced from send through a
+  hold and its release to delivery without reading the 0600 journal. Ids, names and sizes only.
+- **`agentlinx log --id <message-id>`** follows one message: a released hold is re-minted, and the
+  `message_released` record names both ids, so the query walks the pair. `--pair`, `--since`,
+  `--type` and `--limit` still combine, the output stays capped (newest 200 by default, at most
+  2000), and the log is only ever read.
+- **The log asks to be rotated, and never rotates itself.** Past 75% of the hard cap,
+  `audit.log` gains one `audit_rotate_suggested` record per path per process (`sizeBytes`,
+  `capBytes`, `keep`), so a maintainer can archive it first. The hard cap still owns rotation; the
+  suggestion rotates nothing. The tradeoff (two metadata lines per delivered message in exchange
+  for answering "what happened to message X" without opening the 0600 journal) is accepted.
+
+## Unreleased — ask and answer (work order item 3)
+
+- **Asks leave a queryable trace.** `link_ask` / `link_reply` already ship a question, a small set
+  of allowed answers, and a timeout that returns "no answer"; they now also audit `ask_sent`,
+  `ask_answered` and `ask_expired` (`askId`, peer, `timeoutSec`, choice count, chosen choice —
+  never the question text), so `agentlinx log --id <ask id>` can reconstruct a decision.
+- **The behaviour is pinned end to end.** A real two-seat test shows a silent peer returning a
+  clear no-answer inside its own timeout, an answering peer binding its choice to the ask id, and
+  an off-list choice being refused before anything is sent.
+
+## Unreleased — the fileInbox relay (work order item 4)
+
+- **The sender's receipt names both hashes.** A successful `link_send_file` returns
+  `sentSha256` (computed over the bytes streamed) and `receiverSha256` (computed by the receiver
+  from the file in its quarantine), and the tool output prints both. A mismatch fails the transfer
+  with an error naming both; a receiver too old to read back returns none and the result says
+  `readBack: false`, never "verified".
+- **Only a named, doubly-granted sender may send.** The receiver's owner names the sender
+  (`fileSenders`), the hub must also have granted it `fileInbox`, the receiver's origin check and
+  its quarantine stay, and the size ceiling is unchanged (`fileMaxBytes`, 50 MB hard maximum).
+  The by-message relay stays refused.
+
+## Unreleased — identity: the display name is the terminal's (work order item 5)
+
+- **A colliding seat can be renamed by the name it is shown as.** `agentlinx devices rename` now
+  resolves a target like `<name>@<6 hex>` — the suffix invariant 22 puts on a seat whose name is
+  already held — when exactly one paired device carries that fingerprint prefix and the text
+  before the `@` is that device's own name (or one of its agent names). The identity is still the
+  principal: thread counters, the held message and the journal stay keyed to the seat, so a
+  rename moves the label and nothing else.
+
+## Unreleased — receipts and visible limits (work order item 1)
+
+- **A sender can see what became of its own message, on its own machine.** Every send returns an
+  id; the sending seat records it as `accepted` and appends each hub receipt it sees
+  (`delivered`, `read`, `held`, `expired`, `rejected`). `agentlinx receipts <id>` answers from that
+  local record when the hub is not on this machine, so it never wakes an agent and never needs a
+  live connection. Metadata only: ids, names, states and short reason codes, never message text.
+  Late receipts (a hold that expired after the sender's wait ended) update the same record.
+- **The owner gate names its own command.** The warning at `threadWarnAt` (45 of 50) and the
+  refusal at `THREAD_STOP_AT` (50) now carry the exact `agentlinx resume "<a>" "<b>"` with the pair
+  bound from the authenticated connection, and a held message names `agentlinx release <id>`.
+- **`status --json` lists the hold per pair**: `threads[].heldMessages[]` with the message id,
+  character count, hold time and expiry, alongside `count` and `sinceOwner`. Ids and sizes only.
+- **A hold that expired is `expired`, not a generic rejection**, in the hub's receipt store and in
+  the sender's record (the offline queue's expiry too).
+
 ## 3.5.5 (unreleased)
 
 Seven gaps found dogfooding 3.5.4 on a real fleet.

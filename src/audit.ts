@@ -123,13 +123,19 @@ export type AuditEventType =
   | "hub_liveness_timeout"
   | "message_dispatch_failed"
   | "client_message_dispatch_failed"
+  | "audit_rotate_suggested"
   // Threads: the hub holds/refuses owner-gated messages, and the owner decides. Every event
   // carries roomId/pair; message ones name the sender's bound origin. Never the text — the
   // journal has it, and the audit log is rendered by `/link shared` and `doctor`.
+  | "message_sent"
+  | "message_delivered"
   | "message_held"
   | "message_released"
   | "message_denied"
   | "message_hold_expired"
+  | "ask_sent"
+  | "ask_answered"
+  | "ask_expired"
   | "thread_stopped"
   | "thread_resumed"
   | "thread_map_full";
@@ -185,7 +191,15 @@ let processAgentInstanceId: string | null = null;
 /** A chatty room must not fill the hub's disk: rotate at 20 MiB, keep 3 rotated files. */
 export const AUDIT_MAX_BYTES = 20 * 1024 * 1024;
 export const AUDIT_ROTATE_KEEP = 3;
+/**
+ * The soft threshold: a fraction of the hard cap at which the log says once, in itself, that the
+ * maintainer should rotate it. It never rotates anything — rotation stays the hard-cap behaviour
+ * in `appendAuditLog` — so a human decides when the log is archived and by whom.
+ */
+const AUDIT_SUGGEST_ROTATE_RATIO = 0.75;
 let auditCapBytes = AUDIT_MAX_BYTES;
+/** One suggestion per path per process: a line per write would be the noise it warns about. */
+let rotateSuggested = false;
 /** Bytes of the active log, tracked through the held descriptor (a path swap cannot fool it). */
 let auditSize = 0;
 
@@ -196,6 +210,7 @@ let auditSize = 0;
  */
 export function setAuditLogCapBytes(bytes: number | null): void {
   auditCapBytes = bytes ?? AUDIT_MAX_BYTES;
+  rotateSuggested = false;
   // Re-anchor the size to the file: the tracked counter measured the previous cap/path, and a
   // rotation decision built on stale bytes would fire early or late.
   try {
@@ -212,6 +227,7 @@ function auditFilePath(): string {
 
 export function setCustomAuditLogPath(logPath: string | null): void {
   customAuditFile = logPath;
+  rotateSuggested = false;
   // A new destination has a new fate: do not carry a previous path's failure into it.
   lastWriteError = null;
   modeWarning = null;
@@ -378,6 +394,32 @@ export function appendAuditLog(record: AuditRecord): void {
 
     writtenCount += 1;
     lastWriteError = null;
+
+    // Once the log is past the soft threshold, say so in the log itself. This never rotates:
+    // the hard cap below still owns that decision, and an operator may archive the file first.
+    if (!rotateSuggested && auditSize >= Math.floor(auditCapBytes * AUDIT_SUGGEST_ROTATE_RATIO)) {
+      rotateSuggested = true;
+      try {
+        const suggestion = Buffer.from(JSON.stringify({
+          type: "audit_rotate_suggested",
+          timestamp: Date.now(),
+          logSeq: sequence + 1,
+          ...(processAgentInstanceId ? { agentInstanceId: processAgentInstanceId } : {}),
+          sizeBytes: auditSize,
+          capBytes: auditCapBytes,
+          keep: AUDIT_ROTATE_KEEP,
+          note: "audit.log is past its soft threshold; archive or rotate it. Nothing was rotated.",
+        }) + "\n", "utf8");
+        if (auditFd !== null) {
+          fs.writeSync(auditFd, suggestion, 0, suggestion.length);
+          sequence += 1;
+          auditSize += suggestion.length;
+          writtenCount += 1;
+        }
+      } catch {
+        // A suggestion that cannot be written must not sour the write that carried it.
+      }
+    }
   } catch (err: unknown) {
     // Never throw: the security decision this line describes has already been taken, and an
     // unwritable log must not turn a clean denial into a crash. The failure is remembered

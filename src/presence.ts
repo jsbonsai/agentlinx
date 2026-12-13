@@ -212,7 +212,7 @@ export class PresenceStore {
 
 // ── Receipts ────────────────────────────────────────────────────────────────
 
-export type ReceiptState = "delivered" | "read" | "held" | "rejected";
+export type ReceiptState = "delivered" | "read" | "held" | "expired" | "rejected";
 
 export interface ReceiptEvent {
   state: ReceiptState;
@@ -271,6 +271,7 @@ export class ReceiptStore {
 export function receiptSummary(e: ReceiptEntry): ReceiptState {
   const states = new Set(e.events.map((x) => x.state));
   if (states.has("rejected")) return "rejected";
+  if (states.has("expired")) return "expired";
   if (states.has("read")) return "read";
   if (states.has("held") && !states.has("delivered")) return "held";
   const last = e.events[e.events.length - 1];
@@ -281,21 +282,33 @@ export function receiptSummary(e: ReceiptEntry): ReceiptState {
  * What a hub's refusal text means, as a state, a short code and what releases it. The text is the
  * hub's own fixed sentence (never peer content), so matching on it is exact.
  */
-export function classifyRefusal(text: string): { state: "held" | "rejected"; reason: string; releases?: string } {
+export function classifyRefusal(
+  text: string,
+  ctx?: { pair?: [string, string]; id?: string },
+): { state: "held" | "expired" | "rejected"; reason: string; releases?: string } {
   const t = text.toLowerCase();
+  // The owner's exact command, with the names bound from the authenticated connection rather
+  // than copied out of the refusal sentence. The held id is the sender's own message id: it
+  // is the id `agentlinx release` takes.
+  const resume: string | undefined = ctx?.pair
+    ? `the room owner runs: agentlinx resume "${ctx.pair[0]}" "${ctx.pair[1]}"`
+    : undefined;
+  const release: string | undefined = ctx?.id
+    ? `the room owner releases it: agentlinx release ${ctx.id}; it expires after an hour`
+    : undefined;
   if (t === "held for the owner") {
-    return { state: "held", reason: "thread-hold", releases: "the room owner releases it: agentlinx release <id>; it expires after an hour" };
+    return { state: "held", reason: "thread-hold", releases: release ?? "the room owner releases it: agentlinx release <id>; it expires after an hour" };
   }
   if (t.includes("thread held for the owner")) {
     return { state: "held", reason: "thread-hold", releases: "the room owner releases the earlier held message of this pair: agentlinx held, then agentlinx release <id>" };
   }
   if (t.includes("thread stopped at 50 messages")) {
-    return { state: "held", reason: "thread-stop", releases: "the room owner runs: agentlinx resume <name> <name>" };
+    return { state: "held", reason: "thread-stop", releases: resume ?? "the room owner runs: agentlinx resume <name> <name>" };
   }
   if (t.includes("the owner stopped this thread")) {
-    return { state: "held", reason: "owner-stop", releases: "the room owner runs: agentlinx resume <name> <name>" };
+    return { state: "held", reason: "owner-stop", releases: resume ?? "the room owner runs: agentlinx resume <name> <name>" };
   }
-  if (t.includes("held message expired")) return { state: "rejected", reason: "hold-expired" };
+  if (t.includes("held message expired")) return { state: "expired", reason: "hold-expired" };
   if (t.includes("is offline; queued")) return { state: "held", reason: "offline-queued", releases: "the recipient reconnects (the hub keeps it until offlineQueueTtlSec passes, then reports it expired)" };
   if (t.includes("is not here")) return { state: "rejected", reason: "unknown-name" };
   if (t.includes("too long")) return { state: "rejected", reason: "too-long" };

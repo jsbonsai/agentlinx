@@ -58,7 +58,7 @@ import {
 } from "./src/discovery.js";
 import { getAllRegisteredWorkspaces } from "./src/inspection.js";
 
-import { LinkNode, type TerminalDescriptor } from "./src/link-node.js";
+import { LinkNode, fileDeliveryProof, type TerminalDescriptor } from "./src/link-node.js";
 import { WakeBudget, parseWakeBudget, resolveWakeEnabled } from "./src/wake.js";
 import { PresencePublisher } from "./src/presence-publisher.js";
 import { classifyRefusal, sanitizeLastDone, type PresenceLevel } from "./src/presence.js";
@@ -1776,7 +1776,7 @@ export default function (pi: ExtensionAPI) {
       try {
         const res = await linkNode!.sendFile(params.to, params.filePath);
         if (res.ok) {
-          return textResult(`File "${path.basename(params.filePath)}" transferred successfully to "${params.to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; ${res.readBack ? "the receiver read it back from its own disk and the hash matches" : "the receiver is an older version and returned no read-back hash, so this is NOT a verified delivery"}).`, { to: params.to, ok: true, sha256: res.sha256, sizeBytes: res.sizeBytes, readBack: res.readBack === true });
+          return textResult(`File "${path.basename(params.filePath)}" transferred to "${params.to}" (${res.sizeBytes} bytes; ${fileDeliveryProof(res)}).`, { to: params.to, ok: true, sha256: res.sha256, sentSha256: res.sentSha256, receiverSha256: res.receiverSha256, sizeBytes: res.sizeBytes, readBack: res.readBack === true });
         }
         return textResult(`File transfer failed: ${res.error}`);
       } catch (err: unknown) {
