@@ -4,7 +4,7 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
-## 3.5.3 (unreleased)
+## 3.5.4 (unreleased)
 
 ### Added
 
@@ -65,13 +65,12 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   `name@<fp>` next to a ghost of the same agent. A live sibling terminal is untouched and is
   suffixed as before.
 
-- **Files between unprivileged seats, relayed by the hub.** Set `AGENTLINX_FILES_VIA_MESSAGE=1` on
-  the hub and on each receiving seat: a peer that holds `message` can then `link_send_file`, and a
-  file obeys the same grants and holds as a message (the receiver's own `fileInbox` grant is not
-  needed). Opt-in and off by default. The receiver still quarantines and hash-checks every file;
-  the cap is `AGENTLINX_FILE_MAX_BYTES` (default 5 MB in this mode) and the landing directory is
-  `AGENTLINX_INBOX_DIR` (default `<state dir>/inbox`). The sender's result now carries the file's
-  size and sha256, which the receiver verified. The payload is always read from the file; there is
+- **Files between seats, relayed by the hub, with three gates.** The sender needs `fileInbox` on the
+  hub (never implied by `message`); the receiving owner names the sender in `fileSenders`
+  (`AGENTLINX_FILE_SENDERS`); and the receiver confirms delivery by hashing the file read back from
+  its own disk, which the sender compares (`readBack: true`). The cap is `fileMaxBytes` and the
+  landing directory `inboxDir`. Threat model in docs/options.md. (An earlier build of this item let
+  `message` imply files; that was withdrawn after security review before any release.) The payload is always read from the file; there is
   no hand-typed chunk input. Test: `tests/regression/file-relay-between-seats.test.mjs`.
 
 ### Fixed

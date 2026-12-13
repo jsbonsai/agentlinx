@@ -161,7 +161,7 @@ export const COMMANDS = Object.freeze([
     details: [
       "config show --effective      every option: value, source (flag, env, config, default), env name",
       "Precedence: command-line flag > environment variable > `options` in link.json > default.",
-      "Set one in the config file with: {\"options\": {\"filesViaMessage\": true}}. Reference: docs/options.md.",
+      "Set one in the config file with: {\"options\": {\"presence\": \"minimal\"}}. Reference: docs/options.md.",
     ],
     maxArgs: 1,
     flags: [flag("--effective", "boolean", "Accepted for clarity: config show always prints the effective values")],

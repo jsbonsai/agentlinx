@@ -7,6 +7,25 @@ import { type LinkTimings, getTimings } from "./config.js";
 import { type FileOfferMsg, type FileChunkMsg } from "./protocol-schema.js";
 
 export const CHUNK_SIZE = 64 * 1024;
+/** Hash a file by reading it back from disk in bounded chunks. */
+function hashFileFromDisk(file: string): { sha256: string; sizeBytes: number } {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      hash.update(buf.subarray(0, n));
+      total += n;
+    }
+    return { sha256: hash.digest("hex"), sizeBytes: total };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 /**
  * Documented defaults. The live values are `transferInactivityMs` / `transferAbsoluteMs` in
@@ -116,9 +135,9 @@ export class TransferReceiver {
     return configured ? configured : path.join(this.ompDir, "inbox");
   }
 
-  /** The size ceiling for one file: 5 MB for transfers a `message` grant allows, else 50 MB. */
+  /** The size ceiling for one file: `fileMaxBytes` when senders are granted through fileSenders, else 50 MB. */
   private maxFileBytes(): number {
-    if (!getOption<boolean>("filesViaMessage")) return MAX_FILE_SIZE;
+    if (getOption<string[]>("fileSenders").length === 0) return MAX_FILE_SIZE;
     return getOption<number>("fileMaxBytes");
   }
 
@@ -383,6 +402,7 @@ export class TransferReceiver {
     error?: string;
     finalPath?: string;
     sha256?: string;
+    sizeBytes?: number;
   } {
     const transfer = this.activeTransfers.get(chunk.transferId);
     if (!transfer) {
@@ -513,11 +533,21 @@ export class TransferReceiver {
       try {
         fs.renameSync(transfer.tempPath, transfer.finalPath);
         this.cachedDiskUsage = null;
+        // The delivery claim is the hash of the bytes read back from where they now live, not the
+        // running hash of the stream: a copier that cannot read back the receiving side proves
+        // nothing. A mismatch removes the file and fails the transfer.
+        const back = hashFileFromDisk(transfer.finalPath);
+        if (back.sha256.toLowerCase() !== transfer.offer.sha256.toLowerCase() || back.sizeBytes !== transfer.offer.sizeBytes) {
+          try { fs.rmSync(transfer.finalPath, { force: true }); } catch {}
+          this.discardStagingDir(transfer, true);
+          return { complete: true, ok: false, error: `Read-back verification failed: the file on disk hashes to ${back.sha256}` };
+        }
         return {
           complete: true,
           ok: true,
           finalPath: transfer.finalPath,
-          sha256: computedSha256,
+          sha256: back.sha256,
+          sizeBytes: back.sizeBytes,
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

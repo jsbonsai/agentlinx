@@ -1142,7 +1142,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         if (blocked) return errorResult(blocked);
         try {
           const res = await node.sendFile(to, filePath);
-          if (res.ok) return textResult(`File transferred successfully to "${to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; the receiver verified it).`);
+          if (res.ok) return textResult(`File transferred successfully to "${to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; ${res.readBack ? "the receiver read it back from its own disk and the hash matches" : "the receiver is an older version and returned no read-back hash, so this is NOT a verified delivery"}).`);
           return errorResult(`File transfer failed: ${res.error}`);
         } catch (err: unknown) {
           return errorResult(`Transfer error: ${err instanceof Error ? err.message : String(err)}`);

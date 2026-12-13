@@ -202,6 +202,9 @@ export interface FileAckMsg extends BaseMessage {
   to: string;
   ok: boolean;
   error?: string;
+  /** The receiver's hash of the file read back from its own disk. Absent from a pre-3.5.2 receiver. */
+  sha256?: string;
+  sizeBytes?: number;
   ts: number;
 }
 

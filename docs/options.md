@@ -17,7 +17,7 @@ says so. Nothing in the product knows a fleet, host or address: a deployment set
 launcher or `link.json`.
 
 ```json
-{ "options": { "filesViaMessage": true, "inboxDir": "/home/me/inbox" } }
+{ "options": { "fileSenders": ["<sender principal id>"], "inboxDir": "/home/me/inbox" } }
 ```
 
 `agentlinx config show --effective [--json]` prints each option's value, the source that set it
@@ -25,8 +25,8 @@ launcher or `link.json`.
 
 | Option | Type | Default | Environment variable | What it does |
 |---|---|---|---|---|
-| `filesViaMessage` | bool | `false` | `AGENTLINX_FILES_VIA_MESSAGE` | A peer that holds `message` may send a file, under the same grants and holds as a message. Set on the hub and on each receiving seat. Off: a file needs the receiver's own `fileInbox` grant. |
-| `fileMaxBytes` | int, 1 to 52428800 | `5242880` | `AGENTLINX_FILE_MAX_BYTES` | Largest file a receiver accepts when `filesViaMessage` is on. |
+| `fileSenders` | list of principal ids | empty | `AGENTLINX_FILE_SENDERS` (comma-separated) | The receiving owner's explicit grant: senders whose files this seat accepts through the hub. Empty: only a sender this seat granted `fileInbox` directly. The hub must also have granted the sender `fileInbox`. Never implied by `message`. See the threat model below. |
+| `fileMaxBytes` | int, 1 to 52428800 | `5242880` | `AGENTLINX_FILE_MAX_BYTES` | Largest file this seat accepts from a sender in `fileSenders` (a directly granted sender keeps the 50 MB ceiling). |
 | `inboxDir` | absolute path | empty (`<state dir>/inbox`) | `AGENTLINX_INBOX_DIR` | Where received files land. |
 | `threadWarnAt` | int, 0 to 49 | `45` | `AGENTLINX_THREAD_WARN_AT` | On a hub that holds threads (`--hold-every`), the sender is told once when a pair reaches this many messages since the owner last spoke, before the stop at 50. `0` turns it off. |
 | `offlineQueueMax` | int, 0 to 1000 | `0` | `AGENTLINX_OFFLINE_QUEUE_MAX` | On a hub: keep up to this many direct messages for a paired device that is offline and deliver them, in order, when it reconnects. `0`: the sender is told the device is not here. The sender's receipt says `queued (N waiting)`. |
@@ -35,6 +35,30 @@ launcher or `link.json`.
 | `wakeBudget` | int, 0 to 10000 | `20` | `AGENTLINX_WAKE_BUDGET` | With `--link-wake`: how many times per hour other agents may wake this seat. `0`: never. `OMP_LINK_WAKE_BUDGET` is still read. Also `--link-wake-budget` (the flag wins). |
 | `presence` | `full`, `minimal`, `off` | `full` | `AGENTLINX_PRESENCE` | What a seat tells the hub: state, model and context use (`full`); state and time only (`minimal`); nothing (`off`). |
 | `presenceLastDone` | bool | `false` | `AGENTLINX_PRESENCE_LAST_DONE` | Include the first line of the last finished task in presence. |
+
+## File relay: threat model
+
+A file is the one message that writes to a disk, so it has three separate gates and none of them is
+`message`:
+
+1. **The sender's hub grant.** The hub checks the sender's own `fileInbox` grant, the same check as
+   the direct file path. A seat that holds only `message` cannot start a transfer.
+2. **The receiver's owner names the sender** in `fileSenders`, by device principal id. The hub
+   attests the origin of every relayed frame; the receiver compares it with its own list, so a
+   hub or another seat cannot add itself. Empty list: no relayed sender is accepted.
+3. **Read-back evidence.** The receiver quarantines the stream, checks size and sha256 as it
+   arrives, moves the file into place, then reads it back from its own disk and hashes that. The
+   hash in the acknowledgement is the read-back hash. The sender compares it with the file it sent
+   and reports `readBack: true` only on a match. A mismatch deletes the file and fails the
+   transfer. A pre-3.5.3 receiver returns no read-back hash; the sender's result then says so and
+   must not be treated as a verified delivery.
+
+Still true: files land only in `inboxDir`, under a name the receiver chooses; the cap is
+`fileMaxBytes`; the payload is always read from the sender's file, never typed in.
+
+What this does not defend against: a receiver whose own disk is compromised (it can lie about the
+read-back), and an owner who names a sender that should not be trusted. Naming a sender is a
+decision about that device, not about a name.
 
 Timeouts and other timings keep their own place: the `timings` object in `link.json`, documented in
 [concepts.md](concepts.md). They have no environment variable.

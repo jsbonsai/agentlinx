@@ -109,7 +109,6 @@ import {
 
 import {
   isActionPermitted,
-  filesViaMessage,
   isCorrelatedResponse,
   bindMessageOrigin,
   checkAndConsumeExecGrant,
@@ -1310,6 +1309,15 @@ export class LinkNode {
       this.role === "client" && ctx === this.clientContext
       && appMsg.type === "direct_message" && appMsg.text === RECEIPT_DELIVERED
       && typeof appMsg.inReplyTo === "string"
+    ) {
+      return this.attributeOrigin(ctx, appMsg);
+    }
+
+    // A file from a sender the owner of this machine granted (`fileSenders`), carried by the hub.
+    if (
+      this.role === "client" && ctx === this.clientContext
+      && (appMsg.type === "file_offer" || appMsg.type === "file_chunk")
+      && this.fileSenderAllowed(appMsg.originPrincipalId)
     ) {
       return this.attributeOrigin(ctx, appMsg);
     }
@@ -3126,6 +3134,11 @@ export class LinkNode {
     }
   }
 
+  /** Did this machine's owner name `principal` in `fileSenders`? Empty list: nobody. */
+  private fileSenderAllowed(principal: string | undefined): boolean {
+    return !!principal && getOption<string[]>("fileSenders").includes(principal);
+  }
+
   /** Is `name` a paired device (or an agent under one) that is simply not connected? */
   private isKnownOfflineName(name: string): boolean {
     const wanted = name.normalize("NFKC").trim().toLowerCase();
@@ -3413,6 +3426,7 @@ export class LinkNode {
           originPrincipalId: this.identity.principalId,
           ok: res.ok,
           error: res.error,
+          ...(res.ok && res.sha256 ? { sha256: res.sha256, sizeBytes: res.sizeBytes } : {}),
           ts: Date.now(),
         } as FileAckMsg);
 
@@ -4771,6 +4785,7 @@ export class LinkNode {
           originPrincipalId: this.identity.principalId,
           ok: res.ok,
           error: res.error,
+          ...(res.ok && res.sha256 ? { sha256: res.sha256, sizeBytes: res.sizeBytes } : {}),
           ts: Date.now(),
         } as FileAckMsg);
 
@@ -4870,10 +4885,10 @@ export class LinkNode {
    * audited against the origin, not against the hub that carried it.
    */
   private authorizeRelayedRequest(msg: ApplicationMessage, ctx: ConnectionContext): boolean {
-    // With AGENTLINX_FILES_VIA_MESSAGE a file is authorized exactly like a message: by what this
-    // machine granted the hub that carries it (already checked at the gate), not by a record of
-    // an origin it has never met. Seats of one room are strangers to each other by design.
-    if (filesViaMessage() && (msg.type === "file_offer" || msg.type === "file_chunk")) return true;
+    // A sender this machine's owner named in `fileSenders` is authorized by that explicit grant:
+    // the hub attests the origin (the same binding every relayed request relies on), and the owner
+    // here said yes to that principal for files. `message` never implies it.
+    if ((msg.type === "file_offer" || msg.type === "file_chunk") && this.fileSenderAllowed(msg.originPrincipalId)) return true;
     const caller = this.resolveRelayedCaller(msg);
     const permCheck = isActionPermitted(caller.permissions, msg);
     if (caller.placeable && permCheck.permitted) return true;
@@ -5380,7 +5395,7 @@ export class LinkNode {
     });
   }
 
-  public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string; sha256?: string; sizeBytes?: number }> {
+  public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string; sha256?: string; sizeBytes?: number; readBack?: boolean }> {
     // The state root is deliberately NOT an allowed outbound source. It holds
     // `paired-devices.json` (every device's principal, SPKI, X.509 certificate, permission set
     // and last address), `audit.log` (every grant, exec command and denial) and `link.json`
@@ -5559,7 +5574,7 @@ export class LinkNode {
         clearTimeout(pending.timeout);
         this.pendingFileAcks.delete(transferId);
       }
-      if (settled.ack) return { ok: settled.ack.ok, error: settled.ack.error, ...(settled.ack.ok ? { sha256: hashInfo.sha256, sizeBytes: hashInfo.sizeBytes } : {}) };
+      if (settled.ack) return this.fileResult(settled.ack, hashInfo);
       return { ok: false, error: settled.error ?? (err instanceof Error ? err.message : String(err)) };
     }
 
@@ -5574,7 +5589,26 @@ export class LinkNode {
       }, this.timings.fileAckTimeoutMs);
     }
     const finalAck = await ackPromise;
-    return { ok: finalAck.ok, error: finalAck.error, ...(finalAck.ok ? { sha256: hashInfo.sha256, sizeBytes: hashInfo.sizeBytes } : {}) };
+    return this.fileResult(finalAck, hashInfo);
+  }
+
+  /**
+   * The sender's verdict on a transfer. A receiver that read the file back from its own disk
+   * returns that hash; it must equal what was sent. A pre-3.5.2 receiver returns none: the send is
+   * still reported, but `readBack` is false, so nobody mistakes it for a verified delivery.
+   */
+  private fileResult(
+    ack: FileAckMsg,
+    sent: { sha256: string; sizeBytes: number },
+  ): { ok: boolean; error?: string; sha256?: string; sizeBytes?: number; readBack?: boolean } {
+    if (!ack.ok) return { ok: false, error: ack.error };
+    if (ack.sha256) {
+      if (ack.sha256.toLowerCase() !== sent.sha256.toLowerCase() || (ack.sizeBytes !== undefined && ack.sizeBytes !== sent.sizeBytes)) {
+        return { ok: false, error: `The receiver's read-back hash (${ack.sha256}) differs from the file sent (${sent.sha256}). Treat the file as not delivered.` };
+      }
+      return { ok: true, sha256: ack.sha256, sizeBytes: sent.sizeBytes, readBack: true };
+    }
+    return { ok: true, sha256: sent.sha256, sizeBytes: sent.sizeBytes, readBack: false };
   }
 
   public async sendBounded(

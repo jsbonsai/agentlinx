@@ -1774,7 +1774,7 @@ export default function (pi: ExtensionAPI) {
       try {
         const res = await linkNode!.sendFile(params.to, params.filePath);
         if (res.ok) {
-          return textResult(`File "${path.basename(params.filePath)}" transferred successfully to "${params.to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; the receiver verified it).`, { to: params.to, ok: true, sha256: res.sha256, sizeBytes: res.sizeBytes });
+          return textResult(`File "${path.basename(params.filePath)}" transferred successfully to "${params.to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; ${res.readBack ? "the receiver read it back from its own disk and the hash matches" : "the receiver is an older version and returned no read-back hash, so this is NOT a verified delivery"}).`, { to: params.to, ok: true, sha256: res.sha256, sizeBytes: res.sizeBytes, readBack: res.readBack === true });
         }
         return textResult(`File transfer failed: ${res.error}`);
       } catch (err: unknown) {

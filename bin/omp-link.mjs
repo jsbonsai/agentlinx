@@ -868,8 +868,8 @@ async function runDoctor(flags) {
       if (o.ignored) findings.push({ id: "option-invalid", severity: "warn", message: `${o.name}: ${o.ignored}; ${o.source === "default" ? "the default is in force" : `the ${o.source} value is in force`}`, fix: `Set ${o.env} (or options.${o.name} in link.json) to a valid value; see docs/options.md.` });
     }
     const by = Object.fromEntries(effective.map((o) => [o.name, o]));
-    if (by.filesViaMessage.value === true && by.inboxDir.value === "") {
-      findings.push({ id: "files-inbox-default", severity: "info", message: "file relay is on and files land in the state dir's inbox", fix: "Set inboxDir to where this seat's agent should look, e.g. options.inboxDir." });
+    if (by.fileSenders.value.length > 0 && by.inboxDir.value === "") {
+      findings.push({ id: "files-inbox-default", severity: "info", message: `this seat accepts files from ${by.fileSenders.value.length} named sender(s) and they land in the state dir's inbox`, fix: "Set inboxDir to where this seat's agent should look, e.g. options.inboxDir." });
     }
     if (by.presence.value === "off") {
       findings.push({ id: "presence-off", severity: "info", message: "presence is off: peers and the owner see this seat as unknown", fix: "Set presence to minimal or full to be visible." });

@@ -18,8 +18,8 @@ describe("REGRESSION WO-004: options and their precedence", () => {
   test("defaults are the safe ones", () => {
     loadConfigOptions(dir);
     const e = {};
-    const r = resolveOption("filesViaMessage", e);
-    assert.deepStrictEqual([r.value, r.source, r.env], [false, "default", "AGENTLINX_FILES_VIA_MESSAGE"]);
+    const r = resolveOption("fileSenders", e);
+    assert.deepStrictEqual([r.value, r.source, r.env], [[], "default", "AGENTLINX_FILE_SENDERS"]);
     assert.strictEqual(resolveOption("presence", e).value, "full");
   });
 
@@ -49,17 +49,18 @@ describe("REGRESSION WO-004: options and their precedence", () => {
   test("a missing or malformed config file contributes nothing", () => {
     fs.writeFileSync(path.join(dir, "link.json"), "{not json");
     assert.deepStrictEqual(loadConfigOptions(dir), {});
-    assert.strictEqual(resolveOption("filesViaMessage", {}).source, "default");
+    assert.strictEqual(resolveOption("fileSenders", {}).source, "default");
   });
 
   test("`config show --effective --json` names every option with its source", () => {
-    write({ filesViaMessage: true });
+    write({ fileSenders: ["abc"] });
     const out = JSON.parse(execFileSync(process.execPath, [path.join(REPO_ROOT, "bin", "omp-link.mjs"), "config", "show", "--effective", "--json"], {
       env: { ...process.env, OMP_DIR: dir, AGENTLINX_PRESENCE: "off" }, encoding: "utf8",
     }));
     const by = Object.fromEntries(out.options.map((o) => [o.name, o]));
     assert.deepStrictEqual(Object.keys(by).sort(), OPTIONS.map((o) => o.name).sort());
-    assert.deepStrictEqual([by.filesViaMessage.value, by.filesViaMessage.source], [true, "config"]);
+    assert.deepStrictEqual([by.fileSenders.value, by.fileSenders.source], [["abc"], "config"]);
+    assert.deepStrictEqual(resolveOption("fileSenders", { AGENTLINX_FILE_SENDERS: "a, b" }).value, ["a", "b"]);
     assert.deepStrictEqual([by.presence.value, by.presence.source], ["off", "env"]);
   });
 

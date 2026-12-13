@@ -9,14 +9,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export type OptionType = "bool" | "int" | "string" | "enum";
+export type OptionType = "bool" | "int" | "string" | "enum" | "list";
 export type OptionSource = "flag" | "env" | "config" | "default";
 
 export interface OptionSpec {
   /** The key in the config file's `options` object, and the name `config show` prints. */
   readonly name: string;
   readonly type: OptionType;
-  readonly default: boolean | number | string;
+  readonly default: boolean | number | string | string[];
   readonly env: string;
   /** The command-line flag, where one exists (no leading dashes). */
   readonly flag?: string;
@@ -28,12 +28,12 @@ export interface OptionSpec {
 
 export const OPTIONS: readonly OptionSpec[] = Object.freeze([
   {
-    name: "filesViaMessage", type: "bool", default: false, env: "AGENTLINX_FILES_VIA_MESSAGE",
-    doc: "Let a peer that holds `message` send a file (same grants and holds as a message). Set on the hub and on each receiving seat. Off: a file needs the receiver's own fileInbox grant.",
+    name: "fileSenders", type: "list", default: [], env: "AGENTLINX_FILE_SENDERS",
+    doc: "The receiving owner's explicit grant: device principals (comma-separated) whose files this seat accepts through the hub. Empty: only senders this seat paired with directly and granted `fileInbox`. The hub must also have granted the sender `fileInbox`. Never implied by `message`.",
   },
   {
     name: "fileMaxBytes", type: "int", default: 5 * 1024 * 1024, env: "AGENTLINX_FILE_MAX_BYTES", min: 1, max: 50 * 1024 * 1024,
-    doc: "Largest file a receiver accepts when filesViaMessage is on.",
+    doc: "Largest file this seat accepts from a sender in fileSenders (a directly paired sender keeps the 50 MB ceiling).",
   },
   {
     name: "inboxDir", type: "string", default: "", env: "AGENTLINX_INBOX_DIR",
@@ -92,7 +92,7 @@ export function loadConfigOptions(stateDir: string | undefined): Record<string, 
   return configValues;
 }
 
-function coerce(spec: OptionSpec, v: unknown): boolean | number | string | undefined {
+function coerce(spec: OptionSpec, v: unknown): boolean | number | string | string[] | undefined {
   switch (spec.type) {
     case "bool": {
       if (typeof v === "boolean") return v;
@@ -111,6 +111,12 @@ function coerce(spec: OptionSpec, v: unknown): boolean | number | string | undef
       const s = typeof v === "string" ? v.trim().toLowerCase() : "";
       return spec.values?.includes(s) ? s : undefined;
     }
+    case "list": {
+      const items = Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : null;
+      if (!items) return undefined;
+      const out = items.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean);
+      return items.every((x) => typeof x === "string") ? out : undefined;
+    }
     case "string": {
       if (typeof v !== "string") return undefined;
       const s = v.trim();
@@ -122,7 +128,7 @@ function coerce(spec: OptionSpec, v: unknown): boolean | number | string | undef
 
 export interface ResolvedOption {
   name: string;
-  value: boolean | number | string;
+  value: boolean | number | string | string[];
   source: OptionSource;
   env: string;
   flag?: string;
@@ -133,7 +139,7 @@ export interface ResolvedOption {
 export function resolveOption(name: string, env: NodeJS.ProcessEnv = process.env): ResolvedOption {
   const spec = BY_NAME.get(name);
   if (!spec) throw new Error(`unknown option "${name}"`);
-  const out = (value: boolean | number | string, source: OptionSource, ignored?: string): ResolvedOption => ({
+  const out = (value: boolean | number | string | string[], source: OptionSource, ignored?: string): ResolvedOption => ({
     name, value, source, env: spec.env, flag: spec.flag, ...(ignored ? { ignored } : {}),
   });
   let ignored: string | undefined;
@@ -151,10 +157,10 @@ export function resolveOption(name: string, env: NodeJS.ProcessEnv = process.env
   return out(spec.default, "default", ignored);
 }
 
-export function getOption<T extends boolean | number | string>(name: string): T {
+export function getOption<T extends boolean | number | string | string[]>(name: string): T {
   return resolveOption(name).value as T;
 }
 
-export function effectiveOptions(env: NodeJS.ProcessEnv = process.env): Array<ResolvedOption & { doc: string; default: boolean | number | string }> {
+export function effectiveOptions(env: NodeJS.ProcessEnv = process.env): Array<ResolvedOption & { doc: string; default: boolean | number | string | string[] }> {
   return OPTIONS.map((s) => ({ ...resolveOption(s.name, env), doc: s.doc, default: s.default }));
 }
