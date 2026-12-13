@@ -128,7 +128,12 @@ export class PresenceStore {
   private readonly records = new Map<string, PresenceRecord>();
   private readonly lastAccepted = new Map<string, number>();
 
-  constructor(private readonly staleMs: number) {}
+  private readonly staleMs: number;
+
+  // No parameter property: the CLI runs these sources under Node's type stripping, which refuses it.
+  constructor(staleMs: number) {
+    this.staleMs = staleMs;
+  }
 
   /** Keep a record; false when the publish was invalid or came too fast. */
   publish(record: PresenceRecord | null, now: number): boolean {

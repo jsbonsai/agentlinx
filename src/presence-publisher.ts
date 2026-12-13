@@ -25,8 +25,11 @@ export class PresencePublisher {
   private inFlight = false;
   private readonly minIntervalMs: number;
   private readonly now: () => number;
+  private readonly opts: PresencePublisherOptions;
 
-  constructor(private readonly opts: PresencePublisherOptions) {
+  // No parameter property: the CLI runs these sources under Node's type stripping, which refuses it.
+  constructor(opts: PresencePublisherOptions) {
+    this.opts = opts;
     this.current = { ...opts.base };
     this.minIntervalMs = opts.minIntervalMs ?? PRESENCE_MIN_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
