@@ -12,6 +12,7 @@
  *      identity or an explicit, compared verification code.
  */
 
+import { getOption, loadConfigOptions } from "./src/options.js";
 import {
   VERSION as PI_VERSION,
   type ExtensionAPI,
@@ -395,10 +396,11 @@ export default function (pi: ExtensionAPI) {
    * seats), =off sends nothing. AGENTLINX_PRESENCE_LAST_DONE=1 opts in to the first line of the
    * last DONE this agent sent; it is never sent otherwise.
    */
-  const presenceMode = (process.env.AGENTLINX_PRESENCE ?? "full").trim().toLowerCase();
+  try { loadConfigOptions(getOmpDir()); } catch { /* a hostile HOME must not take the extension down */ }
+  const presenceMode = getOption<string>("presence");
   const presenceLevel: PresenceLevel = presenceMode === "minimal" ? "minimal" : "full";
   const presenceOn = presenceMode !== "off";
-  const presenceSendsLastDone = /^(1|true|yes|on)$/i.test(process.env.AGENTLINX_PRESENCE_LAST_DONE ?? "");
+  const presenceSendsLastDone = getOption<boolean>("presenceLastDone");
   let presenceCtx: ExtensionContext | null = null;
   const presence: PresencePublisher | null = presenceOn
     ? new PresencePublisher({

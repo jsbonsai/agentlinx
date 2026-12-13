@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { getOption } from "./options.js";
 import { type DevicePermissions, savePairedDevice, getPairedDevice } from "./identity.js";
 import { type ApplicationMessage } from "./protocol-schema.js";
 import { type ConnectionContext } from "./connection-state.js";
@@ -71,7 +72,7 @@ export function isCorrelatedResponse(message: ApplicationMessage): boolean {
  * still quarantines, size-caps and hash-checks every transfer.
  */
 export function filesViaMessage(): boolean {
-  return process.env.AGENTLINX_FILES_VIA_MESSAGE === "1";
+  return getOption<boolean>("filesViaMessage");
 }
 
 export function requiredPermission(message: ApplicationMessage): RequiredCapability {

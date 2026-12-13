@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { loadConfigOptions } from "./options.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -690,6 +691,7 @@ export class LinkNode {
   constructor(options: LinkNodeOptions = {}) {
     this.customOmpDir = options.customOmpDir;
     this.identity = getOrCreateDeviceIdentity(this.customOmpDir);
+    loadConfigOptions(this.customOmpDir ?? safeGetOmpDir() ?? undefined);
     this.timings = getTimings(this.customOmpDir);
     // `?? `, not `||`: port 0 means "bind an ephemeral port", and startHub() writes the real
     // port back to this.port once listening.

@@ -129,6 +129,19 @@ function command(spec) {
  */
 export const COMMANDS = Object.freeze([
   command({
+    name: "config",
+    surface: "cli",
+    usage: "config show [--effective]",
+    summary: "Show every behavior option, its value and where the value came from",
+    details: [
+      "config show --effective      every option: value, source (flag, env, config, default), env name",
+      "Precedence: command-line flag > environment variable > `options` in link.json > default.",
+      "Set one in the config file with: {\"options\": {\"filesViaMessage\": true}}. Reference: docs/options.md.",
+    ],
+    maxArgs: 1,
+    flags: [flag("--effective", "boolean", "Accepted for clarity: config show always prints the effective values")],
+  }),
+  command({
     name: "status",
     surface: "both",
     usage: "status [name | --all] [--verbose]",

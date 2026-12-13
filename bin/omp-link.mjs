@@ -1802,6 +1802,27 @@ async function runDevicesGrant(flags, action, target, caps) {
   return EXIT.OK;
 }
 
+/** `config show [--effective]`: every behavior option, its value and the source that set it. */
+async function runConfig(flags, positionals) {
+  if (positionals[0] !== "show") {
+    console.error("Usage: omp-link config show [--effective]");
+    return EXIT.USAGE;
+  }
+  const { loadTypeScript } = await import("./ts-loader.mjs");
+  const options = await loadTypeScript(new URL("../src/options.ts", import.meta.url).href, "omp-link");
+  options.loadConfigOptions(resolveOmpDir());
+  const rows = options.effectiveOptions();
+  if (flags.json === true) {
+    emitJson({ schema: "agentlinx.config", schemaVersion: 1, ok: true, options: rows });
+    return EXIT.OK;
+  }
+  for (const r of rows) {
+    emit(`${plainLine(r.name, 24).padEnd(18)} ${String(r.value === "" ? "(unset)" : r.value).padEnd(10)} ${r.source.padEnd(8)} env ${r.env}`);
+    if (r.ignored) emit(`  ignored: ${plainLine(r.ignored, 120)}`);
+  }
+  return EXIT.OK;
+}
+
 /**
  * `devices rename <device> <new-name>`: the owner moves a paired device (and every agent it runs)
  * to another name. Goes through the hub's owner gate so the store, the live connections, the
@@ -3679,6 +3700,9 @@ if (head === "mcp" && argv[0] === "mcp") {
       break;
     case "status":
       code = flags.all === true || positionals[0] ? await runPresence(flags, positionals) : await runStatus(flags);
+      break;
+    case "config":
+      code = await runConfig(flags, positionals);
       break;
     case "receipts":
       code = await runReceipts(flags, positionals);

@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { getOption } from "./options.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getOmpDir } from "./identity.js";
@@ -111,15 +112,14 @@ export class TransferReceiver {
 
   /** Where quarantined files land: `AGENTLINX_INBOX_DIR` when set, else `<state dir>/inbox`. */
   private inboxBase(): string {
-    const configured = process.env.AGENTLINX_INBOX_DIR;
-    return configured && path.isAbsolute(configured) ? configured : path.join(this.ompDir, "inbox");
+    const configured = getOption<string>("inboxDir");
+    return configured ? configured : path.join(this.ompDir, "inbox");
   }
 
   /** The size ceiling for one file: 5 MB for transfers a `message` grant allows, else 50 MB. */
   private maxFileBytes(): number {
-    if (process.env.AGENTLINX_FILES_VIA_MESSAGE !== "1") return MAX_FILE_SIZE;
-    const configured = Number(process.env.AGENTLINX_FILE_MAX_BYTES);
-    return Number.isSafeInteger(configured) && configured >= 1 && configured <= MAX_FILE_SIZE ? configured : 5 * 1024 * 1024;
+    if (!getOption<boolean>("filesViaMessage")) return MAX_FILE_SIZE;
+    return getOption<number>("fileMaxBytes");
   }
 
   constructor(customOmpDir?: string) {
