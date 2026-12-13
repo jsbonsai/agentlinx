@@ -68,6 +68,12 @@ export interface ClientHelloMsg extends BaseMessage {
    * as a refusal.
    */
   receipts?: boolean;
+  /**
+   * The instance id this agent used before it restarted, sent only when that process is gone.
+   * The hub drops a live connection of this same device that still holds it, so the restarted
+   * agent takes its own name back instead of being suffixed `@<fp>` next to its stale self.
+   */
+  previousAgentInstanceId?: string;
 }
 
 export interface ServerHelloMsg extends BaseMessage {
@@ -489,6 +495,9 @@ export function parseWireMessage(
     const label = sanitizeAgentLabel(obj.agentLabel);
     if (label) obj.agentLabel = label;
     else delete obj.agentLabel;
+    if (typeof obj.previousAgentInstanceId !== "string" || obj.previousAgentInstanceId.length > 64) {
+      delete obj.previousAgentInstanceId;
+    }
   } else if (msgType === "server_hello") {
     if (!obj.roomId || typeof obj.roomId !== "string" || obj.roomId.length > 128) {
       return { ok: false, error: "server_hello missing valid roomId", closeCode: 4400 };

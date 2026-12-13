@@ -61,6 +61,7 @@ export type AuditEventType =
   | "display_name_collision"
   | "display_name_stored_kept"
   | "device_revoked"
+  | "device_renamed"
   | "outbound_state_dir_refused"
   | "permissions_updated"
   | "paired_store_reset"

@@ -1,0 +1,167 @@
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+import { LinkNode } from "../../src/link-node.js";
+import { DEFAULT_PERMISSIONS } from "../../src/identity.js";
+import { readAuditLogs, setCustomAuditLogPath, closeAuditLog } from "../../src/audit.js";
+import { classifyRefusal } from "../../src/presence.js";
+
+// WO-002 part B: names are labels the owner can move, counters belong to the seat, and a
+// restarted agent gets its own name back. Real TLS nodes, no mocks.
+//   1  a restart of the same agent replaces its stale connection: no `@fp` beside a ghost
+//   2  hold/stop counters follow the device, not the name
+//   3  the sender sees `held / thread-hold` and what releases it; release and resume are owner-only
+//   4  the swap: cto -> manager-b, then manager-a -> cto; the mobile's `to: cto` reaches the new owner
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function pollUntil(fn, ms = 6_000) {
+  const t = Date.now();
+  for (;;) { if (await fn()) return true; if (Date.now() - t > ms) return false; await sleep(25); }
+}
+const dirs = [];
+const mk = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); dirs.push(d); return d; };
+
+async function pair(hub, client) {
+  let req = null;
+  hub.onPairingRequested = (r) => { req = r; };
+  const out = await client.connectToHub(`wss://127.0.0.1:${hub.port}`);
+  assert.strictEqual(out.state, "pairing-required");
+  assert.ok(await pollUntil(() => !!req), "pairing request");
+  assert.ok(hub.approvePairing(req.id, DEFAULT_PERMISSIONS, out.sasCode));
+  assert.ok(await pollUntil(() => client.isAuthenticated), "authenticated");
+}
+const names = (hub) => hub.getConnectedTerminalsList().map((t) => t.name).sort();
+
+describe("REGRESSION WO-002: names, counters and rename", () => {
+  let hub, hubDir, cto, ctoV2, mobile;
+  const inbox = { cto: [], ctoV2: [], mobile: [] };
+  const dir = {};
+
+  before(async () => {
+    setCustomAuditLogPath(path.join(mk("wo2-log-"), "audit.log"));
+    hubDir = mk("wo2-hub-");
+    hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "wo2-hub", sessionId: "wo2", holdEvery: 3 });
+    await hub.startHub();
+    for (const n of ["cto", "ctoV2", "mobile"]) dir[n] = mk(`wo2-${n}-`);
+    cto = new LinkNode({ port: 0, customOmpDir: dir.cto, terminalName: "cto" });
+    ctoV2 = new LinkNode({ port: 0, customOmpDir: dir.ctoV2, terminalName: "manager-a" });
+    mobile = new LinkNode({ port: 0, customOmpDir: dir.mobile, terminalName: "mobile" });
+    cto.onMessage = (m) => inbox.cto.push(m);
+    ctoV2.onMessage = (m) => inbox.ctoV2.push(m);
+    mobile.onMessage = (m) => inbox.mobile.push(m);
+    for (const c of [cto, ctoV2, mobile]) await pair(hub, c);
+    assert.ok(await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "manager-a")));
+  });
+
+  after(async () => {
+    for (const n of [cto, ctoV2, mobile, hub]) { try { await n?.stop(); } catch {} }
+    closeAuditLog(); setCustomAuditLogPath(null);
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  test("1: a restarted agent replaces its stale connection and keeps its name", async () => {
+    // A second process of the same device and name, while the first is still connected, is a
+    // sibling and is suffixed (the old behaviour, and the control for the claim below).
+    const sib = new LinkNode({ port: 0, customOmpDir: dir.mobile, terminalName: "mobile" });
+    assert.strictEqual((await sib.connectToHub(`wss://127.0.0.1:${hub.port}`, hub.identity.fingerprint)).state, "authenticated");
+    assert.ok(names(hub).some((n) => /^mobile@/.test(n)), `a live sibling is suffixed: ${names(hub)}`);
+    await sib.stop();
+    assert.ok(await pollUntil(() => !names(hub).some((n) => /^mobile@/.test(n))));
+
+    // The restart: the recorded process of the old instance is gone, but the hub has not noticed.
+    const dead = spawnSync(process.execPath, ["-e", "0"]);
+    assert.ok(dead.pid > 0);
+    const file = path.join(dir.mobile, "instances.json");
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    const slot = Object.keys(rec).find((k) => k.startsWith("mobile|"));
+    rec[slot] = { id: mobile.agentInstanceId, pid: dead.pid };
+    fs.writeFileSync(file, JSON.stringify(rec));
+    const again = new LinkNode({ port: 0, customOmpDir: dir.mobile, terminalName: "mobile" });
+    assert.strictEqual((await again.connectToHub(`wss://127.0.0.1:${hub.port}`, hub.identity.fingerprint)).state, "authenticated");
+    assert.ok(await pollUntil(() => names(hub).filter((n) => n === "mobile").length === 1 && !names(hub).some((n) => /^mobile@/.test(n))), `got ${names(hub)}`);
+    assert.strictEqual(names(hub).filter((n) => /^mobile/.test(n)).length, 1, "exactly one mobile: the ghost is gone");
+    assert.ok(readAuditLogs(100_000).some((r) => r.type === "peer_connection_superseded" && r.peer === "mobile"));
+    // The old object is the ghost; the new one is the seat from here on.
+    mobile = again;
+    mobile.onMessage = (m) => inbox.mobile.push(m);
+    assert.ok(await pollUntil(() => names(hub).includes("cto")));
+  });
+
+  test("2+3: the sender sees held/thread-hold; counters belong to the seat; release is owner-only", async () => {
+    assert.strictEqual((await mobile.sendMessageDetailed("cto", "m1")).delivered, true);
+    assert.strictEqual((await mobile.sendMessageDetailed("cto", "m2")).delivered, true);
+    const third = await mobile.sendMessageDetailed("cto", "m3-held");
+    assert.strictEqual(third.delivered, false);
+    const c = classifyRefusal(String(third.reason));
+    assert.strictEqual(c.state, "held");
+    assert.strictEqual(c.reason, "thread-hold");
+    assert.match(c.releases, /agentlinx release/);
+    const held = hub.getHeldMessages();
+    assert.strictEqual(held.length, 1);
+    // A seat in the room cannot release or resume: the RPC is owner-only.
+    const res = await mobile.executeRemoteRpc(hub.identity.principalId, "thread_release", { id: held[0].id });
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(hub.getHeldMessages().length, 1);
+    // Control: a fourth message in the pair is refused too, with the second wording.
+    const fourth = await mobile.sendMessageDetailed("cto", "m4");
+    assert.strictEqual(classifyRefusal(String(fourth.reason)).reason, "thread-hold");
+  });
+
+  test("4: the swap: cto -> manager-b, manager-a -> cto; nothing is inherited, the held message stays with its seat", async () => {
+    const before = hub.getThreadCounters().find((t) => t.pair.includes("cto") && t.pair.includes("mobile"));
+    assert.ok(before && before.held === 1 && before.count >= 3);
+    const oldSeat = before.seats.find((s) => s.startsWith(cto.identity.principalId));
+    assert.ok(oldSeat, "the thread is keyed by the cto device's seat");
+
+    // Taking a name that is still held is refused: no merge, no suffix.
+    const blocked = hub.renameDevice("manager-a", "cto", "test");
+    assert.strictEqual(blocked.ok, false);
+    assert.match(blocked.error, /rename that one first/);
+    // Only the owner: a seat's RPC is refused.
+    assert.strictEqual((await mobile.executeRemoteRpc(hub.identity.principalId, "device_rename", { device: "cto", to: "x" })).ok, false);
+
+    assert.strictEqual(hub.renameDevice("cto", "manager-b", "test").ok, true);
+    assert.ok(await pollUntil(() => names(hub).includes("manager-b") && !names(hub).includes("cto")));
+    assert.strictEqual(hub.renameDevice("manager-a", "cto", "test").ok, true);
+    assert.ok(await pollUntil(() => names(hub).includes("cto") && !names(hub).includes("manager-a")), `${names(hub)}`);
+    assert.ok(
+      await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "cto" && t.principalId === ctoV2.identity.principalId)),
+      "the sender's roster learns who holds `cto` now",
+    );
+    assert.ok(readAuditLogs(100_000).filter((r) => r.type === "device_renamed" && r.by === "test").length >= 2);
+
+    // The thread moved with the device that earned it.
+    const old = hub.getThreadCounters().find((t) => t.seats.includes(oldSeat));
+    assert.deepStrictEqual(old.pair.includes("manager-b"), true);
+    assert.strictEqual(old.held, 1);
+
+    // The mobile's typed `to: cto` goes to the new owner, on a fresh thread: no hold, count 1.
+    const toNew = await mobile.sendMessageDetailed("cto", "for the new cto");
+    assert.strictEqual(toNew.delivered, true, JSON.stringify(toNew));
+    assert.ok(await pollUntil(() => inbox.ctoV2.some((m) => m.text === "for the new cto")));
+    assert.ok(!inbox.cto.some((m) => m.text === "for the new cto"), "the old seat must not receive it");
+    const fresh = hub.getThreadCounters().find((t) => !t.seats.includes(oldSeat) && t.pair.includes("cto") && t.pair.includes("mobile"));
+    assert.strictEqual(fresh.count, 1);
+    assert.strictEqual(fresh.held, 0);
+
+    // The old thread still holds its message and still answers to the old seat: the owner's
+    // release delivers it to manager-b (the Dev Mac), not to whoever has the name now.
+    const refused = await mobile.sendMessageDetailed("manager-b", "still held?");
+    assert.strictEqual(classifyRefusal(String(refused.reason)).reason, "thread-hold");
+    const id = hub.getHeldMessages()[0].id;
+    assert.strictEqual(hub.approveMessage(id, "test"), true);
+    assert.ok(await pollUntil(() => inbox.cto.some((m) => m.text === "m3-held")), "released to the seat that was addressed");
+    assert.ok(!inbox.ctoV2.some((m) => m.text === "m3-held"));
+  });
+
+  test("5: a name that is taken by another device is never silently reused", () => {
+    const r = hub.renameDevice("mobile", "cto", "test");
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(hub.renameDevice("nobody", "x", "test").ok, false);
+    assert.strictEqual(hub.renameDevice("mobile", "bad‮name", "test").ok, false);
+  });
+});

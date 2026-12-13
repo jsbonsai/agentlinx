@@ -503,6 +503,7 @@ and `unknown` in the agent — read the raw line.
 | Kill all exec elevation now, keep pairings | `/link revoke` | `revokeAllGrants("Manual revoke all")` → `Revoked N active command grant(s). Paired devices are unchanged.` |
 | Remove one device entirely | `/link revoke <device>` | Its grants revoked, record deleted, live socket closed `4403 Device pairing revoked`, audits `device_revoked` |
 | Narrow a device without unpairing | `/link devices deny <device> content,diff,file` | Merges those capabilities off, live |
+| Move a device (and its agents) to another name | `agentlinx devices rename <device> <new-name>` on the hub's machine | Owner gate, audited `device_renamed`; refuses a name another device or live agent holds, so a swap is two renames in order. Hold/stop counters follow the device, so the new holder of an old name inherits nothing |
 | Unpair a device | `/link devices remove <device>` | `revokeDevice` — which **does** touch grants: it calls `revokeGrantsForPrincipal` before closing the socket, so the caller never has to remember the second half |
 | Cut this terminal off the mesh | `/link off` | `stop()` + `revokeAllGrants("Link deactivated")` |
 | Stop hosting for everyone | `/link end --yes` | Every peer dropped |

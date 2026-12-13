@@ -112,6 +112,7 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
         case "invite_create":
         case "device_revoke":
         case "device_permissions":
+        case "device_rename":
           return "execRequest";
         case "message_send":
           return "message";

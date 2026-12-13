@@ -23,6 +23,18 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   reported by the addressee at its next turn start, `held` carries a reason and what releases it
   (wake budget, owner hold, owner stop), and only the addressee can report either.
 
+- **`agentlinx devices rename <device> <new-name>`** (owner only, audited). Moves a paired device and
+  its live agents to another name without a restart and refreshes every roster. A name another
+  device or connected agent holds is refused, so swapping two names is two renames in order.
+  Hold (every N-th message) and stop (50) counters are now kept per device and agent label, not
+  per name: a rename carries a thread's counters and any held message with the device, and the
+  next holder of the old name starts at zero. A reconnecting agent still keeps its counters.
+- **A restarted agent takes its own name back.** The agent records its instance and process id in
+  its state dir and a restart tells the hub which instance it replaces (`previousAgentInstanceId`,
+  sent only when that process is gone). The hub drops the stale connection and no longer assigns
+  `name@<fp>` next to a ghost of the same agent. A live sibling terminal is untouched and is
+  suffixed as before.
+
 ### Fixed
 
 - **omp/Pi members rejoin a hub on another machine by themselves.** When the hub of a room on

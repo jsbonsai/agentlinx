@@ -26,6 +26,8 @@ export interface ConnectionContext {
   agentInstanceId?: string;
   /** Set from client_hello: this client wants a positive "delivered" receipt for its sends. */
   wantsReceipts?: boolean;
+  /** Set from client_hello: the label this agent runs under on its device (see scopedAgentName). */
+  agentLabel?: string;
   displayName: string;
   workspaceLabel?: string;
   permissions?: DevicePermissions;

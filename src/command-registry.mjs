@@ -342,13 +342,16 @@ export const COMMANDS = Object.freeze([
   command({
     name: "devices",
     surface: "both",
-    usage: "devices [list|show|allow|deny|workspace|remove]",
+    usage: "devices [list|show|allow|deny|rename|workspace|remove]",
     summary: "Inspect and edit paired device trust",
     details: [
       "devices                      list paired devices",
       "devices show <device>        full record for one device",
       "devices allow <device> <p1,p2>   add permissions (read = metadata,content,diff; files)",
       "devices deny <device> <p1,p2>    remove permissions",
+      "devices rename <device> <new-name>  move a device (and its agents) to another name; owner only,",
+      "                             audited. A name another device holds is refused: free it first.",
+      "                             Hold/stop counters follow the device, not the name.",
       "From a terminal, allow and deny reach a running hub through the owner gate, or edit this",
       "machine's own trust store when no hub runs here (a machine that only joined a room).",
       "devices workspace <device> <w1,w2>  scope a device to workspaces",

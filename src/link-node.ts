@@ -214,6 +214,13 @@ export interface TerminalDescriptor {
  */
 export interface ThreadCounters {
   pair: [string, string];
+  /**
+   * What the counters are keyed by: the two seats (device principal + agent instance), not the
+   * names. A name is a label the owner can move (`devices rename`), so a thread must never follow
+   * it to a different agent. `seats[i]` is the seat whose current name is `pair[i]`.
+   */
+  key: string;
+  seats: [string, string];
   count: number;
   sinceOwner: number;
   lastAt: number;
@@ -229,6 +236,8 @@ export interface ThreadCounters {
 interface HeldMessage {
   id: string;
   pair: [string, string];
+  /** The thread's seat key at hold time: a rename between hold and release must not lose it. */
+  threadKey: string;
   msg: ApplicationMessage;
   senderSocket: any;
   senderCtx: ConnectionContext;
@@ -1622,12 +1631,19 @@ export class LinkNode {
     // the hub must be able to tell them apart for routing, grants and the roster.
     ctx.agentInstanceId = msg.agentInstanceId;
     ctx.wantsReceipts = msg.receipts === true;
+    ctx.agentLabel = sanitizeAgentLabel(msg.agentLabel) ?? undefined;
     ctx.workspaceLabel = msg.cwd ? path.basename(msg.cwd) : undefined;
 
     // Before anything is admitted or renamed: if this exact agent already holds a connection
     // here, that one is stale by definition — this hello arrived on a new TLS session from the
     // same terminal. Dropping it first keeps the roster and the display-name check honest.
     this.evictSupersededInstance(socket, peerCert.principalId, msg.agentInstanceId);
+    // A restarted agent says which instance it was. Same device key, so the same trust domain:
+    // the stale connection still holding that instance (half-open, not yet swept) is dropped
+    // now, and the newcomer takes its own name back rather than `name@<fp>` beside a ghost.
+    if (msg.previousAgentInstanceId && msg.previousAgentInstanceId !== msg.agentInstanceId) {
+      this.evictSupersededInstance(socket, peerCert.principalId, msg.previousAgentInstanceId);
+    }
 
     // A display name is a routing key, so it must not be peer-asserted for a device we already
     // know. For a paired device the authoritative name is the one stored locally when the
@@ -2194,7 +2210,7 @@ export class LinkNode {
   public approveMessage(id: string, by: string = "local"): boolean {
     const held = this.heldMessages.get(id);
     if (!held) return false;
-    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    const thread = this.threads.get(held.threadKey) ?? null;
     if (!thread) return false; // held pair is never evicted; unreachable
     clearTimeout(held.timer);
     this.heldMessages.delete(id);
@@ -2252,7 +2268,7 @@ export class LinkNode {
   public denyMessage(id: string, by: string = "local"): boolean {
     const held = this.heldMessages.get(id);
     if (!held) return false;
-    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    const thread = this.threads.get(held.threadKey) ?? null;
     if (!thread) return false; // held pair is never evicted; unreachable
     clearTimeout(held.timer);
     this.heldMessages.delete(id);
@@ -2301,15 +2317,14 @@ export class LinkNode {
    * saying "go on". A held message left in the pair is released with `approveMessage`.
    */
   public resumeThread(a: string, b: string, by: string = "local"): boolean {
-    const [pa, pb] = pairKey(a, b);
-    const thread = this.threads.get(`${pa}\n${pb}`);
+    const thread = this.findThread(a, b);
     if (!thread) return false;
     thread.stopped = null;
     thread.stoppedAt = null;
     thread.sinceOwner = 0;
     if (thread.held > 0) {
       for (const held of this.heldMessages.values()) {
-        if (held.pair[0] === pa && held.pair[1] === pb) {
+        if (held.threadKey === thread.key) {
           this.approveMessage(held.id, by);
           break;
         }
@@ -2331,7 +2346,7 @@ export class LinkNode {
     const held = this.heldMessages.get(id);
     if (!held) return;
     this.heldMessages.delete(id);
-    const thread = this.threadFor(held.pair[0], held.pair[1]);
+    const thread = this.threads.get(held.threadKey) ?? null;
     if (!thread) return; // held pair is never evicted; unreachable
     thread.held = 0;
     this.journalThreadMessage(held.msg, "denied", "expired");
@@ -2585,6 +2600,7 @@ export class LinkNode {
       this.heldMessages.set(msg.id, {
         id: msg.id,
         pair,
+        threadKey: thread.key,
         msg,
         senderSocket,
         senderCtx,
@@ -2697,12 +2713,165 @@ export class LinkNode {
     }
   }
 
-  /** Get-or-create the counters for an unordered pair of names, enforcing MAX_THREADS. */
+  /**
+   * Owner decision: give a paired device another name. The device's stored name is the root of
+   * every name its agents carry (`<device>` or `<device>.<label>`), so this changes the record,
+   * re-derives the name of every live connection of that device, republishes the roster and
+   * audits the change. It refuses a name any other device or live connection already holds, so
+   * a swap is two renames in order (free the name, then take it); nothing is ever merged or
+   * suffixed. Counters follow the seat, not the name (`threadFor`), so the new holder of an old
+   * name inherits nothing.
+   */
+  public renameDevice(
+    target: string,
+    newName: string,
+    by: string = "local",
+  ): { ok: true; result: { principalId: string; from: string; to: string } } | { ok: false; error: string } {
+    if (this.role !== "hub") return { ok: false, error: "only the hub renames devices" };
+    const device = getPairedDevice(target, this.customOmpDir);
+    if (!device) return { ok: false, error: `no paired device "${sanitizePeerText(target)}"` };
+    const clean = sanitizeDisplayName(newName);
+    if (!clean || clean !== newName.trim()) {
+      return { ok: false, error: "that name is not allowed: no control or invisible characters, 1 to 64 characters" };
+    }
+    const norm = (x: string) => x.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
+    const wanted = norm(clean);
+    if (norm(device.deviceName) === wanted && device.deviceName === clean) {
+      return { ok: false, error: `"${sanitizePeerText(clean)}" is already this device's name` };
+    }
+    if (norm(this.terminalName) === wanted) return { ok: false, error: `"${sanitizePeerText(clean)}" is the hub's own name` };
+    for (const other of loadPairedDevices(this.customOmpDir).values()) {
+      if (other.fingerprint === device.fingerprint) continue;
+      const o = norm(other.deviceName);
+      if (o === wanted || wanted.startsWith(`${o}.`) || o.startsWith(`${wanted}.`)) {
+        return { ok: false, error: `"${sanitizePeerText(clean)}" belongs to the paired device "${sanitizePeerText(other.deviceName)}"; rename that one first` };
+      }
+    }
+    for (const c of this.hubConnections.values()) {
+      if (c.phase !== "authenticated" || c.principalId === device.principalId) continue;
+      if (norm(c.displayName) === wanted) {
+        return { ok: false, error: `"${sanitizePeerText(clean)}" is held by a connected agent; rename that one first` };
+      }
+    }
+    const from = device.deviceName;
+    savePairedDevice({ ...device, deviceName: clean }, this.customOmpDir);
+    for (const c of this.hubConnections.values()) {
+      if (c.phase !== "authenticated" || c.principalId !== device.principalId) continue;
+      const before = c.displayName;
+      c.displayName = this.scopedAgentName(clean, c.agentLabel);
+      const seat = this.seatKey(c);
+      for (const t of this.threads.values()) {
+        for (let i = 0; i < 2; i++) if (t.seats[i] === seat) t.pair[i] = c.displayName;
+      }
+      appendAuditLog({
+        type: "device_renamed",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        principalId: device.principalId,
+        agentInstanceId: c.agentInstanceId,
+        from: before,
+        to: c.displayName,
+        by,
+      });
+    }
+    appendAuditLog({
+      type: "device_renamed",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      principalId: device.principalId,
+      from,
+      to: clean,
+      by,
+    });
+    this.broadcastTerminalList();
+    return { ok: true, result: { principalId: device.principalId, from, to: clean } };
+  }
+
+  /**
+   * The instance this agent ran as before it last restarted, but only when that process is gone
+   * (a live one is a sibling terminal, and claiming its instance would evict it). Written under
+   * the agent's own name and label, so siblings of one state dir do not read each other's.
+   */
+  private previousInstanceClaim(): { previousAgentInstanceId?: string } {
+    const file = path.join(this.customOmpDir ?? getOmpDir(), "instances.json");
+    const slot = `${this.terminalName}|${this.agentLabel ?? ""}`;
+    let previous: string | undefined;
+    let all: Record<string, { id: string; pid: number }> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") all = parsed;
+      const rec = all[slot];
+      if (rec && typeof rec.id === "string" && Number.isInteger(rec.pid) && rec.id !== this.agentInstanceId) {
+        let alive = true;
+        try { process.kill(rec.pid, 0); } catch (e) { alive = (e as NodeJS.ErrnoException).code === "EPERM"; }
+        if (!alive) previous = rec.id;
+      }
+    } catch {
+      // No record, or an unreadable one: no claim, which is the old behaviour.
+    }
+    try {
+      all[slot] = { id: this.agentInstanceId, pid: process.pid };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch {
+      // Best effort: a state dir we cannot write only loses the restart shortcut.
+    }
+    return previous ? { previousAgentInstanceId: previous } : {};
+  }
+
+  /**
+   * The seat a name points at right now: `<device principal>#<agent instance>` of the live
+   * connection that holds it (the hub's own terminal included). A name nobody holds has no seat;
+   * it keys as `name:<name>` so a thread with a departed peer can still be found by its names.
+   */
+  private seatOf(name: string): string {
+    const norm = (x: string) => x.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
+    const wanted = norm(name);
+    if (norm(this.terminalName) === wanted) return `${this.identity.principalId}#hub`;
+    for (const c of this.hubConnections.values()) {
+      if (c.phase === "authenticated" && c.principalId && norm(c.displayName) === wanted) return this.seatKey(c);
+    }
+    return `name:${wanted}`;
+  }
+
+  /**
+   * One agent's identity for counting. A device's principal is stable across restarts (a
+   * reconnecting agent keeps its counts), the label tells two agents of one device apart. The
+   * hub's own device is the exception: its sibling terminals are many different agents with one
+   * key, so they are told apart by instance, and the hub terminal's voice (the owner's word)
+   * is its own seat.
+   */
+  private seatKey(c: ConnectionContext): string {
+    const p = c.principalId ?? "";
+    if (p === this.identity.principalId) return `${p}#${c.agentInstanceId ?? ""}`;
+    return `${p}#${c.agentLabel ?? ""}`;
+  }
+
+  /** The thread between two names, by their current seats; falls back to the names last used. */
+  private findThread(a: string, b: string): ThreadCounters | null {
+    const sa = this.seatOf(a);
+    const sb = this.seatOf(b);
+    const direct = this.threads.get([sa, sb].sort().join("\n"));
+    if (direct) return direct;
+    const [pa, pb] = pairKey(a, b);
+    for (const t of this.threads.values()) if (t.pair[0] === pa && t.pair[1] === pb) return t;
+    return null;
+  }
+
+  /** Get-or-create the counters for an unordered pair of seats, enforcing MAX_THREADS. */
   private threadFor(a: string, b: string): ThreadCounters | null {
     const [pa, pb] = pairKey(a, b);
-    const key = `${pa}\n${pb}`;
+    const seatA = this.seatOf(pa);
+    const seatB = this.seatOf(pb);
+    const key = [seatA, seatB].sort().join("\n");
     let t = this.threads.get(key);
-    if (t) return t;
+    if (t) {
+      t.pair = [pa, pb];
+      t.seats = [seatA, seatB];
+      return t;
+    }
     if (this.threads.size >= MAX_THREADS) {
       // Names accumulate over a hub's lifetime, so evict the least-recently-touched pair. A
       // pair with a held message or a stopped thread is never evicted: the owner's decision
@@ -2732,7 +2901,7 @@ export class LinkNode {
       if (oldestKey !== null) this.threads.delete(oldestKey);
       else return null;
     }
-    t = { pair: [pa, pb], count: 0, sinceOwner: 0, lastAt: Date.now(), held: 0, stopped: null, stoppedAt: null };
+    t = { pair: [pa, pb], key, seats: [seatA, seatB], count: 0, sinceOwner: 0, lastAt: Date.now(), held: 0, stopped: null, stoppedAt: null };
     this.threads.set(key, t);
     return t;
   }
@@ -2769,7 +2938,7 @@ export class LinkNode {
     const from = msg.from || this.terminalName;
     const to = msg.to || this.terminalName;
     const [pa, pb] = pairKey(from, to);
-    const t = this.threads.get(`${pa}\n${pb}`);
+    const t = this.findThread(from, to);
     this.threadJournal.append({
       ts: msg.ts ?? Date.now(),
       pair: t ? t.pair : [pa, pb],
@@ -3376,6 +3545,7 @@ export class LinkNode {
         || req.action === "pairing_deny"
         || req.action === "device_revoke"
         || req.action === "device_permissions"
+        || req.action === "device_rename"
         || req.action === "message_send";
       if (ownerAction) {
         const ownerOnly = this.role === "hub"
@@ -3578,6 +3748,18 @@ export class LinkNode {
             return;
           }
 
+          if (req.action === "device_rename") {
+            const device = typeof req.params?.device === "string" ? req.params.device.trim() : "";
+            const to = typeof req.params?.to === "string" ? req.params.to : "";
+            if (!device || device.length > 256 || !to || to.length > 128) {
+              sendRes(false, undefined, "device_rename params: {device, to}");
+              return;
+            }
+            const out = this.renameDevice(device, to, callerAgentInstanceId || "local");
+            if (out.ok) sendRes(true, out.result);
+            else sendRes(false, undefined, out.error);
+            return;
+          }
           if (req.action === "device_permissions") {
             // The terminal form of `/link devices allow|deny`. Same owner gate as revocation;
             // `updatePeerPermissions` writes the store under its lock, updates every live
@@ -4042,6 +4224,7 @@ export class LinkNode {
           cwd: process.cwd(),
           ...(this.agentLabel ? { agentLabel: this.agentLabel } : {}),
           receipts: true,
+          ...this.previousInstanceClaim(),
         };
 
         this.helloCarriedInviteSecret = !!inviteSecret;

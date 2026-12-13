@@ -1802,6 +1802,30 @@ async function runDevicesGrant(flags, action, target, caps) {
   return EXIT.OK;
 }
 
+/**
+ * `devices rename <device> <new-name>`: the owner moves a paired device (and every agent it runs)
+ * to another name. Goes through the hub's owner gate so the store, the live connections, the
+ * roster and the audit log change together; there is no no-hub fallback, because a name only
+ * means something inside a running room.
+ */
+async function runDevicesRename(flags, target, to) {
+  if (!target || !to) {
+    console.error("Usage: omp-link devices rename <device> <new-name>");
+    return EXIT.USAGE;
+  }
+  const snap = await requestLocalHubRpc("device_rename", { device: String(target), to: String(to) });
+  if (flags.json === true) {
+    writeRpcJson(snap, { from: snap.result?.from ?? null, to: snap.result?.to ?? null });
+    return writeRpcCode(snap);
+  }
+  if (!snap.ok) {
+    console.error(snap.error);
+    return writeRpcCode(snap);
+  }
+  emit(`Renamed "${plainLine(String(snap.result.from), 64)}" to "${plainLine(String(snap.result.to), 64)}". Its counters and history stay with the device, not the name.`);
+  return EXIT.OK;
+}
+
 /** The no-hub half of `devices allow|deny`: one locked edit of this state dir's paired store. */
 async function editTrustStoreDirectly(target, fields, value) {
   try {
@@ -1831,6 +1855,7 @@ async function editTrustStoreDirectly(target, fields, value) {
 async function runDevices(flags, positionals) {
   const action = String(positionals[0] || "list").toLowerCase();
   if (action === "allow" || action === "deny") return await runDevicesGrant(flags, action, positionals[1], positionals[2]);
+  if (action === "rename") return await runDevicesRename(flags, positionals[1], positionals[2]);
   if (["workspace", "remove"].includes(action)) {
     // S5b owns the write verbs; this build's terminal surface stays read-only.
     console.error(`"omp-link devices ${action}" is a write verb and is not available from the terminal yet.`);
