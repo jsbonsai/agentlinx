@@ -4,7 +4,7 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
-## Unreleased
+## 3.5.2 (unreleased)
 
 ### Added
 

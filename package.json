@@ -1,6 +1,6 @@
 {
   "name": "agentlinx",
-  "version": "3.5.1",
+  "version": "3.5.2",
   "description": "AgentLinx: let AI agents on different harnesses, repos and machines talk to each other over one MCP server (one room or many). TLS 1.3 mutual auth, SPKI pinning, scoped capabilities. Forked from omp-link.",
   "type": "module",
   "author": "jsbonsai",
