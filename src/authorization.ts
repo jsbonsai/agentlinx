@@ -63,6 +63,17 @@ export function isCorrelatedResponse(message: ApplicationMessage): boolean {
   return CORRELATED_RESPONSE_TYPES[message.type] === true;
 }
 
+/**
+ * Opt-in for hosts whose seats are unprivileged (`message` only): `AGENTLINX_FILES_VIA_MESSAGE=1`
+ * on the hub and on the receiving seat lets a peer that holds `message` send a file, which then
+ * obeys the same grants and holds as a message. Off by default: without it a file needs the
+ * receiver's own `fileInbox` grant, as before. It never widens exec or reads, and the receiver
+ * still quarantines, size-caps and hash-checks every transfer.
+ */
+export function filesViaMessage(): boolean {
+  return process.env.AGENTLINX_FILES_VIA_MESSAGE === "1";
+}
+
 export function requiredPermission(message: ApplicationMessage): RequiredCapability {
   if (isCorrelatedResponse(message)) return "correlated";
 
@@ -74,7 +85,7 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
       return "compact";
     case "file_offer":
     case "file_chunk":
-      return "fileInbox";
+      return filesViaMessage() ? "message" : "fileInbox";
     case "rpc_request": {
       switch (message.action) {
         case "exec":

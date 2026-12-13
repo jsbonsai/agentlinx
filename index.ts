@@ -1718,7 +1718,7 @@ export default function (pi: ExtensionAPI) {
       try {
         const res = await linkNode!.sendFile(params.to, params.filePath);
         if (res.ok) {
-          return textResult(`File "${path.basename(params.filePath)}" transferred successfully to "${params.to}".`);
+          return textResult(`File "${path.basename(params.filePath)}" transferred successfully to "${params.to}" (${res.sizeBytes} bytes, sha256 ${res.sha256}; the receiver verified it).`, { to: params.to, ok: true, sha256: res.sha256, sizeBytes: res.sizeBytes });
         }
         return textResult(`File transfer failed: ${res.error}`);
       } catch (err: unknown) {

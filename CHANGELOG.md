@@ -35,6 +35,15 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   `name@<fp>` next to a ghost of the same agent. A live sibling terminal is untouched and is
   suffixed as before.
 
+- **Files between unprivileged seats, relayed by the hub.** Set `AGENTLINX_FILES_VIA_MESSAGE=1` on
+  the hub and on each receiving seat: a peer that holds `message` can then `link_send_file`, and a
+  file obeys the same grants and holds as a message (the receiver's own `fileInbox` grant is not
+  needed). Opt-in and off by default. The receiver still quarantines and hash-checks every file;
+  the cap is `AGENTLINX_FILE_MAX_BYTES` (default 5 MB in this mode) and the landing directory is
+  `AGENTLINX_INBOX_DIR` (default `<state dir>/inbox`). The sender's result now carries the file's
+  size and sha256, which the receiver verified. The payload is always read from the file; there is
+  no hand-typed chunk input. Test: `tests/regression/file-relay-between-seats.test.mjs`.
+
 ### Fixed
 
 - **omp/Pi members rejoin a hub on another machine by themselves.** When the hub of a room on

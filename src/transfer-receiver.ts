@@ -109,6 +109,19 @@ export class TransferReceiver {
   /** `<pid>-<rand>`, stamped into every staging directory this instance creates. */
   private readonly stagingOwner = `${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
 
+  /** Where quarantined files land: `AGENTLINX_INBOX_DIR` when set, else `<state dir>/inbox`. */
+  private inboxBase(): string {
+    const configured = process.env.AGENTLINX_INBOX_DIR;
+    return configured && path.isAbsolute(configured) ? configured : path.join(this.ompDir, "inbox");
+  }
+
+  /** The size ceiling for one file: 5 MB for transfers a `message` grant allows, else 50 MB. */
+  private maxFileBytes(): number {
+    if (process.env.AGENTLINX_FILES_VIA_MESSAGE !== "1") return MAX_FILE_SIZE;
+    const configured = Number(process.env.AGENTLINX_FILE_MAX_BYTES);
+    return Number.isSafeInteger(configured) && configured >= 1 && configured <= MAX_FILE_SIZE ? configured : 5 * 1024 * 1024;
+  }
+
   constructor(customOmpDir?: string) {
     this.ompDir = customOmpDir || getOmpDir();
     // Before the sweep: `cleanupOrphanedParts` is held to the configured absolute deadline.
@@ -133,7 +146,7 @@ export class TransferReceiver {
       return this.cachedDiskUsage;
     }
 
-    const inboxRoot = path.join(this.ompDir, "inbox");
+    const inboxRoot = this.inboxBase();
     if (!fs.existsSync(inboxRoot)) {
       this.cachedDiskUsage = 0;
       this.lastDiskScan = now;
@@ -198,7 +211,7 @@ export class TransferReceiver {
    * `cleanupOrphanedParts`, and staging directories owned by a live process are skipped entirely.
    */
   public purgeQuarantineOlderThan(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
-    const inboxRoot = path.join(this.ompDir, "inbox");
+    const inboxRoot = this.inboxBase();
     if (!fs.existsSync(inboxRoot)) return 0;
     let purgedCount = 0;
     const now = Date.now();
@@ -227,7 +240,7 @@ export class TransferReceiver {
    * must survive another terminal starting up.
    */
   public cleanupOrphanedParts(): void {
-    const inboxRoot = path.join(this.ompDir, "inbox");
+    const inboxRoot = this.inboxBase();
     if (!fs.existsSync(inboxRoot)) return;
     const now = Date.now();
 
@@ -271,9 +284,9 @@ export class TransferReceiver {
     if (
       !Number.isSafeInteger(offer.sizeBytes) ||
       offer.sizeBytes < 1 ||
-      offer.sizeBytes > MAX_FILE_SIZE
+      offer.sizeBytes > this.maxFileBytes()
     ) {
-      return { ok: false, error: `Invalid sizeBytes: must be integer between 1 and ${MAX_FILE_SIZE}` };
+      return { ok: false, error: `Invalid sizeBytes: must be integer between 1 and ${this.maxFileBytes()}` };
     }
 
     // Quarantine quota: bytes already on disk plus bytes reserved by in-flight offers. The disk
@@ -311,7 +324,7 @@ export class TransferReceiver {
     let quarantineDir: string;
     try {
       const safeWorkspace = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const inboxRoot = path.join(this.ompDir, "inbox", safeWorkspace);
+      const inboxRoot = path.join(this.inboxBase(), safeWorkspace);
       fs.mkdirSync(inboxRoot, { recursive: true, mode: 0o700 });
       quarantineDir = fs.mkdtempSync(path.join(inboxRoot, `rx-${this.stagingOwner}-`));
     } catch (err) {

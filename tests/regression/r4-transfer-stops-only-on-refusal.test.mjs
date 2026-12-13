@@ -93,7 +93,7 @@ describe("REGRESSION r4 T2: a transfer stops only when the receiver refused or i
     const started = Date.now();
     const res = await sender.sendFile("r4-slow-hub", file);
     assert.ok(Date.now() - started > 1000, "test setup: the stream must outlast fileAckTimeoutMs");
-    assert.deepStrictEqual(res, { ok: true, error: undefined }, "the receiver accepted it, so the sender says so");
+    assert.deepStrictEqual({ ok: res.ok, error: res.error }, { ok: true, error: undefined }, "the receiver accepted it, so the sender says so");
     assert.strictEqual(counter.chunks, 40, "every chunk is sent");
     assert.strictEqual(received().length - before, 1, "and the receiver has the file");
   });
@@ -130,7 +130,7 @@ describe("REGRESSION r4 T2: a transfer stops only when the receiver refused or i
     await x2.stop();
 
     const res = await pending;
-    assert.deepStrictEqual(res, { ok: true, error: undefined },
+    assert.deepStrictEqual({ ok: res.ok, error: res.error }, { ok: true, error: undefined },
       `a transfer to ${x1Ctx.displayName} must not fail because ${x2Ctx.displayName} left: ${JSON.stringify(res)}`);
     assert.strictEqual(counter.chunks, 40);
     await sleep(300);

@@ -108,6 +108,7 @@ import {
 
 import {
   isActionPermitted,
+  filesViaMessage,
   isCorrelatedResponse,
   bindMessageOrigin,
   checkAndConsumeExecGrant,
@@ -4744,6 +4745,10 @@ export class LinkNode {
    * audited against the origin, not against the hub that carried it.
    */
   private authorizeRelayedRequest(msg: ApplicationMessage, ctx: ConnectionContext): boolean {
+    // With AGENTLINX_FILES_VIA_MESSAGE a file is authorized exactly like a message: by what this
+    // machine granted the hub that carries it (already checked at the gate), not by a record of
+    // an origin it has never met. Seats of one room are strangers to each other by design.
+    if (filesViaMessage() && (msg.type === "file_offer" || msg.type === "file_chunk")) return true;
     const caller = this.resolveRelayedCaller(msg);
     const permCheck = isActionPermitted(caller.permissions, msg);
     if (caller.placeable && permCheck.permitted) return true;
@@ -5250,7 +5255,7 @@ export class LinkNode {
     });
   }
 
-  public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string }> {
+  public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string; sha256?: string; sizeBytes?: number }> {
     // The state root is deliberately NOT an allowed outbound source. It holds
     // `paired-devices.json` (every device's principal, SPKI, X.509 certificate, permission set
     // and last address), `audit.log` (every grant, exec command and denial) and `link.json`
@@ -5429,7 +5434,7 @@ export class LinkNode {
         clearTimeout(pending.timeout);
         this.pendingFileAcks.delete(transferId);
       }
-      if (settled.ack) return { ok: settled.ack.ok, error: settled.ack.error };
+      if (settled.ack) return { ok: settled.ack.ok, error: settled.ack.error, ...(settled.ack.ok ? { sha256: hashInfo.sha256, sizeBytes: hashInfo.sizeBytes } : {}) };
       return { ok: false, error: settled.error ?? (err instanceof Error ? err.message : String(err)) };
     }
 
@@ -5444,7 +5449,7 @@ export class LinkNode {
       }, this.timings.fileAckTimeoutMs);
     }
     const finalAck = await ackPromise;
-    return { ok: finalAck.ok, error: finalAck.error };
+    return { ok: finalAck.ok, error: finalAck.error, ...(finalAck.ok ? { sha256: hashInfo.sha256, sizeBytes: hashInfo.sizeBytes } : {}) };
   }
 
   public async sendBounded(
