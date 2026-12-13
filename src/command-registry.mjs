@@ -138,16 +138,18 @@ export const COMMANDS = Object.freeze([
   command({
     name: "log",
     surface: "cli",
-    usage: "log [--pair A B] [--since T] [--type X] [--limit N]",
+    usage: "log [--pair A B] [--id MESSAGE-ID] [--since T] [--type X] [--limit N]",
     summary: "Query this machine's audit.log (read-only; it is never rotated or edited)",
     details: [
       "log --pair A B              records naming both A and B (a thread, a hold, a denial, a rename)",
+      "log --id <message-id>       one message's whole path: sent, held, released, delivered",
       "log --since 2h              ISO time or a relative age: 90s, 15m, 2h, 7d",
       "log --type message_held     one record type; --limit N keeps the newest N (default 200)",
       "audit.log is the ground truth: this command only reads it.",
     ],
     flags: [
       flag("--pair", "value", "Both names, as A,B", "A,B"),
+      flag("--id", "value", "One message id (also follows a released hold's new id)", "MESSAGE_ID"),
       flag("--since", "value", "ISO time or relative age (90s, 15m, 2h, 7d)", "T"),
       flag("--type", "value", "Only this record type", "type"),
       flag("--limit", "value", "Newest N records (default 200)", "N"),
@@ -389,6 +391,8 @@ export const COMMANDS = Object.freeze([
       "devices deny <device> <p1,p2>    remove permissions",
       "devices rename <device> <new-name>  move a device (and its agents) to another name; owner only,",
       "                             audited. A name another device holds is refused: free it first.",
+      "                             Accepts the name a seat is shown by, including a collision",
+      "                             suffix (<name>@<6 hex>), so a suffixed seat can be renamed as seen.",
       "                             Hold/stop counters follow the device, not the name.",
       "From a terminal, allow and deny reach a running hub through the owner gate, or edit this",
       "machine's own trust store when no hub runs here (a machine that only joined a room).",

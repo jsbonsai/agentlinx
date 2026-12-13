@@ -214,6 +214,11 @@ describe("REGRESSION S5A: terminal read verbs snapshot the local hub over the si
     assert.strictEqual(doc.threads[0].sinceOwner, 3);
     assert.strictEqual(doc.threads[0].held, 1);
     assert.strictEqual(doc.threads[0].stopped, null);
+    // WO-002: the hold is identifiable without reading anything else — id and size, never text.
+    assert.strictEqual(doc.threads[0].heldMessages.length, 1);
+    assert.ok(typeof doc.threads[0].heldMessages[0].id === "string" && doc.threads[0].heldMessages[0].id.length > 8);
+    assert.strictEqual(doc.threads[0].heldMessages[0].chars, HOLD_BODY.length);
+    assert.ok(doc.threads[0].heldMessages[0].expiresAt > Date.now());
     // The legacy fields S2a introduced are still there.
     assert.strictEqual(doc.serve.pid, serving.child.pid);
     assert.strictEqual(doc.serve.alive, true);

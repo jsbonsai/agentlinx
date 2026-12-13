@@ -1653,9 +1653,54 @@ async function runPresence(flags, positionals) {
   return EXIT.OK;
 }
 
+/**
+ * This seat's own record of a message it sent (`receipts.json` in its state directory): the
+ * accepted send plus every hub receipt it saw. Read here, in the CLI process, because a sender
+ * on another machine has no hub to ask and answering must not wake anyone.
+ */
+function readOwnReceipt(dir, id) {
+  try {
+    const doc = JSON.parse(readFileSync(join(dir, "receipts.json"), "utf-8"));
+    const entries = Array.isArray(doc?.entries) ? doc.entries : [];
+    const entry = entries.find((e) => e && e.id === id);
+    return entry && Array.isArray(entry.events) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The last state in the sender's own record, with the same precedence the hub uses. */
+function ownReceiptStatus(entry) {
+  const states = new Set(entry.events.map((e) => e && e.state));
+  if (states.has("rejected")) return "rejected";
+  if (states.has("expired")) return "expired";
+  if (states.has("read")) return "read";
+  if (states.has("held") && !states.has("delivered")) return "held";
+  const last = entry.events[entry.events.length - 1];
+  return last ? String(last.state) : "accepted";
+}
+
 /** `receipts <id>`: the states one message has reached. Never its text. */
 async function runReceipts(flags, positionals) {
-  const snap = await requestLocalHubRpc("snapshot_receipt", { id: positionals[0] });
+  const id = positionals[0];
+  const own = readOwnReceipt(resolveOmpDir(), id);
+  const snap = await requestLocalHubRpc("snapshot_receipt", { id });
+  // The hub's record is the fuller one when it is this machine's; otherwise the sender's own
+  // file is the whole answer and no connection is needed.
+  if (!snap.ok && own) {
+    const status = ownReceiptStatus(own);
+    if (flags.json === true) {
+      emitJson({ receipt: { id: own.id, to: own.to, status, sent_at: own.sentAt, events: own.events } });
+      return EXIT.OK;
+    }
+    emit(`${plainLine(String(own.id), 64)}: to ${plainLine(String(own.to), 64)}: ${status}`);
+    for (const e of own.events) {
+      const why = e.reason ? ` (${plainLine(String(e.reason), 80)})` : "";
+      const rel = e.releases ? `; released when ${plainLine(String(e.releases), 120)}` : "";
+      emit(`  ${new Date(e.at).toISOString()}  ${e.state}${why}${rel}`);
+    }
+    return EXIT.OK;
+  }
   if (flags.json === true) {
     readRpcJson(snap, SNAPSHOT_SCHEMAS.receipt, { receipt: snap.ok ? snap.result : null });
     return snap.ok ? EXIT.OK : (snap.connected ? EXIT.ERROR : readRpcCode(snap));
@@ -1927,7 +1972,13 @@ async function runLog(flags) {
   }
   const names = typeof flags.pair === "string" ? flags.pair.split(",").map((s) => s.trim()).filter(Boolean) : null;
   if (names && names.length !== 2) { console.error('--pair takes two names: --pair "A,B"'); return EXIT.USAGE; }
-  const limit = Math.max(1, Number(flags.limit) || 200);
+  const wanted = typeof flags.id === "string" ? flags.id.trim() : "";
+  if (wanted && (wanted.length < 8 || wanted.length > 128)) {
+    console.error(`--id "${plainLine(wanted, 40)}" is not a message id`);
+    return EXIT.USAGE;
+  }
+  // Auditing a room must not become a way to dump an unbounded file.
+  const limit = Math.min(2_000, Math.max(1, Number(flags.limit) || 200));
   const hits = [];
   for (const line of text.split("\n")) {
     if (!line) continue;
@@ -1940,8 +1991,31 @@ async function runLog(flags) {
     }
     hits.push(r);
   }
-  const kept = hits.slice(-limit);
-  if (flags.json === true) { emitJson({ schema: "agentlinx.log", schemaVersion: 1, ok: true, count: kept.length, records: kept }); return EXIT.OK; }
+  let records = hits;
+  if (wanted) {
+    // One message's path. A released hold is re-minted: `message_released` names both ids, so
+    // follow the pair in either direction until nothing new matches.
+    const ids = new Set([wanted]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const r of hits) {
+        const a = typeof r.messageId === "string" ? r.messageId : null;
+        const b = typeof r.heldId === "string" ? r.heldId : null;
+        if (a && ids.has(a) && b && !ids.has(b)) { ids.add(b); grew = true; }
+        if (b && ids.has(b) && a && !ids.has(a)) { ids.add(a); grew = true; }
+      }
+    }
+    records = hits.filter((r) => (typeof r.messageId === "string" && ids.has(r.messageId))
+      || (typeof r.heldId === "string" && ids.has(r.heldId))
+      || (typeof r.id === "string" && ids.has(r.id)));
+  }
+  const kept = records.slice(-limit);
+  if (flags.json === true) {
+    emitJson({ schema: "agentlinx.log", schemaVersion: 1, ok: true, count: kept.length, ...(wanted ? { id: wanted } : {}), records: kept });
+    return EXIT.OK;
+  }
+  if (wanted && kept.length === 0) { emit(`No audit record names ${plainLine(wanted, 64)}.`); return EXIT.OK; }
   for (const r of kept) emit(`${new Date(r.timestamp ?? 0).toISOString()}  ${plainLine(String(r.type), 32)}  ${plainLine(JSON.stringify(r), 160)}`);
   return EXIT.OK;
 }

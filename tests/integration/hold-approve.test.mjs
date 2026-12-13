@@ -316,7 +316,10 @@ describe("the hub holds every N-th message of a thread for the owner until the o
     );
 
     const fiftieth = await c.sendMessageWithReceipt("ha-d", "s50-50");
-    assert.deepStrictEqual(fiftieth, { delivered: false, reason: "not delivered: thread stopped at 50 messages" });
+    assert.deepStrictEqual(fiftieth, {
+      delivered: false,
+      reason: 'not delivered: thread stopped at 50 messages; resume it with: agentlinx resume "ha-c" "ha-d"',
+    });
 
     const lines = readJournal(jfile50());
     const last = lines[lines.length - 1];

@@ -9,6 +9,7 @@
 // A reply is accepted only from the peer that was asked (name and principal), never by id alone.
 
 import crypto from "node:crypto";
+import { appendAuditLog } from "./audit.js";
 import { getOption } from "./options.js";
 
 export interface AskOutcome {
@@ -111,6 +112,9 @@ export class AskBroker {
     const id = crypto.randomUUID().slice(0, 8);
     const sent = await send(formatAsk(id, question, choices));
     if (!sent.delivered) return { id, answered: false, reason: "not-delivered", detail: sent.reason };
+    // The ask is a decision a human may have to reconstruct later: an id, who, how long and how
+    // many answers were allowed. Never the question text.
+    appendAuditLog({ type: "ask_sent", timestamp: Date.now(), askId: id, peer: to, timeoutSec, choices: choices.length });
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
@@ -120,9 +124,13 @@ export class AskBroker {
           this.expired.set(id, { to, principal: toPrincipal, choices, question, until: Date.now() + lateSec * 1000 });
           while (this.expired.size > MAX_REMEMBERED) this.expired.delete(this.expired.keys().next().value as string);
         }
+        appendAuditLog({ type: "ask_expired", timestamp: Date.now(), askId: id, peer: to, timeoutSec, choices: choices.length });
         resolve({ id, answered: false, reason: "timeout", detail: `no answer from "${to}" within ${timeoutSec}s` });
       }, timeoutSec * 1000);
-      this.waiters.set(id, { from: to, principal: toPrincipal, choices, timer, resolve: (o) => resolve({ id, ...o }) });
+      this.waiters.set(id, { from: to, principal: toPrincipal, choices, timer, resolve: (o) => {
+        if (o.answered) appendAuditLog({ type: "ask_answered", timestamp: Date.now(), askId: id, peer: to, choice: o.choice });
+        resolve({ id, ...o });
+      } });
     });
   }
 

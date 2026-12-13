@@ -138,6 +138,12 @@ import { TransferReceiver } from "./transfer-receiver.js";
 import { computeFileHashStreaming, streamFileChunks } from "./transfer-sender.js";
 import { appendAuditLog, getAuditLogStatus } from "./audit.js";
 import {
+  outboxKnows,
+  readOutbox,
+  recordOutboxEvent,
+  recordOutboxSend,
+} from "./receipt-outbox.js";
+import {
   classifyRefusal,
   PresenceStore,
   ReceiptStore,
@@ -233,6 +239,8 @@ export interface ThreadCounters {
   stopped: "limit" | "owner" | null;
   /** When the pair was stopped; `stoppedAt` makes an old stopped thread evictable again. */
   stoppedAt: number | null;
+  /** `status --json` only: what is waiting on this pair, ids and sizes, never the body. */
+  heldMessages?: Array<{ id: string; chars: number; heldAt: number; expiresAt: number }>;
 }
 
 /** One chat/direct message a hub with `holdEvery` kept for the owner instead of dispatching. */
@@ -262,6 +270,58 @@ export interface SendOutcome {
    * hub), so silence proves nothing.
    */
   confirmed?: boolean;
+}
+
+/** The sender's verdict on one file transfer. `readBack` says whether the receiver verified it. */
+export interface FileSendResult {
+  ok: boolean;
+  error?: string;
+  /** The receiver's read-back hash when it verified, else what was sent (see `readBack`). */
+  sha256?: string;
+  /** What this sender computed over the bytes it streamed. Always present on success. */
+  sentSha256?: string;
+  /** What the receiver computed over the bytes on its own disk. Absent from a pre-3.5.2 peer. */
+  receiverSha256?: string;
+  sizeBytes?: number;
+  readBack?: boolean;
+}
+
+/**
+ * Turn a receiver's `file_ack` into the sender's result. A peer that does not implement the
+ * read-back hash (every build before 3.5.2) answers `ok: true` with no `sha256`; that still
+ * counts as sent, but `readBack` stays false so nobody mistakes it for a verified delivery.
+ * Exported because it is the code path an old peer takes and it is testable without one.
+ */
+export function fileSendResult(
+  ack: FileAckMsg,
+  sent: { sha256: string; sizeBytes: number },
+): FileSendResult {
+  if (!ack.ok) return { ok: false, error: ack.error, sentSha256: sent.sha256 };
+  if (ack.sha256) {
+    if (ack.sha256.toLowerCase() !== sent.sha256.toLowerCase() || (ack.sizeBytes !== undefined && ack.sizeBytes !== sent.sizeBytes)) {
+      return {
+        ok: false,
+        error: `The receiver's read-back hash (${ack.sha256}) differs from the file sent (${sent.sha256}). Treat the file as not delivered.`,
+        sentSha256: sent.sha256,
+        receiverSha256: ack.sha256,
+      };
+    }
+    return { ok: true, sha256: ack.sha256, sentSha256: sent.sha256, receiverSha256: ack.sha256, sizeBytes: sent.sizeBytes, readBack: true };
+  }
+  return { ok: true, sha256: sent.sha256, sentSha256: sent.sha256, sizeBytes: sent.sizeBytes, readBack: false };
+}
+
+/**
+ * The sentence both tool surfaces print for a file result. One function so pi and MCP cannot
+ * phrase the unverified case differently: for a peer with no read-back hash the text must say
+ * "NOT a verified delivery", not merely "transferred".
+ */
+export function fileDeliveryProof(res: FileSendResult): string {
+  if (!res.ok) return `not delivered: ${res.error ?? "refused"}`;
+  if (res.receiverSha256) {
+    return `the sender computed ${res.sentSha256} and the receiver recomputed ${res.receiverSha256} from its own disk; the two match`;
+  }
+  return `the sender computed ${res.sentSha256 ?? res.sha256} and the receiver is an older version that returned no read-back hash, so this is NOT a verified delivery`;
 }
 
 /**
@@ -651,6 +711,41 @@ export class LinkNode {
   }
   private receiptsOf(): ReceiptStore {
     return (this.receiptStore ??= new ReceiptStore());
+  }
+
+  /** The state directory this terminal owns; a sender's receipt record lives there. */
+  private senderStateDir(): string | null {
+    return this.customOmpDir ?? safeGetOmpDir();
+  }
+
+  /**
+   * Client role: file what the hub said about one of this seat's own sends. Called for the receipt
+   * that answers a live wait and for one that arrives late (the wait has already ended), so a
+   * held message that expires an hour later still updates the sender's record.
+   */
+  private noteOutboxReceipt(id: string, text: string): void {
+    const dir = this.senderStateDir();
+    if (!dir || !outboxKnows(dir, id)) return;
+    if (text === RECEIPT_DELIVERED) {
+      recordOutboxEvent(dir, id, { state: "delivered", at: Date.now() });
+      return;
+    }
+    // The pair this seat sent to, which the refusal sentence itself never names, so the stored
+    // `releases` can carry the exact command rather than a placeholder.
+    const to = this.senderOutboxPeer(id);
+    const c = classifyRefusal(text, { pair: to ? [this.terminalName, to] : undefined, id });
+    recordOutboxEvent(dir, id, { state: c.state, at: Date.now(), reason: c.reason, releases: c.releases });
+  }
+
+  /** The peer of one of this seat's own sends, from its local receipt record. */
+  private senderOutboxPeer(id: string): string | undefined {
+    const dir = this.senderStateDir();
+    if (!dir) return undefined;
+    try {
+      return readOutbox(dir, id)[0]?.to;
+    } catch {
+      return undefined;
+    }
   }
 
   private pendingReceipts = new Map<string, {
@@ -2247,6 +2342,11 @@ export class LinkNode {
       by,
     });
 
+    // The holder's wait ended when the message was held, so this is a late receipt: the
+    // sender's own record turns held -> delivered and `agentlinx receipts <held id>` answers.
+    this.recordReceipt(held.msg, held.senderCtx, { state: "delivered", at: Date.now() });
+    if (held.senderCtx.wantsReceipts) this.sendReceipt(held.senderSocket, held.senderCtx, held.msg, RECEIPT_DELIVERED);
+
     // The stored socket if its context is still authenticated, else the sender's live
     // connection, else the stored one (a broadcast release still excludes the sender and a
     // late receipt is simply dropped by trySendApplicationFrame).
@@ -2526,6 +2626,20 @@ export class LinkNode {
     // two and can re-dispatch a released frame without counting it again. Frames the gate
     // refused never reach this point, so a refused chat is neither counted nor journaled.
     if (this.role === "hub" && (msg.type === "chat" || msg.type === "direct_message")) {
+      // The first half of a message's path in the audit log: its id, who sent it and how big it
+      // was. Never the body (that stays in the 0600 journal), so `agentlinx log --id` can follow
+      // sent -> held -> released -> delivered without reading message content.
+      appendAuditLog({
+        type: "message_sent",
+        timestamp: Date.now(),
+        roomId: this.roomId,
+        pair: [msg.from || senderCtx.displayName, msg.to ?? this.terminalName],
+        messageId: msg.id,
+        principalId: msg.originPrincipalId ?? null,
+        peer: msg.from ?? senderCtx.displayName,
+        to: msg.to ?? null,
+        chars: typeof msg.text === "string" ? msg.text.length : 0,
+      });
       this.threadGate(senderSocket, senderCtx, msg);
       return;
     }
@@ -2594,7 +2708,14 @@ export class LinkNode {
       thread.stopped = "limit";
       thread.stoppedAt = Date.now();
       this.journalThreadMessage(msg, "not-delivered", "thread stopped at 50 messages");
-      this.sendReceipt(senderSocket, senderCtx, msg, "not delivered: thread stopped at 50 messages");
+      // The sender is told the cap was reached AND the one command that lifts it, with the names
+      // bound here rather than left as a placeholder.
+      this.sendReceipt(
+        senderSocket,
+        senderCtx,
+        msg,
+        `not delivered: thread stopped at 50 messages; resume it with: agentlinx resume "${pair[0]}" "${pair[1]}"`,
+      );
       appendAuditLog({
         type: "thread_stopped",
         timestamp: Date.now(),
@@ -2674,7 +2795,7 @@ export class LinkNode {
   /** A hub refusal sentence, filed as the state it means. The positive receipt is not one. */
   private noteRefusalReceipt(msg: ApplicationMessage, senderCtx: ConnectionContext, text: string): void {
     if (text === RECEIPT_DELIVERED) return;
-    const c = classifyRefusal(text);
+    const c = classifyRefusal(text, { pair: [senderCtx.displayName, msg.to ?? this.terminalName], id: typeof msg.id === "string" ? msg.id : undefined });
     this.recordReceipt(msg, senderCtx, { state: c.state, at: Date.now(), reason: c.reason, releases: c.releases });
   }
 
@@ -2724,7 +2845,7 @@ export class LinkNode {
       originPrincipalId: this.identity.principalId,
       to: senderCtx.displayName,
       toPrincipalId: senderCtx.principalId,
-      text: `[owner gate] ${at} of ${THREAD_STOP_AT} messages with "${sanitizePeerText(to)}" since the room owner last spoke. At ${THREAD_STOP_AT} the thread stops until the owner runs: agentlinx resume <name> <name>. Send the owner a summary now if the work is not finished.`,
+      text: `[owner gate] ${at} of ${THREAD_STOP_AT} messages with "${sanitizePeerText(to)}" since the room owner last spoke. At ${THREAD_STOP_AT} the thread stops until the owner runs: agentlinx resume "${sanitizePeerText(senderCtx.displayName)}" "${sanitizePeerText(to)}". Send the owner a summary now if the work is not finished.`,
       ts: Date.now(),
     } as DirectMsg);
     appendAuditLog({
@@ -2766,13 +2887,39 @@ export class LinkNode {
    * suffixed. Counters follow the seat, not the name (`threadFor`), so the new holder of an old
    * name inherits nothing.
    */
+  /**
+   * The device a rename names. Besides the forms the paired store already resolves (device name,
+   * principal, fingerprint), accept the name a seat is actually reached by: a colliding seat is
+   * shown as `<requested>@<fingerprint prefix>` (invariant 22), and that prefix is the only
+   * handle an operator has when two stored devices share the requested name and the lookup is
+   * therefore ambiguous. Nothing is guessed: the prefix must resolve, and the text before the
+   * `@` must be that device's own stored name or one of its agent names.
+   */
+  private resolveRenameTarget(target: string): PairedDevice | undefined {
+    const direct = getPairedDevice(target, this.customOmpDir);
+    if (direct) return direct;
+    const m = /^(.+)@([0-9a-fA-F]{6,64})$/.exec(target.trim());
+    if (!m) return undefined;
+    // The display suffix is 6 hex, shorter than the store's own minimum prefix, so match it
+    // here and only when exactly one device carries it: a guess between two devices is worse
+    // than a refusal.
+    const hex = m[2].replace(/:/g, "").toUpperCase();
+    const matches = [...loadPairedDevices(this.customOmpDir).values()]
+      .filter((d) => d.fingerprint.replace(/:/g, "").toUpperCase().startsWith(hex));
+    if (matches.length !== 1) return undefined;
+    const bySuffix = matches[0];
+    const base = m[1].normalize("NFKC").trim();
+    const owned = bySuffix.deviceName;
+    return base === owned || base.startsWith(`${owned}.`) ? bySuffix : undefined;
+  }
+
   public renameDevice(
     target: string,
     newName: string,
     by: string = "local",
   ): { ok: true; result: { principalId: string; from: string; to: string } } | { ok: false; error: string } {
     if (this.role !== "hub") return { ok: false, error: "only the hub renames devices" };
-    const device = getPairedDevice(target, this.customOmpDir);
+    const device = this.resolveRenameTarget(target);
     if (!device) return { ok: false, error: `no paired device "${sanitizePeerText(target)}"` };
     const clean = sanitizeDisplayName(newName);
     if (!clean || clean !== newName.trim()) {
@@ -3102,6 +3249,20 @@ export class LinkNode {
         this.journalThreadMessage(msg, "delivered");
       }
       this.sendApplicationFrame(targetSocket, targetCtx, msg);
+      if (msg.type === "chat" || msg.type === "direct_message") {
+        // The last half of the path, under the id the frame actually went out with (a released
+        // hold is re-minted; `message_released` names both ids so `--id` can follow it).
+        appendAuditLog({
+          type: "message_delivered",
+          timestamp: Date.now(),
+          roomId: this.roomId,
+          pair: [msg.from || senderCtx.displayName, msg.to ?? targetCtx.displayName],
+          messageId: msg.id,
+          principalId: msg.originPrincipalId ?? null,
+          peer: msg.from ?? null,
+          to: msg.to ?? null,
+        });
+      }
       if ((msg.type === "chat" || msg.type === "direct_message") && msg.to !== "*") {
         this.recordReceipt(msg, senderCtx, { state: "delivered", at: Date.now() }, targetCtx);
         // A positive receipt, to clients that ask for one: without it a sender cannot tell a
@@ -3178,7 +3339,7 @@ export class LinkNode {
       for (const q of list) {
         if (q.expiresAt > now) { live.push(q); continue; }
         appendAuditLog({ type: "queued_message_expired", timestamp: now, roomId: this.roomId, peer: q.fromName, to: key, messageId: q.msg.id });
-        if (typeof q.msg.id === "string") this.receiptsOf().add(q.msg.id, { state: "rejected", at: now, reason: "queue-expired" });
+        if (typeof q.msg.id === "string") this.receiptsOf().add(q.msg.id, { state: "expired", at: now, reason: "queue-expired" });
       }
       if (live.length) this.offlineQueue.set(key, live); else this.offlineQueue.delete(key);
     }
@@ -3334,7 +3495,19 @@ export class LinkNode {
   public getThreadCounters(): ThreadCounters[] {
     if (this.role !== "hub") return [];
     return [...this.threads.values()]
-      .map((t) => ({ ...t }))
+      .map((t) => ({
+        ...t,
+        // What is waiting on this pair, so `status --json` says which message and how big
+        // without reading the journal. Ids and sizes only: never the body (invariant 31).
+        heldMessages: [...this.heldMessages.values()]
+          .filter((h) => h.threadKey === t.key)
+          .map((h) => ({
+            id: h.id,
+            chars: typeof h.msg.text === "string" ? h.msg.text.length : 0,
+            heldAt: h.heldAt,
+            expiresAt: h.expiresAt,
+          })),
+      }))
       .sort((x, y) => y.lastAt - x.lastAt);
   }
 
@@ -4898,6 +5071,7 @@ export class LinkNode {
         const pending = this.pendingReceipts.get(bound.inReplyTo)!;
         this.pendingReceipts.delete(bound.inReplyTo);
         clearTimeout(pending.timeout);
+        this.noteOutboxReceipt(bound.inReplyTo, bound.text);
         if (bound.text === RECEIPT_DELIVERED) {
           this.hubConfirmsReceipts = true;
           pending.resolve({ delivered: true, confirmed: true, id: bound.inReplyTo });
@@ -4912,8 +5086,17 @@ export class LinkNode {
         bound.type === "direct_message" && bound.text === RECEIPT_DELIVERED
         && typeof bound.inReplyTo === "string" && ctx === this.clientContext
       ) {
+        this.noteOutboxReceipt(bound.inReplyTo, bound.text);
         this.hubConfirmsReceipts = true;
         return;
+      }
+      // A refusal that arrived after the sender's wait ended (a hold that expired later, or a
+      // slow hub). It updates the sender's own record and is still shown as an ordinary message.
+      if (
+        bound.type === "direct_message" && typeof bound.inReplyTo === "string"
+        && ctx === this.clientContext
+      ) {
+        this.noteOutboxReceipt(bound.inReplyTo, bound.text);
       }
       this.onMessage?.(bound);
       return;
@@ -5253,6 +5436,8 @@ export class LinkNode {
 
     const ws = this.clientWs, ctx = this.clientContext;   // narrowed once: the callback below cannot re-narrow fields
     if (this.role === "client" && ws && ctx) {
+      // The sender's own record opens here: until the hub answers, that is all it can know.
+      recordOutboxSend(this.senderStateDir(), msg.id, to);
       return await new Promise<SendOutcome>((resolve) => {
         const timer = setTimeout(() => {
           this.pendingReceipts.delete(msg.id);
@@ -5438,7 +5623,7 @@ export class LinkNode {
     });
   }
 
-  public async sendFile(to: string, filePath: string): Promise<{ ok: boolean; error?: string; sha256?: string; sizeBytes?: number; readBack?: boolean }> {
+  public async sendFile(to: string, filePath: string): Promise<FileSendResult> {
     // The state root is deliberately NOT an allowed outbound source. It holds
     // `paired-devices.json` (every device's principal, SPKI, X.509 certificate, permission set
     // and last address), `audit.log` (every grant, exec command and denial) and `link.json`
@@ -5640,18 +5825,8 @@ export class LinkNode {
    * returns that hash; it must equal what was sent. A pre-3.5.2 receiver returns none: the send is
    * still reported, but `readBack` is false, so nobody mistakes it for a verified delivery.
    */
-  private fileResult(
-    ack: FileAckMsg,
-    sent: { sha256: string; sizeBytes: number },
-  ): { ok: boolean; error?: string; sha256?: string; sizeBytes?: number; readBack?: boolean } {
-    if (!ack.ok) return { ok: false, error: ack.error };
-    if (ack.sha256) {
-      if (ack.sha256.toLowerCase() !== sent.sha256.toLowerCase() || (ack.sizeBytes !== undefined && ack.sizeBytes !== sent.sizeBytes)) {
-        return { ok: false, error: `The receiver's read-back hash (${ack.sha256}) differs from the file sent (${sent.sha256}). Treat the file as not delivered.` };
-      }
-      return { ok: true, sha256: ack.sha256, sizeBytes: sent.sizeBytes, readBack: true };
-    }
-    return { ok: true, sha256: sent.sha256, sizeBytes: sent.sizeBytes, readBack: false };
+  private fileResult(ack: FileAckMsg, sent: { sha256: string; sizeBytes: number }): FileSendResult {
+    return fileSendResult(ack, sent);
   }
 
   public async sendBounded(
