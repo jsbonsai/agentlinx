@@ -61,3 +61,7 @@ cp ~/.cache/agentlinx-verify/rc-11/tarball/agentlinx-3.5.5.tgz ..
 ```
 
 To use it: `git clone agentlinx-<sha>.bundle agentlinx`, then `git checkout fix/peer-status-and-receipts`, then `sha256sum -c SHA256SUMS`.
+
+
+## History rewrite (CIO, 2026-12-13)
+Done with `git filter-repo --replace-text` before going public: real LAN/tailnet addresses, the hub container id, fleet seat names and a home path were replaced with documentation examples across all branches, and local-hostname author emails were mapped to the GitHub noreply address. Commit ids changed; old clones must re-clone. Re-scanned with gitleaks and trufflehog afterwards.
