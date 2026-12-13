@@ -362,6 +362,9 @@ Every event type, and what it tells you:
 | `paired_store_reset` | `loadPairedDevices` | Schema upgrade wiped the store; everyone re-pairs |
 | `device_revoked` | `revokeDevice` | Unpaired. `target` names it |
 | `device_renamed` | `renameDevice` | The owner moved a paired device (or one of its live agents) to another name. `from`, `to` and `by` |
+| `message_queued_offline` | `enqueueOffline` | A direct message for an offline paired device was kept (`offlineQueueMax`). `waiting` counts the queue |
+| `queued_message_delivered` | `flushOfflineQueue` | The device reconnected and a queued message was delivered |
+| `queued_message_expired` | `pruneOfflineQueue` | A queued message outlived `offlineQueueTtlSec`; its receipt is rejected |
 | `thread_limit_warning` | `warnNearStop` | The sender was told its pair reached `threadWarnAt` messages since the owner last spoke |
 | `permissions_updated` | `updatePeerPermissions` | Capability change. `target` + `updates` |
 | `authorization_denied` | `gateInboundApplicationMessage`, and the client's relayed-origin check | A peer asked for something it does not have. On a client it also records a relayed request whose origin this machine has no record of, or cannot place in the roster. The denial oracle |

@@ -133,7 +133,7 @@ describe("REGRESSION R28: the MCP server speaks JSON-RPC and stays usable with t
 
   test("the parameter schemas match the Pi extension's tools exactly", async () => {
     const byName = new Map((await mcp.request("tools/list")).result.tools.map((t) => [t.name, t]));
-    assert.deepStrictEqual(Object.keys(byName.get("link_send").inputSchema.properties).sort(), ["message", "to"]);
+    assert.deepStrictEqual(Object.keys(byName.get("link_send").inputSchema.properties).sort(), ["message", "supersedes", "to"]);
     assert.deepStrictEqual(byName.get("link_send").inputSchema.required.sort(), ["message", "to"]);
     assert.deepStrictEqual(Object.keys(byName.get("link_send_file").inputSchema.properties).sort(), ["filePath", "to"]);
     assert.deepStrictEqual(byName.get("link_send_file").inputSchema.required.sort(), ["filePath", "to"]);

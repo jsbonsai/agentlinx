@@ -104,7 +104,7 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "agentlinx-presence-"));
     roots.push(root);
     dirs = {};
-    for (const n of ["hub", "alpha", "beta", "mini", "waker", "claude", "forger", "old"]) {
+    for (const n of ["hub", "alpha", "alpha2", "beta", "mini", "waker", "claude", "forger", "old"]) {
       dirs[n] = path.join(root, n);
       fs.mkdirSync(dirs[n], { recursive: true });
     }
@@ -301,6 +301,24 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     assert.strictEqual(r.code, 1);
     assert.deepStrictEqual(JSON.parse(r.stdout).presence, []);
     assert.strictEqual(cli(["receipts", "no-such-id"], hubDir()).code, 1);
+  });
+
+  test("9: a message that supersedes an unread one replaces it in the receiver's inbox", async () => {
+    // The Claude seat (an MCP server) has not read anything yet: both messages wait in its inbox.
+    const before = members.alpha.all("SENT:").length;
+    const second = await seat("alpha2");
+    second.send({ send: { to: "claude", message: "ASK s-1: draft one" } });
+    await until(() => second.all("SENT:").length >= 1, 8_000, "first send");
+    const first = JSON.parse(second.all("SENT:")[0].slice(5));
+    second.send({ send: { to: "claude", message: "ASK s-1: final text", supersedes: first.id } });
+    await until(() => second.all("SENT:").length >= 2, 8_000, "second send");
+    await sleep(500);
+    const res = await members.claude.request("tools/call", { name: "link_status", arguments: {} });
+    const text = JSON.stringify(res.result);
+    assert.ok(text.includes("final text"), "the replacement is delivered");
+    assert.ok(!text.includes("draft one"), "the superseded draft is not shown");
+    assert.ok(before >= 0);
+    second.kill();
   });
 
   test("results (printed for the report)", () => {

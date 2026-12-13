@@ -44,6 +44,14 @@ export const OPTIONS: readonly OptionSpec[] = Object.freeze([
     doc: "On a hub that holds threads (--hold-every), tell the sender once when a pair reaches this many messages since the owner last spoke, before the stop at 50. 0 turns the warning off.",
   },
   {
+    name: "offlineQueueMax", type: "int", default: 0, env: "AGENTLINX_OFFLINE_QUEUE_MAX", min: 0, max: 1000,
+    doc: "On a hub: keep up to this many direct messages for a paired device that is offline and deliver them when it reconnects. 0: refuse loudly instead (the sender is told the device is not here).",
+  },
+  {
+    name: "offlineQueueTtlSec", type: "int", default: 86400, env: "AGENTLINX_OFFLINE_QUEUE_TTL_SEC", min: 60, max: 604800,
+    doc: "How long a queued message waits for its offline device. An expired message is audited and its receipt turns to rejected; it never vanishes silently.",
+  },
+  {
     name: "presence", type: "enum", default: "full", values: ["full", "minimal", "off"], env: "AGENTLINX_PRESENCE",
     doc: "What this seat tells the hub about itself: full (state, model, context use), minimal (state and time only), off (nothing).",
   },

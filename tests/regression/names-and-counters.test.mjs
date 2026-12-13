@@ -184,3 +184,47 @@ describe("REGRESSION WO-003.2: the sender is warned before the stop", () => {
     for (const n of [s1, s2, h]) await n.stop();
   });
 });
+
+describe("REGRESSION WO-003.7: a message to an offline owner device is never lost silently", () => {
+  test("off: the sender is told it is not here. on: queued, counted, delivered in order on reconnect", async () => {
+    setCustomAuditLogPath(path.join(mk("wo3q-log-"), "audit.log"));
+    const hdir = mk("wo3q-hub-");
+    const h = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hdir, terminalName: "q-hub", sessionId: "q" });
+    await h.startHub();
+    const ddir = mk("wo3q-owner-");
+    const a = new LinkNode({ port: 0, customOmpDir: mk("wo3q-a-"), terminalName: "q-a" });
+    let owner = new LinkNode({ port: 0, customOmpDir: ddir, terminalName: "q-owner" });
+    await pair(h, a); await pair(h, owner);
+    assert.ok(await pollUntil(() => a.getConnectedTerminalsList().some((t) => t.name === "q-owner")));
+    await owner.stop();
+    assert.ok(await pollUntil(() => !a.getConnectedTerminalsList().some((t) => t.name === "q-owner")));
+
+    // Off (the default): loud, nothing kept.
+    const off = await a.sendMessageDetailed("q-owner", "while away 0");
+    assert.strictEqual(off.delivered, false);
+    assert.match(String(off.reason), /is not here/);
+    assert.deepStrictEqual(h.getOfflineQueueCounts(), {});
+
+    // On: queued, with a visible count, then delivered in order.
+    process.env.AGENTLINX_OFFLINE_QUEUE_MAX = "5";
+    try {
+      const r1 = await a.sendMessageDetailed("q-owner", "while away 1");
+      const r2 = await a.sendMessageDetailed("q-owner", "while away 2");
+      assert.strictEqual(r1.delivered, false);
+      assert.match(String(r2.reason), /is offline; queued \(2 waiting\)/);
+      assert.strictEqual(classifyRefusal(String(r2.reason)).reason, "offline-queued");
+      assert.deepStrictEqual(h.getOfflineQueueCounts(), { "q-owner": 2 });
+      const got = [];
+      owner = new LinkNode({ port: 0, customOmpDir: ddir, terminalName: "q-owner" });
+      owner.onMessage = (m) => got.push(m.text);
+      assert.strictEqual((await owner.connectToHub(`wss://127.0.0.1:${h.port}`, h.identity.fingerprint)).state, "authenticated");
+      assert.ok(await pollUntil(() => got.length >= 2), `got ${JSON.stringify(got)}`);
+      assert.deepStrictEqual(got.slice(0, 2), ["while away 1", "while away 2"]);
+      assert.deepStrictEqual(h.getOfflineQueueCounts(), {});
+      assert.ok(readAuditLogs(100_000).some((r) => r.type === "queued_message_delivered"));
+    } finally {
+      delete process.env.AGENTLINX_OFFLINE_QUEUE_MAX;
+    }
+    for (const n of [a, owner, h]) await n.stop();
+  });
+});

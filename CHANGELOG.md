@@ -16,6 +16,15 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   and effective options, read from its own state directory.
 - **`agentlinx log [--pair A,B] [--since T] [--type X] [--json]`**: query `audit.log`. Read-only; the
   file is never rotated or edited.
+- **Offline owner device: queued or refused loudly, never silent.** With `offlineQueueMax` above 0 a
+  hub keeps direct messages for an offline paired device (`offlineQueueTtlSec`, default one day),
+  tells the sender `queued (N waiting)`, delivers them in order when the device reconnects, and
+  audits delivery or expiry (`message_queued_offline`, `queued_message_delivered`,
+  `queued_message_expired`). `agentlinx status` JSON carries the queue counts. Off by default, in
+  which case the sender is told the device is not here.
+- **`supersedes`.** `link_send` takes `supersedes: <message id>`; a receiver that has not read the
+  earlier message yet drops it, so the model reads the newest version once. Only the same sender
+  can supersede its own message.
 - **A warning before the stop.** On a hub that holds threads, the sender is told once when a pair
   reaches 45 of 50 messages since the owner last spoke (`threadWarnAt`, 0 turns it off). Audited as
   `thread_limit_warning`.

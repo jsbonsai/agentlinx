@@ -20,6 +20,10 @@ export const PASS_THROUGH_DEFINITIONS: Record<string, Record<string, unknown>> =
         "message": {
           "type": "string",
           "description": "Message content"
+        },
+        "supersedes": {
+          "type": "string",
+          "description": "Id of an earlier message of yours that this one replaces. If the receiver has not read it yet, it is dropped from its inbox."
         }
       },
       "required": [

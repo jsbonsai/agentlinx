@@ -558,6 +558,8 @@ export class LinkNode {
   private threads = new Map<string, ThreadCounters>();
   /** Messages held for the owner, in hold order (the map's insertion order). */
   private heldMessages = new Map<string, HeldMessage>();
+  /** Direct messages waiting for a paired device that is offline (offlineQueueMax > 0), by name. */
+  private offlineQueue = new Map<string, Array<{ msg: ApplicationMessage; fromName: string; fromPrincipal: string; fromInstance: string; expiresAt: number }>>();
   /** Append-only hub journal; opened lazily on the first routed chat/direct message. */
   private threadJournal: ThreadJournal | null = null;
   private nextPairingReqId = 1;
@@ -3112,8 +3114,83 @@ export class LinkNode {
           ts: Date.now(),
         } as RpcResponseMsg);
       } else if (msg.type === "chat" || msg.type === "direct_message") {
-        this.journalThreadMessage(msg, "not-delivered", `${msg.to} is not here`);
-        this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${msg.to} is not here`);
+        const queued = msg.type === "direct_message" ? this.enqueueOffline(msg, senderCtx) : 0;
+        if (queued > 0) {
+          this.journalThreadMessage(msg, "not-delivered", `${msg.to} is offline; queued`);
+          this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${msg.to} is offline; queued (${queued} waiting), delivers when it reconnects`);
+        } else {
+          this.journalThreadMessage(msg, "not-delivered", `${msg.to} is not here`);
+          this.sendReceipt(senderSocket, senderCtx, msg, `not delivered: ${msg.to} is not here`);
+        }
+      }
+    }
+  }
+
+  /** Is `name` a paired device (or an agent under one) that is simply not connected? */
+  private isKnownOfflineName(name: string): boolean {
+    const wanted = name.normalize("NFKC").trim().toLowerCase();
+    for (const d of loadPairedDevices(this.customOmpDir).values()) {
+      const own = d.deviceName.normalize("NFKC").trim().toLowerCase();
+      if (wanted === own || wanted.startsWith(`${own}.`)) return true;
+    }
+    return false;
+  }
+
+  /** Queue a direct message for an offline paired device. Returns how many wait for it, or 0 when not queued. */
+  private enqueueOffline(msg: ApplicationMessage, senderCtx: ConnectionContext): number {
+    const max = getOption<number>("offlineQueueMax");
+    const to = typeof msg.to === "string" ? msg.to : "";
+    if (this.role !== "hub" || max <= 0 || !to || to === "*" || !this.isKnownOfflineName(to)) return 0;
+    this.pruneOfflineQueue();
+    const key = to.normalize("NFKC").trim().toLowerCase();
+    const list = this.offlineQueue.get(key) ?? [];
+    if (list.length >= max) return 0;
+    list.push({
+      msg, fromName: senderCtx.displayName, fromPrincipal: senderCtx.principalId ?? "", fromInstance: senderCtx.agentInstanceId ?? "",
+      expiresAt: Date.now() + getOption<number>("offlineQueueTtlSec") * 1000,
+    });
+    this.offlineQueue.set(key, list);
+    appendAuditLog({ type: "message_queued_offline", timestamp: Date.now(), roomId: this.roomId, peer: senderCtx.displayName, to, messageId: msg.id, waiting: list.length });
+    return list.length;
+  }
+
+  /** Expired queue entries are audited and their receipts turn to rejected: nothing disappears quietly. */
+  private pruneOfflineQueue(): void {
+    const now = Date.now();
+    for (const [key, list] of this.offlineQueue) {
+      const live = [];
+      for (const q of list) {
+        if (q.expiresAt > now) { live.push(q); continue; }
+        appendAuditLog({ type: "queued_message_expired", timestamp: now, roomId: this.roomId, peer: q.fromName, to: key, messageId: q.msg.id });
+        if (typeof q.msg.id === "string") this.receiptsOf().add(q.msg.id, { state: "rejected", at: now, reason: "queue-expired" });
+      }
+      if (live.length) this.offlineQueue.set(key, live); else this.offlineQueue.delete(key);
+    }
+  }
+
+  /** How many messages wait for each offline name (the owner's view). */
+  public getOfflineQueueCounts(): Record<string, number> {
+    this.pruneOfflineQueue();
+    return Object.fromEntries([...this.offlineQueue].map(([k, v]) => [k, v.length]));
+  }
+
+  /** Deliver queued messages, in order, to any recipient that is connected now. */
+  private flushOfflineQueue(): void {
+    if (this.role !== "hub" || this.offlineQueue.size === 0) return;
+    this.pruneOfflineQueue();
+    for (const [key, list] of [...this.offlineQueue]) {
+      for (const [socket, ctx] of this.hubConnections) {
+        if (ctx.phase !== "authenticated" || ctx.displayName.normalize("NFKC").trim().toLowerCase() !== key) continue;
+        for (const q of list) {
+          const frame = { ...q.msg, toPrincipalId: ctx.principalId } as ApplicationMessage;
+          this.sendApplicationFrame(socket, ctx, frame);
+          this.journalThreadMessage(frame, "delivered");
+          const fake = { displayName: q.fromName, principalId: q.fromPrincipal, agentInstanceId: q.fromInstance } as ConnectionContext;
+          this.recordReceipt(frame, fake, { state: "delivered", at: Date.now() }, ctx);
+          appendAuditLog({ type: "queued_message_delivered", timestamp: Date.now(), roomId: this.roomId, peer: q.fromName, to: ctx.displayName, messageId: q.msg.id });
+        }
+        this.offlineQueue.delete(key);
+        break;
       }
     }
   }
@@ -3646,7 +3723,7 @@ export class LinkNode {
             return;
           }
           if (req.action === "snapshot_presence") {
-            sendRes(true, { presence: this.presenceRows() });
+            sendRes(true, { presence: this.presenceRows(), queued: this.getOfflineQueueCounts() });
             return;
           }
           if (req.action === "snapshot_receipt") {
@@ -5564,6 +5641,7 @@ export class LinkNode {
   }
 
   private broadcastTerminalList(): void {
+    this.flushOfflineQueue();
     const list = this.getConnectedTerminalsList();
     this.broadcastToOthers(null, {
       type: "status_update",

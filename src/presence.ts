@@ -288,6 +288,7 @@ export function classifyRefusal(text: string): { state: "held" | "rejected"; rea
     return { state: "held", reason: "owner-stop", releases: "the room owner runs: agentlinx resume <name> <name>" };
   }
   if (t.includes("held message expired")) return { state: "rejected", reason: "hold-expired" };
+  if (t.includes("is offline; queued")) return { state: "held", reason: "offline-queued", releases: "the recipient reconnects (the hub keeps it until offlineQueueTtlSec passes, then reports it expired)" };
   if (t.includes("is not here")) return { state: "rejected", reason: "unknown-name" };
   if (t.includes("too long")) return { state: "rejected", reason: "too-long" };
   if (t.includes("thread map is full")) return { state: "rejected", reason: "thread-map-full" };

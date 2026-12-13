@@ -1471,6 +1471,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       to: Type.String({ description: "Target terminal name, or '*' to broadcast" }),
       message: Type.String({ description: "Message content" }),
+      supersedes: Type.Optional(Type.String({ description: "Id of an earlier message of yours that this one replaces; a receiver that has not read it yet drops it" })),
     }),
     async execute(_id, params) {
       const blocked = requireUsable();
@@ -1514,7 +1515,8 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
-      const outcome = await linkNode!.sendMessageDetailed(params.to, params.message);
+      const supersedes = typeof params.supersedes === "string" && /^[0-9a-f-]{8,64}$/i.test(params.supersedes) ? params.supersedes : "";
+      const outcome = await linkNode!.sendMessageDetailed(params.to, supersedes ? `[supersedes ${supersedes}] ${params.message}` : params.message);
       if (outcome.delivered && /^DONE\b/.test(params.message)) lastDone = sanitizeLastDone(params.message);
       if (outcome.delivered) {
         return textResult(

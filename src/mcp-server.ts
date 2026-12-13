@@ -413,6 +413,14 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       send({ jsonrpc: "2.0", method: EVENT_MESSAGES, params: { messages: [received] } as unknown as JsonValue });
       return;
     }
+    // A sender may mark a message as replacing an earlier one of its own. If that one is still
+    // unread here it is dropped, so the model reads the newest version once. Only the same
+    // sender can supersede (the id alone is not authority), and the marker stays in the text.
+    const sup = /^\[supersedes ([0-9a-f-]{8,64})\]/i.exec(received.text);
+    if (sup) {
+      const at = inbox.findIndex((m) => m.id === sup[1] && m.from === received.from && m.originPrincipalId === received.originPrincipalId);
+      if (at >= 0) inbox.splice(at, 1);
+    }
     inbox.push(received);
     while (inbox.length > MAX_BUFFERED_PEER_MESSAGES) inbox.shift();
     logStderr(`message from ${msg.from || "peer"} (${inbox.length} waiting for link_wait or link_status)`);
@@ -859,6 +867,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         properties: {
           to: { type: "string", description: "Name of the agent to send to, exactly as link_list shows it, or '*' for every agent" },
           message: { type: "string", description: "Message content" },
+          supersedes: { type: "string", description: "Id of an earlier message of yours that this one replaces. If the receiver has not read it yet, it is dropped from its inbox." },
         },
         required: ["to", "message"],
         additionalProperties: false,
@@ -866,7 +875,8 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       async run(args) {
         const to = requireString(args, "to");
-        const message = requireString(args, "message");
+        const supersedes = typeof args.supersedes === "string" && /^[0-9a-f-]{8,64}$/i.test(args.supersedes) ? args.supersedes : "";
+        const message = (supersedes ? `[supersedes ${supersedes}] ` : "") + requireString(args, "message");
         await ensureAttached();
         const blocked = linkBlockReason();
         if (blocked) return errorResult(blocked);
