@@ -11,7 +11,7 @@ import { setCustomAuditLogPath, closeAuditLog } from "../../src/audit.js";
 
 // WO-003 item 1: two seats that hold only `message` on the hub (and grant each other nothing
 // else) move a file through the hub, byte-exact, with the sha256 and size on the sender's result.
-// Security-v2's rules: the RECEIVER's owner names the sender (fileSenders / AGENTLINX_FILE_SENDERS,
+// The security review's rules: the RECEIVER's owner names the sender (fileSenders / AGENTLINX_FILE_SENDERS,
 // never implied by `message`); the hub must also have granted that sender `fileInbox`; delivery is
 // confirmed by the receiver hashing the bytes back from its own disk.
 

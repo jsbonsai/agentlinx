@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { getOption } from "./options.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1308,6 +1309,20 @@ export function sanitizeInviteGrant(grant: unknown): Partial<DevicePermissions> 
   for (const key of INVITE_GRANTABLE) {
     if ((grant as Record<string, unknown>)[key] === true) out[key] = true;
   }
+  return out;
+}
+
+/**
+ * What a device that joins by invite may do before anyone raises it, from the `inviteDefaultGrants`
+ * option (default `message` only). Only the safe, invite-grantable set plus `observe` is honored.
+ */
+export function inviteDefaultPermissions(): Partial<DevicePermissions> {
+  const out: Partial<DevicePermissions> = {};
+  let listed: string[] = [];
+  try {
+    listed = getOption<string[]>("inviteDefaultGrants");
+  } catch {}
+  for (const key of INVITE_GRANTABLE) if (listed.includes(key)) out[key] = true;
   return out;
 }
 

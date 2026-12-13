@@ -877,6 +877,27 @@ async function runDoctor(flags) {
     if (by.offlineQueueMax.value > 0 && by.offlineQueueMax.source === "default") {
       findings.push({ id: "queue-default", severity: "info", message: "offlineQueueMax is set but only by default", fix: "None needed." });
     }
+    // Paired devices whose names overlap: a peer is then reached by a name nobody typed.
+    try {
+      const identityMod = await loadTypeScript(new URL("../src/identity.ts", import.meta.url).href, "omp-link");
+      const devs = [...identityMod.loadPairedDevices(ompDir).values()];
+      const norm = (x) => String(x).normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
+      for (let i = 0; i < devs.length; i++) {
+        for (let j = i + 1; j < devs.length; j++) {
+          const a = norm(devs[i].deviceName), b = norm(devs[j].deviceName);
+          if (a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`)) {
+            findings.push({ id: "name-collision", severity: "warn", message: `paired devices "${plainLine(devs[i].deviceName, 64)}" and "${plainLine(devs[j].deviceName, 64)}" have overlapping names; one of them is reached by a different name than people type`, fix: "agentlinx devices rename <device> <new-name>" });
+          }
+        }
+      }
+    } catch {}
+    // A running hub also knows which connected agents had to be suffixed with @<fingerprint>.
+    try {
+      const snap = await requestLocalHubRpc("snapshot_presence", {});
+      if (snap.ok && Array.isArray(snap.result.collisions)) {
+        for (const c of snap.result.collisions) if (c.kind === "suffixed") findings.push({ id: "name-collision", severity: "warn", message: plainLine(String(c.detail), 240), fix: "agentlinx devices rename <device> <new-name>" });
+      }
+    } catch {}
     report.options = effective.map((o) => ({ name: o.name, value: o.value, source: o.source, env: o.env }));
     report.findings = findings;
   } catch (err) {
@@ -1597,8 +1618,9 @@ async function runPresence(flags, positionals) {
   const all = snap.ok && Array.isArray(snap.result.presence) ? snap.result.presence : [];
   const want = positionals[0];
   const rows = want ? all.filter((r) => r.name === want) : all;
+  const collisions = snap.ok && Array.isArray(snap.result.collisions) ? snap.result.collisions : [];
   if (flags.json === true) {
-    readRpcJson(snap, SNAPSHOT_SCHEMAS.presence, { presence: rows });
+    readRpcJson(snap, SNAPSHOT_SCHEMAS.presence, { presence: rows, collisions });
     return want && snap.ok && rows.length === 0 ? EXIT.ERROR : readRpcCode(snap);
   }
   if (!snap.ok) {
@@ -1610,6 +1632,10 @@ async function runPresence(flags, positionals) {
     return want ? EXIT.ERROR : EXIT.OK;
   }
   for (const r of rows) {
+    if (r.state === "unknown" && typeof r.note === "string") {
+      emit(`  ${[plainLine(String(r.name), 64), plainLine(r.note, 80), r.client_version ? `client ${plainLine(String(r.client_version), 32)}` : null, "connected"].filter(Boolean).join(" · ")}`);
+      continue;
+    }
     const age = typeof r.updated_at === "number" ? `${Math.max(0, Math.round((Date.now() - r.updated_at) / 1000))}s ago` : "never";
     const bits = [
       plainLine(String(r.name), 64),
@@ -1619,9 +1645,11 @@ async function runPresence(flags, positionals) {
       `updated ${age}`,
       r.connected ? "connected" : "not connected",
       r.stale ? "STALE" : null,
+      r.client_version ? `client ${plainLine(String(r.client_version), 32)}` : null,
     ].filter(Boolean);
     emit(`  ${bits.join(" · ")}`);
   }
+  for (const c of collisions) emit(`  WARNING name collision: ${plainLine(String(c.detail), 240)}`);
   return EXIT.OK;
 }
 
@@ -3477,6 +3505,46 @@ function manualEntry(app, launcher) {
  * "already" (nothing to change), "manual" (the human must; `detail` says what), "native" (the
  * omp/pi extension already provides the link tools), "failed".
  */
+/** Is `pairedRoomsFallback` on? Environment, then the default state dir's link.json, then the default (on). */
+function pairedRoomsFallbackOn() {
+  const env = process.env.AGENTLINX_PAIRED_ROOMS_FALLBACK;
+  if (env !== undefined && env !== "") return !/^(0|false|no|off)$/i.test(env.trim());
+  try {
+    const dir = process.env.AGENTLINX_DIR || process.env.OMP_DIR || join(homedir(), ".agentlinx");
+    const v = JSON.parse(readFileSync(join(dir, "link.json"), "utf8"))?.options?.pairedRoomsFallback;
+    if (typeof v === "boolean") return v;
+  } catch {}
+  return true;
+}
+
+/** The rooms this device is paired in, found on disk (mirror of discoverPairedRooms in src/multi/server.ts). */
+function discoverPairedRoomsSync() {
+  const found = [];
+  const paired = (dir) => existsSync(join(dir, "paired-devices.json")) || existsSync(join(dir, "link.json"));
+  const root = join(homedir(), ".agentlinx", "rooms");
+  try {
+    for (const e of readdirSync(root, { withFileTypes: true })) {
+      if (e.isDirectory() && SAFE_NAME.test(e.name) && paired(join(root, e.name))) found.push({ name: e.name, dir: join(root, e.name) });
+    }
+  } catch {}
+  for (const [name, dir] of [["default", join(homedir(), ".agentlinx")], ["omp", join(homedir(), ".omp")]]) {
+    if (paired(dir) && !found.some((f) => f.dir === dir)) found.push({ name, dir });
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * With no rooms file, wire the rooms this device is already paired in, so a new agent app joins
+ * the room the device is in and not an empty "lab". Never overwrites an existing rooms file.
+ */
+function wirePairedRooms() {
+  const file = defaultRoomsFilePath();
+  if (existsSync(file) || !pairedRoomsFallbackOn()) return { file, rooms: [], skipped: existsSync(file) ? "rooms file exists" : "pairedRoomsFallback is off" };
+  const rooms = discoverPairedRoomsSync();
+  for (const r of rooms) registerRoom(file, r.name, r.dir);
+  return { file, rooms: rooms.map((r) => r.name), skipped: rooms.length === 0 ? "this device is paired in no room yet" : null };
+}
+
 function connectHarnesses({ apply, only }) {
   const apps = agentApps().filter((a) => !only || a.id === only);
   const root = ensureStableInstall({ create: apply && apps.some((a) => a.found) });
@@ -3526,7 +3594,11 @@ function connectHarnesses({ apply, only }) {
       applied.push(result);
     }
   }
-  return { ok: true, apply, root, detected, applied };
+  let rooms = null;
+  if (apply && applied.some((a) => a.ok)) {
+    try { rooms = wirePairedRooms(); } catch (err) { rooms = { file: defaultRoomsFilePath(), rooms: [], skipped: `could not write: ${err?.message || String(err)}` }; }
+  }
+  return { ok: true, apply, root, detected, applied, ...(rooms ? { rooms } : {}) };
 }
 
 function renderConnect(report) {
@@ -3561,6 +3633,9 @@ function renderConnect(report) {
     }
     if (a.note) lines.push(`         ${"".padEnd(20)} ${a.note}`);
     if (a.skillsError) lines.push(`         ${"".padEnd(20)} skills not installed: ${a.skillsError}`);
+  }
+  if (report.rooms && report.rooms.rooms.length > 0) {
+    lines.push(`  rooms   wired to the room${report.rooms.rooms.length === 1 ? "" : "s"} this device is paired in: ${report.rooms.rooms.join(", ")} (${report.rooms.file.split(homedir() + "/").join("~/")})`);
   }
   const changed = report.applied.filter((a) => a.status === "done");
   if (changed.length > 0) {

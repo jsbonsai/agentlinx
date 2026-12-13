@@ -204,7 +204,8 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     const r = row("mini");
     assert.deepStrictEqual(
       Object.keys(r).sort(),
-      ["agent_instance_id", "connected", "level", "name", "principal", "stale", "state", "updated_at"],
+      // client_version is not presence: the hub adds it from the connection's hello.
+      ["agent_instance_id", "client_version", "connected", "level", "name", "principal", "stale", "state", "updated_at"],
     );
     assert.strictEqual(r.level, "minimal");
     // Control: the same event on a full seat does carry the model, so the absence above is the setting.

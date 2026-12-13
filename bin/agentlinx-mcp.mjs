@@ -197,6 +197,7 @@ if (!multi && !httpMode) {
   }
   const {
     loadRooms, loadRepoPreconfig, applyRepoPreconfig, startMultiServer, resolveLaunchWorkspace, deriveTerminalName,
+    discoverPairedRooms,
   } = await loadTypeScript(
     new URL("../src/multi/server.ts", import.meta.url).href,
     "agentlinx-mcp",
@@ -221,8 +222,21 @@ if (!multi && !httpMode) {
     // so serve the room `up` creates by default instead: its tools report "no room" and attach on
     // the next call once `up` has run. This only reads; the room is still started by a human.
     if (roomsFile === DEFAULT_ROOMS_FILE && effectivePairs.length === 0 && !existsSync(roomsFile)) {
-      config = loadRooms(undefined, [`${DEFAULT_ROOM}=${join(homedir(), ".agentlinx", "rooms", DEFAULT_ROOM)}`], fallback);
-      process.stderr.write(`agentlinx-mcp: ${roomsFile} does not exist yet; serving room "${DEFAULT_ROOM}", which \`agentlinx up\` starts\n`);
+      // Prefer the rooms this device is already paired in; only with none is it the empty "lab".
+      const optionsMod = await loadTypeScript(new URL("../src/options.ts", import.meta.url).href, "agentlinx-mcp");
+      let useDiscovery = true;
+      try {
+        optionsMod.loadConfigOptions(process.env.AGENTLINX_DIR || process.env.OMP_DIR || join(homedir(), ".agentlinx"));
+        useDiscovery = optionsMod.getOption("pairedRoomsFallback") !== false;
+      } catch {}
+      const discovered = useDiscovery ? discoverPairedRooms(homedir()) : [];
+      if (discovered.length > 0) {
+        config = loadRooms(undefined, discovered.map((d) => `${d.name}=${d.dir}`), fallback);
+        process.stderr.write(`agentlinx-mcp: ${roomsFile} does not exist; serving the rooms this device is paired in: ${discovered.map((d) => d.name).join(", ")}\n`);
+      } else {
+        config = loadRooms(undefined, [`${DEFAULT_ROOM}=${join(homedir(), ".agentlinx", "rooms", DEFAULT_ROOM)}`], fallback);
+        process.stderr.write(`agentlinx-mcp: ${roomsFile} does not exist yet and this device is paired in no room; serving room "${DEFAULT_ROOM}", which \`agentlinx up\` starts\n`);
+      }
     } else {
       fail(err instanceof Error ? err.message : String(err));
     }

@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { packageVersion } from "./version.js";
 import { getOption, loadConfigOptions } from "./options.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -49,6 +50,7 @@ import {
   deriveLocalSas,
   createInvite,
   sanitizeInviteGrant,
+  inviteDefaultPermissions,
 } from "./identity.js";
 
 import {
@@ -1654,6 +1656,7 @@ export class LinkNode {
     // A restarted agent says which instance it was. Same device key, so the same trust domain:
     // the stale connection still holding that instance (half-open, not yet swept) is dropped
     // now, and the newcomer takes its own name back rather than `name@<fp>` beside a ghost.
+    ctx.clientVersion = msg.clientVersion;
     if (msg.previousAgentInstanceId && msg.previousAgentInstanceId !== msg.agentInstanceId) {
       this.evictSupersededInstance(socket, peerCert.principalId, msg.previousAgentInstanceId);
     }
@@ -1710,7 +1713,7 @@ export class LinkNode {
           // ...unless the host decided, when it minted this invite, that it also admits read
           // access or the file inbox (`up --grant`, `invite --grant`). That is the same owner
           // decision taken earlier, bounded by INVITE_GRANTABLE; exec is never in it.
-          permissions: { ...NO_PERMISSIONS, message: true, ...sanitizeInviteGrant(inviteRes.invite?.grant) },
+          permissions: { ...NO_PERMISSIONS, message: true, ...inviteDefaultPermissions(), ...sanitizeInviteGrant(inviteRes.invite?.grant) },
           pairedAt: Date.now(),
           lastSeen: Date.now(),
           lastAddress: ctx.remoteAddress,
@@ -3210,10 +3213,49 @@ export class LinkNode {
 
   /** Hub role: one row per live member (unknown when it never published) plus seats that left. */
   private presenceRows(): unknown[] {
+    const versions = new Map<string, string>();
+    for (const c of this.hubConnections.values()) {
+      if (c.agentInstanceId && c.clientVersion) versions.set(c.agentInstanceId, c.clientVersion);
+    }
+    if (this.role === "hub") versions.set(this.agentInstanceId, packageVersion());
     const members = this.getConnectedTerminalsList()
       .filter((t) => typeof t.agentInstanceId === "string")
-      .map((t) => ({ name: t.name, principal: t.principalId ?? "", agentInstanceId: t.agentInstanceId as string }));
+      .map((t) => ({
+        name: t.name,
+        principal: t.principalId ?? "",
+        agentInstanceId: t.agentInstanceId as string,
+        clientVersion: versions.get(t.agentInstanceId as string),
+      }));
     return this.presenceOf().list(members, Date.now());
+  }
+
+  /**
+   * Names that did not come out the way their owner meant: an agent the hub had to suffix with
+   * `@<fingerprint>` because its name was taken, and paired devices whose names overlap (equal, or
+   * one is the other plus a `.label`). Either way a peer is reached by a different name than the
+   * one people type, so it is reported, not left to be noticed.
+   */
+  public getNameCollisions(): Array<{ kind: "suffixed" | "overlap"; name: string; with?: string; detail: string }> {
+    const out: Array<{ kind: "suffixed" | "overlap"; name: string; with?: string; detail: string }> = [];
+    const norm = (x: string) => x.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase();
+    for (const c of this.hubConnections.values()) {
+      if (c.phase !== "authenticated") continue;
+      const m = /^(.+)@[0-9a-f]{6}$/i.exec(c.displayName);
+      if (m) {
+        out.push({ kind: "suffixed", name: c.displayName, with: m[1], detail: `"${m[1]}" was already taken, so this agent is reachable only as "${c.displayName}". Rename one of the devices: agentlinx devices rename <device> <new-name>` });
+      }
+    }
+    const devices = [...loadPairedDevices(this.customOmpDir).values()];
+    for (let i = 0; i < devices.length; i++) {
+      for (let j = i + 1; j < devices.length; j++) {
+        const a = norm(devices[i].deviceName);
+        const b = norm(devices[j].deviceName);
+        if (a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`)) {
+          out.push({ kind: "overlap", name: devices[i].deviceName, with: devices[j].deviceName, detail: `devices "${devices[i].deviceName}" and "${devices[j].deviceName}" overlap; rename one: agentlinx devices rename <device> <new-name>` });
+        }
+      }
+    }
+    return out;
   }
 
   private receiptView(e: ReturnType<ReceiptStore["get"]> & object): Record<string, unknown> {
@@ -3755,7 +3797,7 @@ export class LinkNode {
             return;
           }
           if (req.action === "snapshot_presence") {
-            sendRes(true, { presence: this.presenceRows(), queued: this.getOfflineQueueCounts() });
+            sendRes(true, { presence: this.presenceRows(), queued: this.getOfflineQueueCounts(), collisions: this.getNameCollisions() });
             return;
           }
           if (req.action === "snapshot_receipt") {
@@ -4364,6 +4406,7 @@ export class LinkNode {
           cwd: process.cwd(),
           ...(this.agentLabel ? { agentLabel: this.agentLabel } : {}),
           receipts: true,
+          clientVersion: packageVersion(),
           ...this.previousInstanceClaim(),
         };
 

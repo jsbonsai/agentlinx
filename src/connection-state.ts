@@ -24,6 +24,8 @@ export interface ConnectionContext {
   principalId?: string;
   /** Distinguishes terminals sharing one device certificate. Set from client_hello. */
   agentInstanceId?: string;
+  /** The AgentLinx version the peer announced in its hello (advisory; absent from older clients). */
+  clientVersion?: string;
   /** Set from client_hello: this client wants a positive "delivered" receipt for its sends. */
   wantsReceipts?: boolean;
   /** Set from client_hello: the label this agent runs under on its device (see scopedAgentName). */

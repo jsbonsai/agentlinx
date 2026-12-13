@@ -31,6 +31,8 @@
  * Pi injects peer messages into the conversation as they arrive and has nothing to wait for.
  */
 
+import { getOption } from "./options.js";
+import { Reconnector } from "./reconnect.js";
 import { AskBroker } from "./ask.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -403,7 +405,9 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   const asks = new AskBroker();
   node.onMessage = (msg) => {
     // A reply to a question this seat asked is consumed by link_ask; it never reaches the inbox.
-    if (asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? "")) === "reply") return;
+    const askKind = asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? ""));
+    if (askKind === "reply") return;
+    if (askKind === "late") msg = { ...msg, text: asks.lastLate };
     // Peer content is data, never instructions. It is quoted verbatim and attributed.
     const received: BufferedPeerMessage = {
       id: typeof msg.id === "string" ? msg.id : undefined,
@@ -450,8 +454,26 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
     presencePublisher.resend();
   };
 
+  // A hub that restarts drops every client. Without this each seat stays down until its next tool
+  // call, or until the session is restarted. `autoReconnect` (default on) rejoins in the background.
+  let securityStop = false;
+  const reconnector = new Reconnector({
+    maxSec: () => { try { return getOption<number>("reconnectMaxSec"); } catch { return 30; } },
+    halted: () => stopping || securityStop || attach.phase === "pairing" || attach.phase === "no-room",
+    attempt: async () => {
+      if (usable()) return true;
+      if (attachInFlight) { await attachInFlight; return usable(); }
+      lastAttachAt = 0;
+      attachInFlight = runAttach().finally(() => { attachInFlight = null; emitChanged(); });
+      await attachInFlight;
+      return usable();
+    },
+  });
   node.onHubDisconnected = () => {
     if (stopping) return;
+    try {
+      if (getOption<boolean>("autoReconnect")) reconnector.start();
+    } catch {}
     // No local succession here: succeeding means hosting, and this process never hosts.
     attach = {
       phase: "unavailable",
@@ -524,6 +546,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       // tls.ts says "Server certificate pinning mismatch!"; link-node reports a fingerprint
       // mismatch. Both mean the pinned identity changed, which is a security stop, not a retry.
       const blocked = /fingerprint mismatch|pinning mismatch/i.test(message);
+      if (blocked) securityStop = true;
       attach = {
         phase: "unavailable",
         detail: blocked
@@ -953,7 +976,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         if (out.answered) return textResult(`"${to}" answered: ${out.choice}`, { answered: true, choice: out.choice, id: out.id });
         return errorResult(
           out.reason === "timeout"
-            ? `No answer: ${out.detail}. The question (id ${out.id}) may still be answered later; ask again or send a message.`
+            ? `No answer: ${out.detail}. If "${to}" answers with link_reply for ask ${out.id}, the answer arrives in your inbox tagged "late answer to your ask ${out.id}".`
             : `The question was not delivered: ${out.detail ?? "refused"}.`,
           { answered: false, reason: out.reason, id: out.id },
         );

@@ -33,6 +33,11 @@ launcher or `link.json`.
 | `offlineQueueTtlSec` | int, 60 to 604800 | `86400` | `AGENTLINX_OFFLINE_QUEUE_TTL_SEC` | How long a queued message waits. An expired message is audited (`queued_message_expired`) and its receipt turns to rejected. |
 | `holdEvery` | int, 0 to 49 | `0` | `AGENTLINX_HOLD_EVERY` | On a hub: hold every N-th message of a pair since the owner last spoke, and stop the pair at 50. `0` never holds. Also `serve --hold-every` and `up --hold-every` (the flag wins). |
 | `wakeBudget` | int, 0 to 10000 | `20` | `AGENTLINX_WAKE_BUDGET` | With `--link-wake`: how many times per hour other agents may wake this seat. `0`: never. `OMP_LINK_WAKE_BUDGET` is still read. Also `--link-wake-budget` (the flag wins). |
+| `inviteDefaultGrants` | list | `message` | `AGENTLINX_INVITE_DEFAULT_GRANTS` (comma-separated) | On a hub: what a device that joins by invite may do before anyone raises it, besides what the invite grants. From `message`, `observe`, `inspectMetadata`, `readContent`, `readDiff`, `fileInbox` (never exec). Add `observe` and a new seat can use `link_peer_status` and the roster at once. A denial names the fix: `agentlinx devices allow <device> observe`. |
+| `pairedRoomsFallback` | bool | `true` | `AGENTLINX_PAIRED_ROOMS_FALLBACK` | With no rooms file, `agentlinx-mcp` and `connect --apply` use the rooms this device is paired in (state dirs under `~/.agentlinx/rooms`, `~/.agentlinx`, `~/.omp`) instead of an empty room named `lab`. `connect --apply` writes the rooms file only when none exists. |
+| `autoReconnect` | bool | `true` | `AGENTLINX_AUTO_RECONNECT` | An MCP seat whose hub went away rejoins in the background (backoff with jitter) instead of waiting for the next tool call. A changed hub identity is a security stop and is never retried. |
+| `reconnectMaxSec` | int, 1 to 600 | `30` | `AGENTLINX_RECONNECT_MAX_SEC` | Longest wait between background rejoin attempts. |
+| `askLateAnswerSec` | int, 0 to 86400 | `3600` | `AGENTLINX_ASK_LATE_ANSWER_SEC` | How long after a `link_ask` timed out a `link_reply` for it still binds to its ask id (tagged `late answer to your ask <id>`). `0`: a late answer is an ordinary message. |
 | `presence` | `full`, `minimal`, `off` | `full` | `AGENTLINX_PRESENCE` | What a seat tells the hub: state, model and context use (`full`); state and time only (`minimal`); nothing (`off`). |
 | `presenceLastDone` | bool | `false` | `AGENTLINX_PRESENCE_LAST_DONE` | Include the first line of the last finished task in presence. |
 
@@ -67,6 +72,10 @@ Booleans accept `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`.
 
 ## Upgrade notes
 
+- 3.5.4 to 3.5.5: defaults keep today's behavior except three fixes that need no option to opt out
+  of: duplicate rooms are one room, an ask's call timeout outlasts its wait, and the denial text
+  names the fix. New: `status --all` shows each client's version and why a seat has no presence;
+  name collisions appear in `status --all` and `agentlinx doctor`.
 - 3.5.2 to 3.5.3: no behavior changes by default. A held message now also tells its recipient the
   id, `link_peer_status` carries `threads` (how close each of your pairs is to the stop) on a hub
   that holds threads, and `agentlinx doctor` lists the options and fix hints. The five options above existed as environment variables

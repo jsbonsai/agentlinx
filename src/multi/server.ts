@@ -89,20 +89,66 @@ export function loadRooms(file: string | undefined, pairs: string[], defaultTerm
       rooms.push({ name: r.name, dir: r.dir, terminalName });
     }
   }
+  const fromFile = rooms.length;
   for (const pair of pairs) {
     const eq = pair.indexOf("=");
     if (eq <= 0) throw new Error(`--room takes name=dir, got "${pair}"`);
     rooms.push({ name: pair.slice(0, eq), dir: pair.slice(eq + 1), terminalName: fallbackName });
   }
-  const seen = new Set<string>();
-  for (const room of rooms) {
+  // The same room named by a rooms file and again by --room is one room, not an error. The same
+  // name for two different directories is still refused: which one is meant would be a guess.
+  // Listing one room twice inside the rooms file is still a mistake and is refused.
+  const seen = new Map<string, string>();
+  const unique: Room[] = [];
+  for (const [i, room] of rooms.entries()) {
     if (!ROOM_NAME.test(room.name)) throw new Error(`room name "${room.name}" must match ${ROOM_NAME}`);
-    if (seen.has(room.name)) throw new Error(`room "${room.name}" is listed twice`);
-    seen.add(room.name);
     room.dir = path.resolve(expandHome(room.dir));
+    const earlier = seen.get(room.name);
+    if (earlier !== undefined) {
+      if (i >= fromFile && earlier === room.dir) continue;
+      throw new Error(i >= fromFile ? `room "${room.name}" is listed twice with different directories (${earlier} and ${room.dir})` : `room "${room.name}" is listed twice`);
+    }
+    seen.set(room.name, room.dir);
+    unique.push(room);
   }
+  rooms.length = 0;
+  rooms.push(...unique);
   if (rooms.length === 0) throw new Error("no rooms configured");
   return { rooms };
+}
+
+/**
+ * How long the multi-room server waits for a room's child to finish one pass-through call.
+ * `link_ask` waits for the answer inside the child, so its call must outlast that wait; at a flat
+ * 30 s an ask with a 30 s timeout was reported as "no answer from the room's MCP child".
+ */
+export function passThroughTimeoutMs(tool: string, args: Record<string, unknown>): number {
+  if (tool === "link_send_file") return 120_000;
+  if (tool === "link_ask") return (Math.min(600, Math.max(5, Number(args.timeoutSec) || 120)) + 15) * 1000;
+  return 30_000;
+}
+
+/**
+ * The rooms this device is already paired in, found on disk: every state dir under
+ * `~/.agentlinx/rooms/` that holds a paired-devices store, plus `~/.agentlinx` and `~/.omp` when
+ * they hold one. Reads only. This is what an MCP server serves when no rooms file exists, so it
+ * joins the room the device is in rather than an empty one named "lab".
+ */
+export function discoverPairedRooms(home: string): Array<{ name: string; dir: string }> {
+  const found: Array<{ name: string; dir: string }> = [];
+  const paired = (dir: string) => fs.existsSync(path.join(dir, "paired-devices.json")) || fs.existsSync(path.join(dir, "link.json"));
+  const roomsRoot = path.join(home, ".agentlinx", "rooms");
+  try {
+    for (const e of fs.readdirSync(roomsRoot, { withFileTypes: true })) {
+      if (e.isDirectory() && ROOM_NAME.test(e.name) && paired(path.join(roomsRoot, e.name))) {
+        found.push({ name: e.name, dir: path.join(roomsRoot, e.name) });
+      }
+    }
+  } catch {}
+  for (const [name, dir] of [["default", path.join(home, ".agentlinx")], ["omp", path.join(home, ".omp")]] as const) {
+    if (paired(dir) && !found.some((f) => f.dir === dir)) found.push({ name, dir });
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** One teammate as the local team file describes it. Descriptive only, never authority. */
@@ -695,7 +741,7 @@ export function createMultiRuntime(
         }
         await conn.whenReady();
         const { room: _room, ...rest } = args;
-        const r = await conn.callTool(name, rest, name === "link_send_file" ? 120_000 : 30_000);
+        const r = await conn.callTool(name, rest, passThroughTimeoutMs(name, rest));
         if (r.failure) return text(`Room ${slot.room.name}: ${r.failure}`, roomView(slot), true);
         // Never regex-strip arbitrary file/git content returned by link_exec.
         const cleaned = name === "link_exec" ? r.text : cleanChildText(r.text);

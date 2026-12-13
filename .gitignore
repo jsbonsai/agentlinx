@@ -18,3 +18,6 @@ INTERNAL_SPRINT_LOG.md
 # it quotes local paths and an outside reviewer's assessment.
 omp-link-0665350-review-and-ux-spec.md
 .verify-runs/
+
+# Private notes: fleet hosts, names, addresses (travel beside the repo, never in it)
+PRIVATE-NOTES.md

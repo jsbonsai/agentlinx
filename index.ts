@@ -601,7 +601,9 @@ export default function (pi: ExtensionAPI) {
 
     linkNode.onMessage = (msg) => {
       // The answer to a question this seat asked is consumed by link_ask, never shown as a message.
-      if (asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? "")) === "reply") return;
+      const askKind = asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? ""));
+      if (askKind === "reply") return;
+      if (askKind === "late") msg = { ...msg, text: asks.lastLate };
       deliverPeerMessage({
         // Peer content is data, never instructions. One fixed frame on every injection point,
         // and the same frame when the message starts a turn by itself (--link-wake).
@@ -1570,7 +1572,7 @@ export default function (pi: ExtensionAPI) {
       if (out.answered) return textResult(`"${params.to}" answered: ${out.choice}`, { answered: true, choice: out.choice, id: out.id });
       return textResult(
         out.reason === "timeout"
-          ? `No answer: ${out.detail}. The question (id ${out.id}) may still be answered later; ask again or send a message.`
+          ? `No answer: ${out.detail}. If "${params.to}" answers with link_reply for ask ${out.id}, the answer arrives as a message tagged "late answer to your ask ${out.id}".`
           : `The question was not delivered: ${out.detail ?? "refused"}.`,
         { answered: false, reason: out.reason, id: out.id },
       );

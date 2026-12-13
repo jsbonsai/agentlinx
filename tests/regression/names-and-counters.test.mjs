@@ -15,7 +15,7 @@ import { classifyRefusal } from "../../src/presence.js";
 //   1  a restart of the same agent replaces its stale connection: no `@fp` beside a ghost
 //   2  hold/stop counters follow the device, not the name
 //   3  the sender sees `held / thread-hold` and what releases it; release and resume are owner-only
-//   4  the swap: cto -> manager-b, then manager-a -> cto; the mobile's `to: cto` reaches the new owner
+//   4  the swap: lead -> lead-old, then lead-new -> lead; the mobile's `to: lead` reaches the new owner
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function pollUntil(fn, ms = 6_000) {
@@ -37,8 +37,8 @@ async function pair(hub, client) {
 const names = (hub) => hub.getConnectedTerminalsList().map((t) => t.name).sort();
 
 describe("REGRESSION WO-002: names, counters and rename", () => {
-  let hub, hubDir, cto, ctoV2, mobile;
-  const inbox = { cto: [], ctoV2: [], mobile: [] };
+  let hub, hubDir, lead, leadNew, mobile;
+  const inbox = { lead: [], leadNew: [], mobile: [] };
   const dir = {};
 
   before(async () => {
@@ -46,19 +46,19 @@ describe("REGRESSION WO-002: names, counters and rename", () => {
     hubDir = mk("wo2-hub-");
     hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "wo2-hub", sessionId: "wo2", holdEvery: 3 });
     await hub.startHub();
-    for (const n of ["cto", "ctoV2", "mobile"]) dir[n] = mk(`wo2-${n}-`);
-    cto = new LinkNode({ port: 0, customOmpDir: dir.cto, terminalName: "cto" });
-    ctoV2 = new LinkNode({ port: 0, customOmpDir: dir.ctoV2, terminalName: "manager-a" });
+    for (const n of ["lead", "leadNew", "mobile"]) dir[n] = mk(`wo2-${n}-`);
+    lead = new LinkNode({ port: 0, customOmpDir: dir.lead, terminalName: "lead" });
+    leadNew = new LinkNode({ port: 0, customOmpDir: dir.leadNew, terminalName: "lead-new" });
     mobile = new LinkNode({ port: 0, customOmpDir: dir.mobile, terminalName: "mobile" });
-    cto.onMessage = (m) => inbox.cto.push(m);
-    ctoV2.onMessage = (m) => inbox.ctoV2.push(m);
+    lead.onMessage = (m) => inbox.lead.push(m);
+    leadNew.onMessage = (m) => inbox.leadNew.push(m);
     mobile.onMessage = (m) => inbox.mobile.push(m);
-    for (const c of [cto, ctoV2, mobile]) await pair(hub, c);
-    assert.ok(await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "manager-a")));
+    for (const c of [lead, leadNew, mobile]) await pair(hub, c);
+    assert.ok(await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "lead-new")));
   });
 
   after(async () => {
-    for (const n of [cto, ctoV2, mobile, hub]) { try { await n?.stop(); } catch {} }
+    for (const n of [lead, leadNew, mobile, hub]) { try { await n?.stop(); } catch {} }
     closeAuditLog(); setCustomAuditLogPath(null);
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
   });
@@ -88,13 +88,13 @@ describe("REGRESSION WO-002: names, counters and rename", () => {
     // The old object is the ghost; the new one is the seat from here on.
     mobile = again;
     mobile.onMessage = (m) => inbox.mobile.push(m);
-    assert.ok(await pollUntil(() => names(hub).includes("cto")));
+    assert.ok(await pollUntil(() => names(hub).includes("lead")));
   });
 
   test("2+3: the sender sees held/thread-hold; counters belong to the seat; release is owner-only", async () => {
-    assert.strictEqual((await mobile.sendMessageDetailed("cto", "m1")).delivered, true);
-    assert.strictEqual((await mobile.sendMessageDetailed("cto", "m2")).delivered, true);
-    const third = await mobile.sendMessageDetailed("cto", "m3-held");
+    assert.strictEqual((await mobile.sendMessageDetailed("lead", "m1")).delivered, true);
+    assert.strictEqual((await mobile.sendMessageDetailed("lead", "m2")).delivered, true);
+    const third = await mobile.sendMessageDetailed("lead", "m3-held");
     assert.strictEqual(third.delivered, false);
     const c = classifyRefusal(String(third.reason));
     assert.strictEqual(c.state, "held");
@@ -107,59 +107,59 @@ describe("REGRESSION WO-002: names, counters and rename", () => {
     assert.strictEqual(res.ok, false);
     assert.strictEqual(hub.getHeldMessages().length, 1);
     // Control: a fourth message in the pair is refused too, with the second wording.
-    const fourth = await mobile.sendMessageDetailed("cto", "m4");
+    const fourth = await mobile.sendMessageDetailed("lead", "m4");
     assert.strictEqual(classifyRefusal(String(fourth.reason)).reason, "thread-hold");
   });
 
-  test("4: the swap: cto -> manager-b, manager-a -> cto; nothing is inherited, the held message stays with its seat", async () => {
-    const before = hub.getThreadCounters().find((t) => t.pair.includes("cto") && t.pair.includes("mobile"));
+  test("4: the swap: lead -> lead-old, lead-new -> lead; nothing is inherited, the held message stays with its seat", async () => {
+    const before = hub.getThreadCounters().find((t) => t.pair.includes("lead") && t.pair.includes("mobile"));
     assert.ok(before && before.held === 1 && before.count >= 3);
-    const oldSeat = before.seats.find((s) => s.startsWith(cto.identity.principalId));
-    assert.ok(oldSeat, "the thread is keyed by the cto device's seat");
+    const oldSeat = before.seats.find((s) => s.startsWith(lead.identity.principalId));
+    assert.ok(oldSeat, "the thread is keyed by the lead device's seat");
 
     // Taking a name that is still held is refused: no merge, no suffix.
-    const blocked = hub.renameDevice("manager-a", "cto", "test");
+    const blocked = hub.renameDevice("lead-new", "lead", "test");
     assert.strictEqual(blocked.ok, false);
     assert.match(blocked.error, /rename that one first/);
     // Only the owner: a seat's RPC is refused.
-    assert.strictEqual((await mobile.executeRemoteRpc(hub.identity.principalId, "device_rename", { device: "cto", to: "x" })).ok, false);
+    assert.strictEqual((await mobile.executeRemoteRpc(hub.identity.principalId, "device_rename", { device: "lead", to: "x" })).ok, false);
 
-    assert.strictEqual(hub.renameDevice("cto", "manager-b", "test").ok, true);
-    assert.ok(await pollUntil(() => names(hub).includes("manager-b") && !names(hub).includes("cto")));
-    assert.strictEqual(hub.renameDevice("manager-a", "cto", "test").ok, true);
-    assert.ok(await pollUntil(() => names(hub).includes("cto") && !names(hub).includes("manager-a")), `${names(hub)}`);
+    assert.strictEqual(hub.renameDevice("lead", "lead-old", "test").ok, true);
+    assert.ok(await pollUntil(() => names(hub).includes("lead-old") && !names(hub).includes("lead")));
+    assert.strictEqual(hub.renameDevice("lead-new", "lead", "test").ok, true);
+    assert.ok(await pollUntil(() => names(hub).includes("lead") && !names(hub).includes("lead-new")), `${names(hub)}`);
     assert.ok(
-      await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "cto" && t.principalId === ctoV2.identity.principalId)),
-      "the sender's roster learns who holds `cto` now",
+      await pollUntil(() => mobile.getConnectedTerminalsList().some((t) => t.name === "lead" && t.principalId === leadNew.identity.principalId)),
+      "the sender's roster learns who holds `lead` now",
     );
     assert.ok(readAuditLogs(100_000).filter((r) => r.type === "device_renamed" && r.by === "test").length >= 2);
 
     // The thread moved with the device that earned it.
     const old = hub.getThreadCounters().find((t) => t.seats.includes(oldSeat));
-    assert.deepStrictEqual(old.pair.includes("manager-b"), true);
+    assert.deepStrictEqual(old.pair.includes("lead-old"), true);
     assert.strictEqual(old.held, 1);
 
-    // The mobile's typed `to: cto` goes to the new owner, on a fresh thread: no hold, count 1.
-    const toNew = await mobile.sendMessageDetailed("cto", "for the new cto");
+    // The mobile's typed `to: lead` goes to the new owner, on a fresh thread: no hold, count 1.
+    const toNew = await mobile.sendMessageDetailed("lead", "for the new lead");
     assert.strictEqual(toNew.delivered, true, JSON.stringify(toNew));
-    assert.ok(await pollUntil(() => inbox.ctoV2.some((m) => m.text === "for the new cto")));
-    assert.ok(!inbox.cto.some((m) => m.text === "for the new cto"), "the old seat must not receive it");
-    const fresh = hub.getThreadCounters().find((t) => !t.seats.includes(oldSeat) && t.pair.includes("cto") && t.pair.includes("mobile"));
+    assert.ok(await pollUntil(() => inbox.leadNew.some((m) => m.text === "for the new lead")));
+    assert.ok(!inbox.lead.some((m) => m.text === "for the new lead"), "the old seat must not receive it");
+    const fresh = hub.getThreadCounters().find((t) => !t.seats.includes(oldSeat) && t.pair.includes("lead") && t.pair.includes("mobile"));
     assert.strictEqual(fresh.count, 1);
     assert.strictEqual(fresh.held, 0);
 
     // The old thread still holds its message and still answers to the old seat: the owner's
-    // release delivers it to manager-b (the Dev Mac), not to whoever has the name now.
-    const refused = await mobile.sendMessageDetailed("manager-b", "still held?");
+    // release delivers it to lead-old, not to whoever has the name now.
+    const refused = await mobile.sendMessageDetailed("lead-old", "still held?");
     assert.strictEqual(classifyRefusal(String(refused.reason)).reason, "thread-hold");
     const id = hub.getHeldMessages()[0].id;
     assert.strictEqual(hub.approveMessage(id, "test"), true);
-    assert.ok(await pollUntil(() => inbox.cto.some((m) => m.text === "m3-held")), "released to the seat that was addressed");
-    assert.ok(!inbox.ctoV2.some((m) => m.text === "m3-held"));
+    assert.ok(await pollUntil(() => inbox.lead.some((m) => m.text === "m3-held")), "released to the seat that was addressed");
+    assert.ok(!inbox.leadNew.some((m) => m.text === "m3-held"));
   });
 
   test("5: a name that is taken by another device is never silently reused", () => {
-    const r = hub.renameDevice("mobile", "cto", "test");
+    const r = hub.renameDevice("mobile", "lead", "test");
     assert.strictEqual(r.ok, false);
     assert.strictEqual(hub.renameDevice("nobody", "x", "test").ok, false);
     assert.strictEqual(hub.renameDevice("mobile", "bad‮name", "test").ok, false);

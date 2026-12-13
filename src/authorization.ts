@@ -135,6 +135,11 @@ export function requiredPermission(message: ApplicationMessage): RequiredCapabil
   }
 }
 
+/** The command that fixes a denial, for whoever reads it. Whoever hosts the room runs it. */
+function fixHint(req: string): string {
+  return `. Fix, on the machine that hosts the room: agentlinx devices allow <this device's name> ${req}`;
+}
+
 export function isActionPermitted(
   permissions: DevicePermissions | undefined,
   message: ApplicationMessage,
@@ -162,7 +167,7 @@ export function isActionPermitted(
     return {
       permitted: false,
       required: req,
-      reason: `Permission denied: "${req}" is explicitly denied for this device`,
+      reason: `Permission denied: "${req}" is explicitly denied for this device${fixHint(req)}`,
     };
   }
 
@@ -178,7 +183,7 @@ export function isActionPermitted(
   return {
     permitted: false,
     required: req,
-    reason: `Permission denied: action requires "${req}" capability, which is not granted to this device`,
+    reason: `Permission denied: action requires "${req}" capability, which is not granted to this device${fixHint(req)}`,
   };
 }
 

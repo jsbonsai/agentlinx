@@ -4,6 +4,31 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
+## 3.5.5 (unreleased)
+
+Seven gaps found dogfooding 3.5.4 on a real fleet.
+
+- **`connect --apply` joins the room the device is paired in.** With no rooms file it registers the
+  paired rooms (`~/.agentlinx/rooms/*`, `~/.agentlinx`, `~/.omp`) instead of leaving the agent on an
+  empty `lab`. Never overwrites an existing rooms file. Option `pairedRoomsFallback`.
+- **`agentlinx-mcp --rooms` with no rooms file** serves the paired rooms instead of failing, and a
+  room named by both the rooms file and `--room` is one room, not "listed twice". The same name for
+  two different directories is still refused.
+- **What a new device may do is an option** (`inviteDefaultGrants`, default `message` only), and a
+  permission denial now names the fix: `agentlinx devices allow <device> observe`.
+- **Name collisions are surfaced** in `status --all` and `agentlinx doctor`: an agent the hub had to
+  suffix with `@<fingerprint>`, and paired devices whose names overlap, with the rename command.
+- **Seats rejoin after a hub restart** by themselves (backoff with jitter, `autoReconnect`,
+  `reconnectMaxSec`), without a tool call or a session restart. A changed hub identity is never
+  retried.
+- **`status --all` shows each client's version** (a new optional hello field) and says why a seat
+  has no presence: `no presence yet (client 3.5.5)` or `no presence (pre-3.5.5 client, or presence is
+  off)`.
+- **`link_ask` through the multi-room server** no longer times out at 30 s: the call outlasts the
+  ask's own wait. A reply that arrives after the timeout, as `link_reply`, binds to its ask id and
+  reaches the inbox tagged `late answer to your ask <id>` (`askLateAnswerSec`). A peer that answers
+  in free text instead of `link_reply` cannot be bound.
+
 ## 3.5.4 (unreleased)
 
 ### Added

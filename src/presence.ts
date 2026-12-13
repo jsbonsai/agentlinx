@@ -61,6 +61,10 @@ export interface UnknownPresenceRow {
   connected: true;
   stale: true;
   updated_at: null;
+  /** What the client said its version is in its hello; null from a client that predates that. */
+  client_version: string | null;
+  /** Why there is no state: a client too old to publish, or one that has not yet. */
+  note: string;
 }
 
 export const LAST_DONE_MAX = 120;
@@ -171,7 +175,7 @@ export class PresenceStore {
    * record is `unknown`, never an error: that is every 3.5.0 peer.
    */
   list(
-    members: Array<{ name: string; principal: string; agentInstanceId: string }>,
+    members: Array<{ name: string; principal: string; agentInstanceId: string; clientVersion?: string }>,
     now: number,
   ): Array<PresenceRow | UnknownPresenceRow> {
     const rows: Array<PresenceRow | UnknownPresenceRow> = [];
@@ -188,11 +192,15 @@ export class PresenceStore {
           connected: true,
           stale: true,
           updated_at: null,
+          client_version: m.clientVersion ?? null,
+          note: m.clientVersion
+            ? `no presence yet (client ${m.clientVersion})`
+            : "no presence (pre-3.5.5 client, or presence is off)",
         });
         continue;
       }
       // The name can change under a seat (a restart that re-registered); the roster is the truth.
-      rows.push({ ...rec, name: m.name, connected: true, stale: now - rec.updated_at > this.staleMs });
+      rows.push({ ...rec, name: m.name, connected: true, stale: now - rec.updated_at > this.staleMs, ...(m.clientVersion ? { client_version: m.clientVersion } : {}) });
     }
     for (const [key, rec] of this.records) {
       if (seen.has(key)) continue;

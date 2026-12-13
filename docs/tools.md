@@ -130,7 +130,7 @@ the agent that was asked.
 `details.presence` is one row per agent, read from the hub's records:
 
 ```json
-{ "name": "manager-a", "state": "idle", "model": "claude-sonnet-5-5", "context_used_pct": 12,
+{ "name": "agent-b", "state": "idle", "model": "claude-sonnet-5-5", "context_used_pct": 12,
   "last_turn_ended_at": 1797119260190, "harness": "pi", "updated_at": 1797119262000,
   "connected": true, "stale": false }
 ```

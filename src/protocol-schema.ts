@@ -74,6 +74,8 @@ export interface ClientHelloMsg extends BaseMessage {
    * agent takes its own name back instead of being suffixed `@<fp>` next to its stale self.
    */
   previousAgentInstanceId?: string;
+  /** The sender's AgentLinx version, so the hub can tell an old client from a silent one. Advisory. */
+  clientVersion?: string;
 }
 
 export interface ServerHelloMsg extends BaseMessage {
@@ -500,6 +502,9 @@ export function parseWireMessage(
     else delete obj.agentLabel;
     if (typeof obj.previousAgentInstanceId !== "string" || obj.previousAgentInstanceId.length > 64) {
       delete obj.previousAgentInstanceId;
+    }
+    if (typeof obj.clientVersion !== "string" || !/^[0-9A-Za-z.+-]{1,32}$/.test(obj.clientVersion)) {
+      delete obj.clientVersion;
     }
   } else if (msgType === "server_hello") {
     if (!obj.roomId || typeof obj.roomId !== "string" || obj.roomId.length > 128) {

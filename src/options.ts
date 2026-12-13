@@ -60,6 +60,26 @@ export const OPTIONS: readonly OptionSpec[] = Object.freeze([
     doc: "With --link-wake: how many times per hour other agents may wake this seat. 0: never. OMP_LINK_WAKE_BUDGET is still read.",
   },
   {
+    name: "inviteDefaultGrants", type: "list", default: ["message"], env: "AGENTLINX_INVITE_DEFAULT_GRANTS",
+    doc: "On a hub: what a device that joins by invite may do before anyone raises it, besides what the invite itself grants. Comma-separated from: message, observe, inspectMetadata, readContent, readDiff, fileInbox. Default message only; add observe if peers should see link_peer_status and the roster.",
+  },
+  {
+    name: "pairedRoomsFallback", type: "bool", default: true, env: "AGENTLINX_PAIRED_ROOMS_FALLBACK",
+    doc: "When there is no rooms file, agentlinx-mcp and `connect --apply` use the rooms this device is already paired in (state dirs under ~/.agentlinx/rooms, ~/.agentlinx, ~/.omp) instead of an empty room named lab.",
+  },
+  {
+    name: "autoReconnect", type: "bool", default: true, env: "AGENTLINX_AUTO_RECONNECT",
+    doc: "An MCP seat whose hub went away keeps trying to rejoin in the background (backoff with jitter) instead of waiting for the next tool call. A changed hub identity is never retried.",
+  },
+  {
+    name: "reconnectMaxSec", type: "int", default: 30, env: "AGENTLINX_RECONNECT_MAX_SEC", min: 1, max: 600,
+    doc: "The longest wait between background rejoin attempts (seconds).",
+  },
+  {
+    name: "askLateAnswerSec", type: "int", default: 3600, env: "AGENTLINX_ASK_LATE_ANSWER_SEC", min: 0, max: 86400,
+    doc: "How long after a link_ask timed out a link_reply for it still binds to its ask id (it arrives tagged 'late answer to ask <id>'). 0: a late answer is an ordinary message.",
+  },
+  {
     name: "presence", type: "enum", default: "full", values: ["full", "minimal", "off"], env: "AGENTLINX_PRESENCE",
     doc: "What this seat tells the hub about itself: full (state, model, context use), minimal (state and time only), off (nothing).",
   },

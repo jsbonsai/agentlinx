@@ -9,6 +9,7 @@
 // A reply is accepted only from the peer that was asked (name and principal), never by id alone.
 
 import crypto from "node:crypto";
+import { getOption } from "./options.js";
 
 export interface AskOutcome {
   answered: boolean;
@@ -37,6 +38,14 @@ const ASK_RE = /^ASK ([0-9a-f-]{6,36}): ([\s\S]*?)(?: \[choices: ([\s\S]+)\])?$/
 const REPLY_RE = /^REPLY ([0-9a-f-]{6,36}): ([\s\S]+)$/i;
 const MAX_REMEMBERED = 64;
 
+interface Expired {
+  to: string;
+  principal: string | undefined;
+  choices: string[];
+  question: string;
+  until: number;
+}
+
 export function formatAsk(id: string, question: string, choices: string[]): string {
   return `ASK ${id}: ${question}${choices.length ? ` [choices: ${choices.join(" | ")}]` : ""}`;
 }
@@ -44,17 +53,20 @@ export function formatAsk(id: string, question: string, choices: string[]): stri
 export class AskBroker {
   private waiters = new Map<string, Waiter>();
   private received = new Map<string, Received>();
+  /** Asks that timed out, kept for `askLateAnswerSec` so a late answer still binds to its id. */
+  private expired = new Map<string, Expired>();
 
   /**
    * Look at one inbound message. "reply": it answered a question this seat asked (consumed, not
    * shown). "ask": a question arrived (remembered so link_reply can validate; still shown to the
    * model). "other": nothing to do.
    */
-  inbound(from: string, principal: string | undefined, text: string): "reply" | "ask" | "other" {
+  inbound(from: string, principal: string | undefined, text: string): "reply" | "ask" | "other" | "late" {
     const reply = REPLY_RE.exec(text);
     if (reply) {
       const w = this.waiters.get(reply[1]);
-      if (!w || w.from !== from || (w.principal && principal && w.principal !== principal)) return "other";
+      if (!w) return this.lateReply(reply[1], reply[2].trim(), from, principal) ? "late" : "other";
+      if (w.from !== from || (w.principal && principal && w.principal !== principal)) return "other";
       const choice = reply[2].trim();
       if (w.choices.length && !w.choices.some((c) => c.toLowerCase() === choice.toLowerCase())) return "other";
       clearTimeout(w.timer);
@@ -72,6 +84,21 @@ export class AskBroker {
     return "other";
   }
 
+  /** The text to show for the last late answer (set when `inbound` returned "late"). */
+  public lastLate = "";
+
+  private lateReply(id: string, choice: string, from: string, principal: string | undefined): boolean {
+    const e = this.expired.get(id);
+    if (!e) return false;
+    if (Date.now() > e.until) { this.expired.delete(id); return false; }
+    if (e.to !== from || (e.principal && principal && e.principal !== principal)) return false;
+    const picked = e.choices.length ? e.choices.find((c) => c.toLowerCase() === choice.toLowerCase()) : choice;
+    if (!picked) return false;
+    this.expired.delete(id);
+    this.lastLate = `[late answer to your ask ${id} "${e.question.slice(0, 120)}", it had timed out] ${from} answered: ${picked}`;
+    return true;
+  }
+
   /** Ask: `send` delivers the text (its refusal is reported, not waited out). */
   async ask(
     to: string,
@@ -87,6 +114,12 @@ export class AskBroker {
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
+        let lateSec = 0;
+        try { lateSec = getOption<number>("askLateAnswerSec"); } catch {}
+        if (lateSec > 0) {
+          this.expired.set(id, { to, principal: toPrincipal, choices, question, until: Date.now() + lateSec * 1000 });
+          while (this.expired.size > MAX_REMEMBERED) this.expired.delete(this.expired.keys().next().value as string);
+        }
         resolve({ id, answered: false, reason: "timeout", detail: `no answer from "${to}" within ${timeoutSec}s` });
       }, timeoutSec * 1000);
       this.waiters.set(id, { from: to, principal: toPrincipal, choices, timer, resolve: (o) => resolve({ id, ...o }) });
