@@ -165,3 +165,22 @@ describe("REGRESSION WO-002: names, counters and rename", () => {
     assert.strictEqual(hub.renameDevice("mobile", "bad‮name", "test").ok, false);
   });
 });
+
+describe("REGRESSION WO-003.2: the sender is warned before the stop", () => {
+  test("a hub that holds threads tells the sender once at 45 of 50", async () => {
+    setCustomAuditLogPath(path.join(mk("wo3w-log-"), "audit.log"));
+    const hdir = mk("wo3w-hub-");
+    const h = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hdir, terminalName: "w-hub", sessionId: "w", holdEvery: 49 });
+    await h.startHub();
+    const s1 = new LinkNode({ port: 0, customOmpDir: mk("wo3w-a-"), terminalName: "w-a" });
+    const s2 = new LinkNode({ port: 0, customOmpDir: mk("wo3w-b-"), terminalName: "w-b" });
+    const got = [];
+    s1.onMessage = (m) => got.push(m.text);
+    await pair(h, s1); await pair(h, s2);
+    assert.ok(await pollUntil(() => s1.getConnectedTerminalsList().some((t) => t.name === "w-b")));
+    for (let i = 1; i <= 46; i++) assert.strictEqual((await s1.sendMessageDetailed("w-b", `m${i}`)).delivered, true);
+    assert.ok(await pollUntil(() => got.some((t) => /45 of 50 messages with "w-b"/.test(t))), `no warning in ${JSON.stringify(got)}`);
+    assert.strictEqual(got.filter((t) => /45 of 50/.test(t)).length, 1, "once, not on every message");
+    for (const n of [s1, s2, h]) await n.stop();
+  });
+});

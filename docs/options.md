@@ -28,6 +28,7 @@ launcher or `link.json`.
 | `filesViaMessage` | bool | `false` | `AGENTLINX_FILES_VIA_MESSAGE` | A peer that holds `message` may send a file, under the same grants and holds as a message. Set on the hub and on each receiving seat. Off: a file needs the receiver's own `fileInbox` grant. |
 | `fileMaxBytes` | int, 1 to 52428800 | `5242880` | `AGENTLINX_FILE_MAX_BYTES` | Largest file a receiver accepts when `filesViaMessage` is on. |
 | `inboxDir` | absolute path | empty (`<state dir>/inbox`) | `AGENTLINX_INBOX_DIR` | Where received files land. |
+| `threadWarnAt` | int, 0 to 49 | `45` | `AGENTLINX_THREAD_WARN_AT` | On a hub that holds threads (`--hold-every`), the sender is told once when a pair reaches this many messages since the owner last spoke, before the stop at 50. `0` turns it off. |
 | `presence` | `full`, `minimal`, `off` | `full` | `AGENTLINX_PRESENCE` | What a seat tells the hub: state, model and context use (`full`); state and time only (`minimal`); nothing (`off`). |
 | `presenceLastDone` | bool | `false` | `AGENTLINX_PRESENCE_LAST_DONE` | Include the first line of the last finished task in presence. |
 

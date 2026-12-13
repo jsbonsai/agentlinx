@@ -129,6 +129,31 @@ function command(spec) {
  */
 export const COMMANDS = Object.freeze([
   command({
+    name: "whoami",
+    surface: "cli",
+    usage: "whoami",
+    summary: "This seat's name, principal, room, hub and effective options (no need to read ps)",
+    details: ["Prints what this state directory is: terminal name, device principal, current room and hub endpoint, and every option with its source."],
+  }),
+  command({
+    name: "log",
+    surface: "cli",
+    usage: "log [--pair A B] [--since T] [--type X] [--limit N]",
+    summary: "Query this machine's audit.log (read-only; it is never rotated or edited)",
+    details: [
+      "log --pair A B              records naming both A and B (a thread, a hold, a denial, a rename)",
+      "log --since 2h              ISO time or a relative age: 90s, 15m, 2h, 7d",
+      "log --type message_held     one record type; --limit N keeps the newest N (default 200)",
+      "audit.log is the ground truth: this command only reads it.",
+    ],
+    flags: [
+      flag("--pair", "value", "Both names, as A,B", "A,B"),
+      flag("--since", "value", "ISO time or relative age (90s, 15m, 2h, 7d)", "T"),
+      flag("--type", "value", "Only this record type", "type"),
+      flag("--limit", "value", "Newest N records (default 200)", "N"),
+    ],
+  }),
+  command({
     name: "config",
     surface: "cli",
     usage: "config show [--effective]",

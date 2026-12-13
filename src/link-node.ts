@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import { loadConfigOptions } from "./options.js";
+import { getOption, loadConfigOptions } from "./options.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -2574,6 +2574,7 @@ export class LinkNode {
     }
 
     this.countThreadMessage(from, to, false);
+    this.warnNearStop(senderSocket, senderCtx, thread, to);
 
     if (this.holdEvery > 0 && thread.sinceOwner >= THREAD_STOP_AT) {
       // The 50th is the one refused: "Stopped at 50 messages".
@@ -2695,6 +2696,33 @@ export class LinkNode {
    * thread gate, so it is never counted, held or journaled as part of the pair's conversation.
    * A recipient that is the hub itself, or is not connected, gets nothing.
    */
+  /**
+   * Tell the sender, once, that its pair is close to the stop. Without it the stop at 50 arrives
+   * as a refusal in the middle of work. Sent as the hub's own direct message; never counted.
+   */
+  private warnNearStop(senderSocket: any, senderCtx: ConnectionContext, thread: ThreadCounters, to: string): void {
+    const at = getOption<number>("threadWarnAt");
+    if (this.holdEvery <= 0 || at <= 0 || thread.sinceOwner !== at) return;
+    this.trySendApplicationFrame(senderSocket, senderCtx, {
+      type: "direct_message",
+      version: PROTOCOL_VERSION,
+      id: crypto.randomUUID(),
+      from: this.terminalName,
+      originPrincipalId: this.identity.principalId,
+      to: senderCtx.displayName,
+      toPrincipalId: senderCtx.principalId,
+      text: `[owner gate] ${at} of ${THREAD_STOP_AT} messages with "${sanitizePeerText(to)}" since the room owner last spoke. At ${THREAD_STOP_AT} the thread stops until the owner runs: agentlinx resume <name> <name>. Send the owner a summary now if the work is not finished.`,
+      ts: Date.now(),
+    } as DirectMsg);
+    appendAuditLog({
+      type: "thread_limit_warning",
+      timestamp: Date.now(),
+      roomId: this.roomId,
+      pair: thread.pair,
+      count: thread.sinceOwner,
+    });
+  }
+
   private sendHoldNotice(heldMsg: ApplicationMessage, outcome: string): void {
     const to = heldMsg.to;
     if (!to || to === "*" || to === this.terminalName) return;

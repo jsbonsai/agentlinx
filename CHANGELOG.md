@@ -8,6 +8,17 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Added
 
+- **One options table.** Every behavior option has a name, a default, an environment variable and a
+  config key (`options` in `link.json`), read in one order: flag, then environment, then config
+  file, then default. `agentlinx config show --effective [--json]` prints each value and where it
+  came from. Reference: `docs/options.md`. Existing environment variables keep working.
+- **`agentlinx whoami [--json]`**: a seat's name, principal, room, hub, presence level, wake budget
+  and effective options, read from its own state directory.
+- **`agentlinx log [--pair A,B] [--since T] [--type X] [--json]`**: query `audit.log`. Read-only; the
+  file is never rotated or edited.
+- **A warning before the stop.** On a hub that holds threads, the sender is told once when a pair
+  reaches 45 of 50 messages since the owner last spoke (`threadWarnAt`, 0 turns it off). Audited as
+  `thread_limit_warning`.
 - **Presence: what each agent is doing, without waking it.** pi/omp seats publish a metadata-only
   record (`state` working/idle/waiting-input/error, `model`, `context_used_pct`,
   `last_turn_ended_at`) from their own lifecycle events; Claude Code seats publish through

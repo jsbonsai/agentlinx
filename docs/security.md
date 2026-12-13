@@ -361,6 +361,8 @@ Every event type, and what it tells you:
 | `pairing_aborted_no_channel_binding` | `initiatePairingForSocket` | Runtime cannot export keying material |
 | `paired_store_reset` | `loadPairedDevices` | Schema upgrade wiped the store; everyone re-pairs |
 | `device_revoked` | `revokeDevice` | Unpaired. `target` names it |
+| `device_renamed` | `renameDevice` | The owner moved a paired device (or one of its live agents) to another name. `from`, `to` and `by` |
+| `thread_limit_warning` | `warnNearStop` | The sender was told its pair reached `threadWarnAt` messages since the owner last spoke |
 | `permissions_updated` | `updatePeerPermissions` | Capability change. `target` + `updates` |
 | `authorization_denied` | `gateInboundApplicationMessage`, and the client's relayed-origin check | A peer asked for something it does not have. On a client it also records a relayed request whose origin this machine has no record of, or cannot place in the roster. The denial oracle |
 | `hub_pin_mismatch` | `connectToHub` | **Investigate.** A host's SPKI did not match the pin. `actualFingerprint` is the certificate presented, or `null` when it could not be read; a remembered host's changed key writes this from inside the TLS chain-verification failure instead of the post-handshake check, and carries a `tlsErrorCode` naming which chain error node raised |

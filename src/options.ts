@@ -40,6 +40,10 @@ export const OPTIONS: readonly OptionSpec[] = Object.freeze([
     doc: "Absolute directory where received files land. Empty: <state dir>/inbox.",
   },
   {
+    name: "threadWarnAt", type: "int", default: 45, env: "AGENTLINX_THREAD_WARN_AT", min: 0, max: 49,
+    doc: "On a hub that holds threads (--hold-every), tell the sender once when a pair reaches this many messages since the owner last spoke, before the stop at 50. 0 turns the warning off.",
+  },
+  {
     name: "presence", type: "enum", default: "full", values: ["full", "minimal", "off"], env: "AGENTLINX_PRESENCE",
     doc: "What this seat tells the hub about itself: full (state, model, context use), minimal (state and time only), off (nothing).",
   },

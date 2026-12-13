@@ -1802,6 +1802,71 @@ async function runDevicesGrant(flags, action, target, caps) {
   return EXIT.OK;
 }
 
+/** `whoami`: what this state directory is, from its own files. Reads no other process. */
+async function runWhoami(flags) {
+  const dir = resolveOmpDir();
+  const { loadTypeScript } = await import("./ts-loader.mjs");
+  const options = await loadTypeScript(new URL("../src/options.ts", import.meta.url).href, "omp-link");
+  options.loadConfigOptions(dir);
+  let link = {};
+  try { link = JSON.parse(readFileSync(join(dir, "link.json"), "utf8")); } catch {}
+  const room = (link.rooms || []).find((r) => r.roomId === link.currentRoomId) || null;
+  const identity = await loadTypeScript(new URL("../src/identity.ts", import.meta.url).href, "omp-link");
+  let principal = null;
+  try { principal = identity.getOrCreateDeviceIdentity(dir).principalId; } catch {}
+  const out = {
+    schema: "agentlinx.whoami", schemaVersion: 1, ok: true, version: VERSION, stateDir: dir,
+    name: typeof link.terminalName === "string" ? link.terminalName : null,
+    principal,
+    room: room ? { label: room.label ?? null, roomId: room.roomId, hub: room.endpoint ?? null, hubFingerprint: room.hubFingerprint ?? null } : null,
+    wakeBudget: Number(process.env.AGENTLINX_WAKE_BUDGET ?? process.env.OMP_LINK_WAKE_BUDGET) || 20,
+    presence: options.resolveOption("presence").value,
+    options: options.effectiveOptions().map((o) => ({ name: o.name, value: o.value, source: o.source })),
+  };
+  if (flags.json === true) { emitJson(out); return EXIT.OK; }
+  emit(`name       ${out.name ?? "(set when it joins)"}`);
+  emit(`principal  ${out.principal ?? "(none yet)"}`);
+  emit(`room       ${out.room ? `${out.room.label ?? out.room.roomId} at ${out.room.hub}` : "(none)"}`);
+  emit(`presence   ${out.presence}   wake budget ${out.wakeBudget}/hour   version ${out.version}`);
+  return EXIT.OK;
+}
+
+/** `log`: filter audit.log. Read-only by construction: it opens the file for reading and nothing else. */
+async function runLog(flags) {
+  const file = join(resolveOmpDir(), "audit.log");
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch {
+    if (flags.json === true) emitJson({ schema: "agentlinx.log", schemaVersion: 1, ok: true, records: [] });
+    else emit("No audit.log here yet.");
+    return EXIT.OK;
+  }
+  let since = 0;
+  if (typeof flags.since === "string") {
+    const m = /^(\d+)([smhd])$/.exec(flags.since);
+    since = m ? Date.now() - Number(m[1]) * { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[m[2]] : Date.parse(flags.since);
+    if (!Number.isFinite(since)) { console.error(`--since "${plainLine(flags.since, 40)}" is neither an ISO time nor an age like 2h`); return EXIT.USAGE; }
+  }
+  const names = typeof flags.pair === "string" ? flags.pair.split(",").map((s) => s.trim()).filter(Boolean) : null;
+  if (names && names.length !== 2) { console.error('--pair takes two names: --pair "A,B"'); return EXIT.USAGE; }
+  const limit = Math.max(1, Number(flags.limit) || 200);
+  const hits = [];
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    let r; try { r = JSON.parse(line); } catch { continue; }
+    if (typeof r.timestamp === "number" && r.timestamp < since) continue;
+    if (typeof flags.type === "string" && r.type !== flags.type) continue;
+    if (names) {
+      const hay = JSON.stringify([r.pair, r.peer, r.to, r.from, r.requested, r.assigned]);
+      if (!names.every((n) => hay.includes(JSON.stringify(n).slice(1, -1)))) continue;
+    }
+    hits.push(r);
+  }
+  const kept = hits.slice(-limit);
+  if (flags.json === true) { emitJson({ schema: "agentlinx.log", schemaVersion: 1, ok: true, count: kept.length, records: kept }); return EXIT.OK; }
+  for (const r of kept) emit(`${new Date(r.timestamp ?? 0).toISOString()}  ${plainLine(String(r.type), 32)}  ${plainLine(JSON.stringify(r), 160)}`);
+  return EXIT.OK;
+}
+
 /** `config show [--effective]`: every behavior option, its value and the source that set it. */
 async function runConfig(flags, positionals) {
   if (positionals[0] !== "show") {
@@ -3703,6 +3768,12 @@ if (head === "mcp" && argv[0] === "mcp") {
       break;
     case "config":
       code = await runConfig(flags, positionals);
+      break;
+    case "whoami":
+      code = await runWhoami(flags);
+      break;
+    case "log":
+      code = await runLog(flags);
       break;
     case "receipts":
       code = await runReceipts(flags, positionals);

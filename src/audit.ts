@@ -62,6 +62,7 @@ export type AuditEventType =
   | "display_name_stored_kept"
   | "device_revoked"
   | "device_renamed"
+  | "thread_limit_warning"
   | "outbound_state_dir_refused"
   | "permissions_updated"
   | "paired_store_reset"
