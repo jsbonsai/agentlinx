@@ -27,7 +27,7 @@ connection, so there is no client-to-client secrecy. Do not put anything through
 
 ## Tools
 
-Eight: `link_status`, `link_list`, `link_peer_status`, `link_exec`, `link_send`,
+Ten: `link_status`, `link_list`, `link_peer_status`, `link_ask`, `link_reply`, `link_exec`, `link_send`,
 `link_compact`, `link_send_file`, `link_discover`. All but `link_status` and `link_discover`
 require a usable link, and each of the four that touch another machine —
 `link_exec`, `link_send`, `link_compact`, `link_send_file` — requires the
@@ -188,6 +188,15 @@ minutes). No agent is woken and no model turn is spent, so use it instead of ask
 Message content never appears in a record. After a `link_send`, the result's `id` is what the
 room owner passes to `agentlinx receipts <id>` to see whether the message was delivered, read,
 held (and what releases it) or rejected.
+
+### `link_ask` and `link_reply`
+
+`link_ask(to, question, choices?, timeoutSec?)` asks one agent a question and waits for its answer
+(5 to 600 seconds, default 120). With `choices` the answer is one of them; a timeout returns a clear
+"no answer" result, never a hang. The question arrives at the other agent as `ASK <id>: ...`, and it
+answers with `link_reply(id, choice)`. A `choice` that is not in the list is refused with the
+reason and nothing is sent. Use it for a yes/no or a pick between options instead of a free-text
+exchange.
 
 ---
 

@@ -1,0 +1,114 @@
+// link_ask / link_reply: one structured question and one structured answer, carried as two small
+// ordinary messages. No wire change: a 3.5.0 peer sees two readable lines.
+//
+//   asker  -> peer   ASK <id>: <question> [choices: a | b | c]
+//   peer   -> asker  REPLY <id>: <choice>
+//
+// The asker waits for the matching reply with a timeout. The answerer's `link_reply(id, choice)`
+// refuses a choice that is not in the list, with the reason, so a model cannot invent an answer.
+// A reply is accepted only from the peer that was asked (name and principal), never by id alone.
+
+import crypto from "node:crypto";
+
+export interface AskOutcome {
+  answered: boolean;
+  choice?: string;
+  reason?: "timeout" | "not-delivered";
+  detail?: string;
+}
+
+interface Waiter {
+  from: string;
+  principal: string | undefined;
+  choices: string[];
+  resolve: (o: AskOutcome) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface Received {
+  from: string;
+  principal: string | undefined;
+  choices: string[];
+  question: string;
+  at: number;
+}
+
+const ASK_RE = /^ASK ([0-9a-f-]{6,36}): ([\s\S]*?)(?: \[choices: ([\s\S]+)\])?$/i;
+const REPLY_RE = /^REPLY ([0-9a-f-]{6,36}): ([\s\S]+)$/i;
+const MAX_REMEMBERED = 64;
+
+export function formatAsk(id: string, question: string, choices: string[]): string {
+  return `ASK ${id}: ${question}${choices.length ? ` [choices: ${choices.join(" | ")}]` : ""}`;
+}
+
+export class AskBroker {
+  private waiters = new Map<string, Waiter>();
+  private received = new Map<string, Received>();
+
+  /**
+   * Look at one inbound message. "reply": it answered a question this seat asked (consumed, not
+   * shown). "ask": a question arrived (remembered so link_reply can validate; still shown to the
+   * model). "other": nothing to do.
+   */
+  inbound(from: string, principal: string | undefined, text: string): "reply" | "ask" | "other" {
+    const reply = REPLY_RE.exec(text);
+    if (reply) {
+      const w = this.waiters.get(reply[1]);
+      if (!w || w.from !== from || (w.principal && principal && w.principal !== principal)) return "other";
+      const choice = reply[2].trim();
+      if (w.choices.length && !w.choices.some((c) => c.toLowerCase() === choice.toLowerCase())) return "other";
+      clearTimeout(w.timer);
+      this.waiters.delete(reply[1]);
+      w.resolve({ answered: true, choice: w.choices.find((c) => c.toLowerCase() === choice.toLowerCase()) ?? choice });
+      return "reply";
+    }
+    const ask = ASK_RE.exec(text);
+    if (ask) {
+      const choices = ask[3] ? ask[3].split("|").map((c) => c.trim()).filter(Boolean) : [];
+      this.received.set(ask[1], { from, principal, choices, question: ask[2], at: Date.now() });
+      while (this.received.size > MAX_REMEMBERED) this.received.delete(this.received.keys().next().value as string);
+      return "ask";
+    }
+    return "other";
+  }
+
+  /** Ask: `send` delivers the text (its refusal is reported, not waited out). */
+  async ask(
+    to: string,
+    toPrincipal: string | undefined,
+    question: string,
+    choices: string[],
+    timeoutSec: number,
+    send: (text: string) => Promise<{ delivered: boolean; reason?: string }>,
+  ): Promise<AskOutcome & { id: string }> {
+    const id = crypto.randomUUID().slice(0, 8);
+    const sent = await send(formatAsk(id, question, choices));
+    if (!sent.delivered) return { id, answered: false, reason: "not-delivered", detail: sent.reason };
+    return await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(id);
+        resolve({ id, answered: false, reason: "timeout", detail: `no answer from "${to}" within ${timeoutSec}s` });
+      }, timeoutSec * 1000);
+      this.waiters.set(id, { from: to, principal: toPrincipal, choices, timer, resolve: (o) => resolve({ id, ...o }) });
+    });
+  }
+
+  /** Validate an answer before it is sent. Returns the text to send, or the refusal. */
+  prepareReply(id: string, choice: string): { ok: true; to: string; text: string } | { ok: false; error: string } {
+    const q = this.received.get(id);
+    if (!q) return { ok: false, error: `no question with id "${id.slice(0, 40)}" is waiting for an answer here` };
+    const picked = q.choices.length ? q.choices.find((c) => c.toLowerCase() === choice.trim().toLowerCase()) : choice.trim();
+    if (!picked) return { ok: false, error: `"${choice.slice(0, 80)}" is not one of the choices: ${q.choices.join(", ")}. Nothing was sent.` };
+    return { ok: true, to: q.from, text: `REPLY ${id}: ${picked}` };
+  }
+
+  /** The question text for a received id (for the replier's own display). */
+  question(id: string): Received | undefined {
+    return this.received.get(id);
+  }
+
+  stop(): void {
+    for (const w of this.waiters.values()) { clearTimeout(w.timer); w.resolve({ answered: false, reason: "timeout", detail: "the link closed" }); }
+    this.waiters.clear();
+  }
+}

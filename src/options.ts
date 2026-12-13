@@ -52,6 +52,14 @@ export const OPTIONS: readonly OptionSpec[] = Object.freeze([
     doc: "How long a queued message waits for its offline device. An expired message is audited and its receipt turns to rejected; it never vanishes silently.",
   },
   {
+    name: "holdEvery", type: "int", default: 0, env: "AGENTLINX_HOLD_EVERY", flag: "hold-every", min: 0, max: 49,
+    doc: "On a hub: hold every N-th message of a pair since the owner last spoke for the owner, and stop the pair at 50. 0 never holds. Also serve and up --hold-every.",
+  },
+  {
+    name: "wakeBudget", type: "int", default: 20, env: "AGENTLINX_WAKE_BUDGET", flag: "link-wake-budget", min: 0, max: 10000,
+    doc: "With --link-wake: how many times per hour other agents may wake this seat. 0: never. OMP_LINK_WAKE_BUDGET is still read.",
+  },
+  {
     name: "presence", type: "enum", default: "full", values: ["full", "minimal", "off"], env: "AGENTLINX_PRESENCE",
     doc: "What this seat tells the hub about itself: full (state, model, context use), minimal (state and time only), off (nothing).",
   },

@@ -1395,7 +1395,7 @@ async function runServe(flags) {
     return EXIT.USAGE;
   }
   // 0 is "never hold, never stop" (LinkNode's holdEvery 0, the S3 behaviour); 1..49 hold.
-  const hold = integerFlag(flags.holdEvery, 0, 49, "--hold-every", "an integer from 0 (never hold) to 49");
+  const hold = integerFlag(flags.holdEvery ?? (await optionFallback("holdEvery")), 0, 49, "--hold-every", "an integer from 0 (never hold) to 49");
   if (!hold.ok) {
     console.error(hold.error);
     return EXIT.USAGE;
@@ -1841,6 +1841,18 @@ async function runDevicesGrant(flags, action, target, caps) {
   return EXIT.OK;
 }
 
+/**
+ * The value an option has from the environment or the config file, or undefined when only its
+ * default applies. A command-line flag has already been tried by the caller.
+ */
+async function optionFallback(name) {
+  const { loadTypeScript } = await import("./ts-loader.mjs");
+  const options = await loadTypeScript(new URL("../src/options.ts", import.meta.url).href, "omp-link");
+  options.loadConfigOptions(resolveOmpDir());
+  const r = options.resolveOption(name);
+  return r.source === "env" || r.source === "config" ? r.value : undefined;
+}
+
 /** `whoami`: what this state directory is, from its own files. Reads no other process. */
 async function runWhoami(flags) {
   const dir = resolveOmpDir();
@@ -1921,7 +1933,7 @@ async function runConfig(flags, positionals) {
     return EXIT.OK;
   }
   for (const r of rows) {
-    emit(`${plainLine(r.name, 24).padEnd(18)} ${String(r.value === "" ? "(unset)" : r.value).padEnd(10)} ${r.source.padEnd(8)} env ${r.env}`);
+    emit(`${plainLine(r.name, 24).padEnd(18)} ${String(r.value === "" ? "(unset)" : r.value).padEnd(10)} ${r.source.padEnd(8)} env ${r.env}${r.flag ? `  flag --${r.flag}` : ""}`);
     if (r.ignored) emit(`  ignored: ${plainLine(r.ignored, 120)}`);
   }
   return EXIT.OK;
@@ -2774,6 +2786,7 @@ async function runUp(flags) {
     }
   }
   let holdEvery;
+  if (flags.holdEvery === undefined) flags.holdEvery = await optionFallback("holdEvery");
   if (flags.holdEvery !== undefined) {
     holdEvery = Number(flags.holdEvery);
     if (!Number.isInteger(holdEvery) || holdEvery < 0 || holdEvery > 49) {

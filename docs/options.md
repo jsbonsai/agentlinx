@@ -7,7 +7,7 @@ description: Every AgentLinx behavior option: its name, default, environment var
 
 Every behavior is an option with one name, one default and one precedence:
 
-1. command-line flag (only where a command documents one; the options below have none yet)
+1. command-line flag (only `holdEvery` and `wakeBudget` have one; the rest are environment or config)
 2. environment variable
 3. the `options` object in the state dir's `link.json`
 4. the default
@@ -31,12 +31,19 @@ launcher or `link.json`.
 | `threadWarnAt` | int, 0 to 49 | `45` | `AGENTLINX_THREAD_WARN_AT` | On a hub that holds threads (`--hold-every`), the sender is told once when a pair reaches this many messages since the owner last spoke, before the stop at 50. `0` turns it off. |
 | `offlineQueueMax` | int, 0 to 1000 | `0` | `AGENTLINX_OFFLINE_QUEUE_MAX` | On a hub: keep up to this many direct messages for a paired device that is offline and deliver them, in order, when it reconnects. `0`: the sender is told the device is not here. The sender's receipt says `queued (N waiting)`. |
 | `offlineQueueTtlSec` | int, 60 to 604800 | `86400` | `AGENTLINX_OFFLINE_QUEUE_TTL_SEC` | How long a queued message waits. An expired message is audited (`queued_message_expired`) and its receipt turns to rejected. |
+| `holdEvery` | int, 0 to 49 | `0` | `AGENTLINX_HOLD_EVERY` | On a hub: hold every N-th message of a pair since the owner last spoke, and stop the pair at 50. `0` never holds. Also `serve --hold-every` and `up --hold-every` (the flag wins). |
+| `wakeBudget` | int, 0 to 10000 | `20` | `AGENTLINX_WAKE_BUDGET` | With `--link-wake`: how many times per hour other agents may wake this seat. `0`: never. `OMP_LINK_WAKE_BUDGET` is still read. Also `--link-wake-budget` (the flag wins). |
 | `presence` | `full`, `minimal`, `off` | `full` | `AGENTLINX_PRESENCE` | What a seat tells the hub: state, model and context use (`full`); state and time only (`minimal`); nothing (`off`). |
 | `presenceLastDone` | bool | `false` | `AGENTLINX_PRESENCE_LAST_DONE` | Include the first line of the last finished task in presence. |
+
+Timeouts and other timings keep their own place: the `timings` object in `link.json`, documented in
+[concepts.md](concepts.md). They have no environment variable.
 
 Booleans accept `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`.
 
 ## Upgrade notes
 
-- 3.5.2 to 3.5.3: no behavior changes. The five options above existed as environment variables
+- 3.5.2 to 3.5.3: no behavior changes by default. A held message now also tells its recipient the
+  id, `link_peer_status` carries `threads` (how close each of your pairs is to the stop) on a hub
+  that holds threads, and `agentlinx doctor` lists the options and fix hints. The five options above existed as environment variables
   and keep their names; the config key and `config show` are new.

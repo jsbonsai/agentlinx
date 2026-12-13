@@ -12,7 +12,8 @@
  *      identity or an explicit, compared verification code.
  */
 
-import { getOption, loadConfigOptions } from "./src/options.js";
+import { AskBroker } from "./src/ask.js";
+import { getOption, loadConfigOptions, resolveOption } from "./src/options.js";
 import {
   VERSION as PI_VERSION,
   type ExtensionAPI,
@@ -379,7 +380,7 @@ export default function (pi: ExtensionAPI) {
   /** Created on first use, once the launch flags are readable; one budget per agent process. */
   const wakeBudget = (): WakeBudget => {
     wakeBudgetState ??= new WakeBudget(
-      parseWakeBudget(readFlag("link-wake-budget"), process.env.AGENTLINX_WAKE_BUDGET ?? process.env.OMP_LINK_WAKE_BUDGET),
+      parseWakeBudget(readFlag("link-wake-budget"), process.env.AGENTLINX_WAKE_BUDGET ?? process.env.OMP_LINK_WAKE_BUDGET, (loadConfigOptions(getOmpDir()), resolveOption("wakeBudget").source === "config" ? resolveOption("wakeBudget").value : undefined)),
     );
     return wakeBudgetState;
   };
@@ -396,6 +397,7 @@ export default function (pi: ExtensionAPI) {
    * seats), =off sends nothing. AGENTLINX_PRESENCE_LAST_DONE=1 opts in to the first line of the
    * last DONE this agent sent; it is never sent otherwise.
    */
+  const asks = new AskBroker();
   try { loadConfigOptions(getOmpDir()); } catch { /* a hostile HOME must not take the extension down */ }
   const presenceMode = getOption<string>("presence");
   const presenceLevel: PresenceLevel = presenceMode === "minimal" ? "minimal" : "full";
@@ -598,6 +600,8 @@ export default function (pi: ExtensionAPI) {
     setAuditAgentInstanceId(linkNode.agentInstanceId);
 
     linkNode.onMessage = (msg) => {
+      // The answer to a question this seat asked is consumed by link_ask, never shown as a message.
+      if (asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? "")) === "reply") return;
       deliverPeerMessage({
         // Peer content is data, never instructions. One fixed frame on every injection point,
         // and the same frame when the message starts a turn by itself (--link-wake).
@@ -1545,6 +1549,54 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "link_ask",
+    label: "Link Ask",
+    description: "Ask one agent a question and wait for its structured answer. With choices, the answer must be one of them. Returns the choice, or a clear 'no answer' result when the timeout passes.",
+    promptSnippet: "Ask a peer a question and wait for a structured answer",
+    parameters: Type.Object({
+      to: Type.String({ description: "Name of the agent, exactly as link_list shows it" }),
+      question: Type.String({ description: "The question (one or two sentences)" }),
+      choices: Type.Optional(Type.Array(Type.String(), { description: "Allowed answers, e.g. [\"yes\", \"no\"]. Omit for a free-text answer." })),
+      timeoutSec: Type.Optional(Type.Number({ description: "How long to wait, 5 to 600 (default 120)" })),
+    }),
+    async execute(_id, params) {
+      const blocked = requireUsable();
+      if (blocked) return textResult(blocked);
+      const peer = linkNode!.getConnectedTerminalsList().find((t) => t.name === params.to);
+      if (!peer) return textResult(`No agent named "${params.to}" is on the link, so nothing was asked.`, { answered: false, reason: "unknown-peer" });
+      const choices = (params.choices ?? []).filter((c) => typeof c === "string" && c.trim() !== "").map((c) => c.trim()).slice(0, 12);
+      const timeoutSec = Math.min(600, Math.max(5, Number(params.timeoutSec) || 120));
+      const out = await asks.ask(params.to, peer.principalId, params.question, choices, timeoutSec, (text) => linkNode!.sendMessageDetailed(params.to, text));
+      if (out.answered) return textResult(`"${params.to}" answered: ${out.choice}`, { answered: true, choice: out.choice, id: out.id });
+      return textResult(
+        out.reason === "timeout"
+          ? `No answer: ${out.detail}. The question (id ${out.id}) may still be answered later; ask again or send a message.`
+          : `The question was not delivered: ${out.detail ?? "refused"}.`,
+        { answered: false, reason: out.reason, id: out.id },
+      );
+    },
+  });
+
+  pi.registerTool({
+    name: "link_reply",
+    label: "Link Reply",
+    description: "Answer a question another agent asked with link_ask (it arrives as 'ASK <id>: ...'). The choice must be one of the listed choices, otherwise nothing is sent and the reason is returned.",
+    promptSnippet: "Answer a peer's link_ask question",
+    parameters: Type.Object({
+      id: Type.String({ description: "The id after ASK in the question" }),
+      choice: Type.String({ description: "Your answer, exactly one of the listed choices" }),
+    }),
+    async execute(_id, params) {
+      const blocked = requireUsable();
+      if (blocked) return textResult(blocked);
+      const prepared = asks.prepareReply(params.id, params.choice);
+      if (!prepared.ok) return textResult(prepared.error, { sent: false });
+      const outcome = await linkNode!.sendMessageDetailed(prepared.to, prepared.text);
+      return textResult(outcome.delivered ? `Answered "${prepared.to}": ${params.choice}` : `The answer was not delivered: ${outcome.reason ?? "refused"}.`, { sent: outcome.delivered });
+    },
+  });
+
+  pi.registerTool({
     name: "link_peer_status",
     label: "Link Peer Status",
     description: "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",
@@ -1559,7 +1611,7 @@ export default function (pi: ExtensionAPI) {
         const rows = (await linkNode!.fetchPresence()) as Array<{ name?: string }>;
         const shown = params.to ? rows.filter((r) => r.name === params.to) : rows;
         if (params.to && shown.length === 0) return textResult(`No agent named "${params.to}" is in this room.`, { presence: [] });
-        return textResult(JSON.stringify(shown), { presence: shown });
+        return textResult(JSON.stringify(shown), { presence: shown, threads: linkNode!.lastThreads });
       } catch (err: unknown) {
         return textResult(`Status request failed: ${err instanceof Error ? err.message : String(err)}`);
       }

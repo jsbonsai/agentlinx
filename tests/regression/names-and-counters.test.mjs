@@ -228,3 +228,25 @@ describe("REGRESSION WO-003.7: a message to an offline owner device is never los
     for (const n of [a, owner, h]) await n.stop();
   });
 });
+
+describe("REGRESSION WO-003.2: both ends see a held message; the sender sees how close the stop is", () => {
+  test("the recipient is told the id; the sender's view carries sinceOwner", async () => {
+    setCustomAuditLogPath(path.join(mk("wo3h-log-"), "audit.log"));
+    const h = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: mk("wo3h-hub-"), terminalName: "h-hub", sessionId: "h", holdEvery: 3 });
+    await h.startHub();
+    const s1 = new LinkNode({ port: 0, customOmpDir: mk("wo3h-a-"), terminalName: "h-a" });
+    const s2 = new LinkNode({ port: 0, customOmpDir: mk("wo3h-b-"), terminalName: "h-b" });
+    const got = [];
+    s2.onMessage = (m) => got.push(m.text);
+    await pair(h, s1); await pair(h, s2);
+    assert.ok(await pollUntil(() => s1.getConnectedTerminalsList().some((t) => t.name === "h-b")));
+    await s1.sendMessageDetailed("h-b", "one");
+    await s1.sendMessageDetailed("h-b", "two");
+    const held = await s1.sendMessageDetailed("h-b", "three");
+    assert.strictEqual(held.delivered, false);
+    assert.ok(await pollUntil(() => got.some((t) => /held message id [0-9a-f-]{36}; only the room owner releases it/.test(t))), `recipient saw ${JSON.stringify(got)}`);
+    await s1.fetchPresence();
+    assert.deepStrictEqual(s1.lastThreads.map((t) => [t.with, t.sinceOwner, t.stopAt, t.held]), [["h-b", 3, 50, true]]);
+    for (const n of [s1, s2, h]) await n.stop();
+  });
+});

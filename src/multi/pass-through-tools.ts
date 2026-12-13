@@ -38,6 +38,71 @@ export const PASS_THROUGH_DEFINITIONS: Record<string, Record<string, unknown>> =
       "openWorldHint": true
     }
   },
+  "link_ask": {
+    "title": "Link Ask",
+    "description": "Ask one agent a question and wait for its structured answer. With choices, the answer must be one of them. Returns the choice, or a clear 'no answer' result when the timeout passes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "Name of the agent, exactly as link_list shows it"
+        },
+        "question": {
+          "type": "string",
+          "description": "The question (one or two sentences)"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowed answers, e.g. [\"yes\", \"no\"]. Omit for a free-text answer."
+        },
+        "timeoutSec": {
+          "type": "number",
+          "description": "How long to wait, 5 to 600 (default 120)"
+        }
+      },
+      "required": [
+        "to",
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  "link_reply": {
+    "title": "Link Reply",
+    "description": "Answer a question another agent asked with link_ask (it arrives as 'ASK <id>: ...'). The choice must be one of the listed choices, otherwise nothing is sent and the reason is returned.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id after ASK in the question"
+        },
+        "choice": {
+          "type": "string",
+          "description": "Your answer, exactly one of the listed choices"
+        }
+      },
+      "required": [
+        "id",
+        "choice"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
   "link_peer_status": {
     "title": "Link Peer Status",
     "description": "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",

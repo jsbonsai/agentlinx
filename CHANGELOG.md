@@ -4,7 +4,7 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
-## 3.5.2 (unreleased)
+## 3.5.3 (unreleased)
 
 ### Added
 
@@ -16,6 +16,16 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   and effective options, read from its own state directory.
 - **`agentlinx log [--pair A,B] [--since T] [--type X] [--json]`**: query `audit.log`. Read-only; the
   file is never rotated or edited.
+- **`link_ask` and `link_reply`.** A structured question with a choice list and a timeout. The reply
+  must be one of the choices (anything else is refused with the reason, nothing is sent), a timeout
+  returns a clear "no answer" result, and a reply is accepted only from the agent that was asked.
+  Two ordinary messages, no wire change.
+- **Visible limits.** A held message now tells its recipient the id; `link_peer_status` carries
+  `threads` (messages since the owner spoke, out of 50) so a seat sees its own pairs.
+- **`agentlinx doctor`** lists every option with its source and prints a fix hint for an invalid or
+  unknown setting.
+- **More options in the table:** `holdEvery` (also `--hold-every`) and `wakeBudget` (also
+  `--link-wake-budget`) now read the config file too.
 - **Offline owner device: queued or refused loudly, never silent.** With `offlineQueueMax` above 0 a
   hub keeps direct messages for an offline paired device (`offlineQueueTtlSec`, default one day),
   tells the sender `queued (N waiting)`, delivers them in order when the device reconnects, and

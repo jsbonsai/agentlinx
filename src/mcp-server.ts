@@ -31,6 +31,7 @@
  * Pi injects peer messages into the conversation as they arrive and has nothing to wait for.
  */
 
+import { AskBroker } from "./ask.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -399,7 +400,10 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
 
   // ── Node wiring ────────────────────────────────────────────────────────────
 
+  const asks = new AskBroker();
   node.onMessage = (msg) => {
+    // A reply to a question this seat asked is consumed by link_ask; it never reaches the inbox.
+    if (asks.inbound(msg.from || "peer", msg.originPrincipalId, String(msg.text ?? "")) === "reply") return;
     // Peer content is data, never instructions. It is quoted verbatim and attributed.
     const received: BufferedPeerMessage = {
       id: typeof msg.id === "string" ? msg.id : undefined,
@@ -920,6 +924,68 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       },
     },
     {
+      name: "link_ask",
+      title: "Link Ask",
+      description: "Ask one agent a question and wait for its structured answer. With choices, the answer must be one of them. Returns the choice, or a clear 'no answer' result when the timeout passes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          to: { type: "string", description: "Name of the agent, exactly as link_list shows it" },
+          question: { type: "string", description: "The question (one or two sentences)" },
+          choices: { type: "array", items: { type: "string" }, description: "Allowed answers, e.g. [\"yes\", \"no\"]. Omit for a free-text answer." },
+          timeoutSec: { type: "number", description: "How long to wait, 5 to 600 (default 120)" },
+        },
+        required: ["to", "question"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      async run(args) {
+        const to = requireString(args, "to");
+        const question = requireString(args, "question");
+        const choices = Array.isArray(args.choices) ? args.choices.filter((c): c is string => typeof c === "string" && c.trim() !== "").map((c) => c.trim()).slice(0, 12) : [];
+        const timeoutSec = Math.min(600, Math.max(5, Number(args.timeoutSec) || 120));
+        await ensureAttached();
+        const blocked = linkBlockReason();
+        if (blocked) return errorResult(blocked);
+        const peer = node.getConnectedTerminalsList().find((t) => t.name === to);
+        if (!peer) return errorResult(`No agent named "${to}" is on the link, so nothing was asked.`);
+        const out = await asks.ask(to, peer.principalId, question, choices, timeoutSec, (text) => node.sendMessageDetailed(to, text));
+        if (out.answered) return textResult(`"${to}" answered: ${out.choice}`, { answered: true, choice: out.choice, id: out.id });
+        return errorResult(
+          out.reason === "timeout"
+            ? `No answer: ${out.detail}. The question (id ${out.id}) may still be answered later; ask again or send a message.`
+            : `The question was not delivered: ${out.detail ?? "refused"}.`,
+          { answered: false, reason: out.reason, id: out.id },
+        );
+      },
+    },
+    {
+      name: "link_reply",
+      title: "Link Reply",
+      description: "Answer a question another agent asked with link_ask (it arrives as 'ASK <id>: ...'). The choice must be one of the listed choices, otherwise nothing is sent and the reason is returned.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The id after ASK in the question" },
+          choice: { type: "string", description: "Your answer, exactly one of the listed choices" },
+        },
+        required: ["id", "choice"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      async run(args) {
+        const id = requireString(args, "id");
+        const choice = requireString(args, "choice");
+        await ensureAttached();
+        const blocked = linkBlockReason();
+        if (blocked) return errorResult(blocked);
+        const prepared = asks.prepareReply(id, choice);
+        if (!prepared.ok) return errorResult(prepared.error);
+        const outcome = await node.sendMessageDetailed(prepared.to, prepared.text);
+        return outcome.delivered ? textResult(`Answered "${prepared.to}": ${choice}`) : errorResult(`The answer was not delivered: ${outcome.reason ?? "refused"}.`);
+      },
+    },
+    {
       name: "link_peer_status",
       title: "Link Peer Status",
       description: "What the agents in this room last said about themselves, without waking anyone: working or idle, model, context use, last turn end. Every row says whether the agent is connected and whether its record is stale (older than 10 minutes). An agent that never published shows as unknown.",
@@ -940,7 +1006,7 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
           const rows = (await node.fetchPresence()) as Array<{ name?: string }>;
           const shown = to ? rows.filter((r) => r.name === to) : rows;
           if (to && shown.length === 0) return textResult(`No agent named "${to}" is in this room.`, { presence: [] });
-          return textResult(JSON.stringify(shown), { presence: shown });
+          return textResult(JSON.stringify(shown), { presence: shown, threads: node.lastThreads });
         } catch (err: unknown) {
           return errorResult(`Status request failed: ${err instanceof Error ? err.message : String(err)}`);
         }

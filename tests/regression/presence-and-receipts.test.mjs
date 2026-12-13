@@ -321,6 +321,35 @@ describe("REGRESSION WO-001: presence and receipts, read from the hub", () => {
     second.kill();
   });
 
+  test("10: link_ask: a structured answer, a refused out-of-list choice, and a timeout that returns", async () => {
+    const asker = await seat("alpha2");
+    const toolOut = (p, n) => JSON.parse(p.all("TOOL:")[n].slice(5));
+    // The ask blocks the asker's fixture until it is answered; the answerer is another process.
+    asker.send({ tool: { name: "link_ask", params: { to: "beta", question: "Ship it?", choices: ["yes", "no"], timeoutSec: 30 } } });
+    let q = null;
+    await until(() => (q = members.beta.all("TEXT:").map((l) => JSON.parse(l.slice(5))).find((t) => /^ASK [0-9a-f-]+: Ship it\?/.test(t))), 10_000, "beta received the question");
+    assert.match(q, /\[choices: yes \| no\]/);
+    const id = /^ASK ([0-9a-f-]+):/.exec(q)[1];
+    members.beta.send({ tool: { name: "link_reply", params: { id, choice: "maybe" } } });
+    await until(() => members.beta.all("TOOL:").length >= 1, 8_000, "refusal returned");
+    const refused = JSON.parse(members.beta.all("TOOL:")[0].slice(5));
+    assert.strictEqual(refused.details.sent, false);
+    assert.match(refused.text, /not one of the choices: yes, no/);
+    assert.strictEqual(asker.all("TOOL:").length, 0, "the refused answer must not have reached the asker");
+    members.beta.send({ tool: { name: "link_reply", params: { id, choice: "YES" } } });
+    await until(() => asker.all("TOOL:").length >= 1, 10_000, "asker got the answer");
+    assert.deepStrictEqual([toolOut(asker, 0).details.answered, toolOut(asker, 0).details.choice], [true, "yes"]);
+    // Timeout: nobody answers; the call returns a clear result instead of hanging.
+    const t0 = Date.now();
+    asker.send({ tool: { name: "link_ask", params: { to: "mini", question: "Anyone?", choices: ["a"], timeoutSec: 5 } } });
+    await until(() => asker.all("TOOL:").length >= 2, 12_000, "timeout result");
+    const timedOut = toolOut(asker, 1);
+    assert.deepStrictEqual([timedOut.details.answered, timedOut.details.reason], [false, "timeout"]);
+    assert.match(timedOut.text, /No answer: no answer from "mini" within 5s/);
+    assert.ok(Date.now() - t0 < 11_000);
+    asker.kill();
+  });
+
   test("results (printed for the report)", () => {
     console.log(`# RESULTS ${JSON.stringify(results, null, 1)}`);
   });

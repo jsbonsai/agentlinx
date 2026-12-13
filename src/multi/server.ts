@@ -40,7 +40,7 @@ const BACKOFF_RESET_UPTIME_MS = 60_000;
 const ROOM_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 
 /** Tools passed straight through to a room's child. */
-const PASS_THROUGH = ["link_send", "link_list", "link_peer_status", "link_discover", "link_exec", "link_send_file"] as const;
+const PASS_THROUGH = ["link_send", "link_list", "link_peer_status", "link_ask", "link_reply", "link_discover", "link_exec", "link_send_file"] as const;
 
 // ── Config ───────────────────────────────────────────────────────────────────
 

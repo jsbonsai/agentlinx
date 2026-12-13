@@ -2739,7 +2739,7 @@ export class LinkNode {
         originPrincipalId: this.identity.principalId,
         to: ctx.displayName,
         toPrincipalId: ctx.principalId,
-        text: `[owner gate] A message to you from "${sanitizePeerText(String(heldMsg.from ?? "a peer"))}" ${outcome}.`,
+        text: `[owner gate] A message to you from "${sanitizePeerText(String(heldMsg.from ?? "a peer"))}" ${outcome}${typeof heldMsg.id === "string" ? ` (held message id ${heldMsg.id}; only the room owner releases it)` : ""}.`,
         ts: Date.now(),
       } as DirectMsg);
       return;
@@ -3247,12 +3247,29 @@ export class LinkNode {
   }
 
   /** Everyone in the room and what they last said. Throws only when there is no link at all. */
+  /** The caller's own threads from the last `fetchPresence`: how close each pair is to the stop. */
+  public lastThreads: Array<{ with: string; sinceOwner: number; stopAt: number; count: number; held: boolean; stopped: boolean }> = [];
+
+  /** Hub: the threads one connected seat is part of, from that seat's own point of view. */
+  private threadsOfSeat(ctx: ConnectionContext | undefined): typeof this.lastThreads {
+    if (!ctx) return [];
+    const mine = this.seatKey(ctx);
+    const out: typeof this.lastThreads = [];
+    for (const t of this.threads.values()) {
+      const i = t.seats.indexOf(mine);
+      if (i < 0) continue;
+      out.push({ with: t.pair[1 - i], sinceOwner: t.sinceOwner, stopAt: THREAD_STOP_AT, count: t.count, held: t.held > 0, stopped: t.stopped !== null });
+    }
+    return out;
+  }
+
   public async fetchPresence(): Promise<unknown[]> {
     if (this.role === "hub") return this.presenceRows();
     const hub = this.hubPrincipalId;
     if (this.role !== "client" || !hub) throw new Error("Node not connected");
     const res = await this.executeRemoteRpc(hub, "presence_list", {});
     if (!res.ok) throw new Error(res.error ?? "presence_list failed");
+    this.lastThreads = Array.isArray(res.result?.threads) ? res.result.threads : [];
     return Array.isArray(res.result?.presence) ? res.result.presence : [];
   }
 
@@ -3574,7 +3591,8 @@ export class LinkNode {
           return;
         }
         if (req.action === "presence_list") {
-          sendRes(true, { presence: this.presenceRows() });
+          const me = [...this.hubConnections.values()].find((c) => c.phase === "authenticated" && c.principalId === callerPrincipalId && c.agentInstanceId === callerInstance);
+          sendRes(true, { presence: this.presenceRows(), threads: this.holdEvery > 0 ? this.threadsOfSeat(me) : [] });
           return;
         }
         if (req.action === "receipt_update") {

@@ -48,4 +48,13 @@ describe("REGRESSION WO-003: log and whoami", () => {
     assert.ok(/^ed25519-sha256:/.test(w.principal));
     assert.deepStrictEqual(w.options.find((o) => o.name === "presence"), { name: "presence", value: "minimal", source: "config" });
   });
+
+  test("doctor lists the options and a fix hint for an invalid setting", () => {
+    const r = spawnSync(process.execPath, [BIN, "doctor", "--json"], { env: { ...process.env, OMP_DIR: dir, AGENTLINX_PRESENCE: "bogus" }, encoding: "utf8" });
+    const d = JSON.parse(r.stdout);
+    assert.ok(d.options.some((o) => o.name === "holdEvery"));
+    const f = d.findings.find((x) => x.id === "option-invalid");
+    assert.ok(f, JSON.stringify(d.findings));
+    assert.match(f.fix, /AGENTLINX_PRESENCE/);
+  });
 });

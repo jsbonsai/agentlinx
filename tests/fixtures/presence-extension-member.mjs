@@ -8,6 +8,7 @@
 // stdin, one JSON object per line:
 //   {"ev": "<event name>", "payload": {...}}   fire a pi event (agent_start, turn_start, ...)
 //   {"send": {"to": "...", "message": "..."}}  call the link_send tool
+//   {"tool": {"name": "...", "params": {...}}}  call any registered tool; prints TOOL:<json>
 //   {"idle": true|false}                       what ctx.isIdle() answers
 // stdout, one token per line:
 //   JOINED:<agentInstanceId>
@@ -58,6 +59,7 @@ const pi = {
     const id = msg?.details?.id;
     if (msg?.customType === "link" && typeof id === "string") {
       console.log(`INJECTED:${id}`);
+      console.log(`TEXT:${JSON.stringify(msg.details.text)}`);
       // What pi emits when a custom message enters the session.
       void fire("message_start", { message: { role: "custom", customType: "link", details: msg.details } });
     }
@@ -82,6 +84,9 @@ for await (const line of rl) {
   else if (cmd.send) {
     const r = await tools.get("link_send").execute("t", cmd.send);
     console.log(`SENT:${JSON.stringify(r.details)}`);
+  } else if (cmd.tool) {
+    const r = await tools.get(cmd.tool.name).execute("t", cmd.tool.params ?? {});
+    console.log(`TOOL:${JSON.stringify({ name: cmd.tool.name, text: r.content?.[0]?.text, details: r.details })}`);
   } else if (typeof cmd.idle === "boolean") idle = cmd.idle;
   else if (cmd.quit) break;
 }

@@ -35,7 +35,9 @@ Related: [commands.md](commands.md), [security.md](security.md), [mcp.md](mcp.md
 |---|---|---|---|---|
 | `link_status` | none | yes | no | none (local) |
 | `link_list` | none | yes (`terminals`) | yes | none (local roster) |
-| `link_peer_status` | `to?` | yes (`presence`) | yes | `observe` (asked of the hub) |
+| `link_peer_status` | `to?` | yes (`presence`, `threads`) | yes | `observe` (asked of the hub) |
+| `link_ask` | `to`, `question`, `choices?`, `timeoutSec?` | yes (`answered`, `choice`) | yes | `message` |
+| `link_reply` | `id`, `choice` | yes (`sent`) | yes | `message` |
 | `link_exec` | `to`, `action`, `command?`, `filePath?`, `pattern?`, `count?` | no | yes | per action, see below |
 | `link_send` | `to`, `message` | no | yes | `message` |
 | `link_compact` | `to`, `customInstructions?` | only on self-target | yes | `compact` |
@@ -103,6 +105,21 @@ Link is off.
 `state: "pairing"` means a code is on screen and nothing has been shared. `state:
 "blocked"` means a pinned identity changed and the link will not auto-retry — stop and
 compare fingerprints.
+
+## link_ask
+
+> One structured question, one structured answer, no free-text exchange.
+
+`link_ask(to, question, choices?, timeoutSec?)` sends `ASK <id>: <question> [choices: a | b]` and
+waits (5 to 600 s, default 120). The answer is the chosen string, or a clear `No answer` result
+when the timeout passes; it never hangs. It needs only the `message` grant, and works across
+versions because it is two ordinary messages.
+
+## link_reply
+
+`link_reply(id, choice)` answers a question received as `ASK <id>: ...`. A `choice` that is not in
+the listed choices is refused with the reason, and nothing is sent. A reply is accepted only from
+the agent that was asked.
 
 ## link_peer_status
 
