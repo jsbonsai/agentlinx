@@ -4,6 +4,17 @@ All notable changes to pi-link are documented here.
 
 This changelog is based on the git history from `2026-03-21` (initial commit) through the present. Versions correspond to npm publishes.
 
+## Unreleased — claude/channel push notices (draft; not merged)
+
+- **A push seat's MCP server can say "a peer message is waiting" without saying what it says.**
+  With `push` on, `initialize` declares `claude/channel`, and each peer message that passes
+  `pushFrom` and `wakeBudget` produces one `notifications/claude/channel` notification whose
+  `params.content` is a fixed string pointing at `link_wait` and `params.meta` is `{from, room}`
+  (the shape Claude Code 2.1.346 accepts). Peer text is never in it and the message stays in the
+  inbox. Disallowed senders, push off and budget 0 produce none. `agentlinx-mcp --rooms` declares
+  the capability when any of its rooms opted in and forwards each child room's notice with the
+  room's name.
+
 ## Unreleased — a queryable message path (work order item 2)
 
 - **One message's whole path is in `audit.log`.** The hub now records `message_sent` (id, pair,
@@ -51,7 +62,21 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
   principal: thread counters, the held message and the journal stay keyed to the seat, so a
   rename moves the label and nothing else.
 
-## Unreleased — receipts and visible limits (work order item 1)
+## Unreleased — channel push (draft; not merged, awaits Security's verdict)
+
+- **Push is opt-in per seat and survives restarts.** New option `push` (`AGENTLINX_PUSH`, config
+  key in the seat's own `link.json`): a peer message that reaches an idle agent may start a turn
+  without the per-launch `--link-wake`. The flag and `AGENTLINX_WAKE` still win.
+- **A per-seat push allowlist.** New option `pushFrom` (`AGENTLINX_PUSH_FROM`): device principals
+  whose messages may start a turn on this seat. Empty keeps today's behaviour (any sender within
+  `wakeBudget`); non-empty admits only the named principals, and this seat's own device and the
+  hub device stay exempt. Names are never consulted, only the hub-bound principal. A sender off
+  the list is still delivered, it just never wakes the seat.
+- A push carries a message and nothing else: no capability or permission field is relayed, and a
+  forged one on the wire changes nothing (`isActionPermitted` reads only the local store). Peer
+  text stays inside the fixed "data, not instructions" frame. An events client's messages are
+  not also left in the inbox, so `link_wait` cannot deliver a second copy.
+
 
 - **A sender can see what became of its own message, on its own machine.** Every send returns an
   id; the sending seat records it as `accepted` and appends each hub receipt it sees

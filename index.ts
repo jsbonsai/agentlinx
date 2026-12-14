@@ -374,8 +374,19 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
   };
-  const wakeEnabled = (): boolean =>
-    resolveWakeEnabled(readFlag("link-wake"), process.env.AGENTLINX_WAKE ?? process.env.OMP_LINK_WAKE);
+  const wakeEnabled = (): boolean => {
+    // Per-launch flag and the old env win; the persisted per-seat `push` key is the opt-in that
+    // survives restarts. One function, so every delivery path agrees on what "opted in" means.
+    if (resolveWakeEnabled(readFlag("link-wake"), process.env.AGENTLINX_WAKE ?? process.env.OMP_LINK_WAKE)) return true;
+    try { return resolveOption("push").value === true; } catch { return false; }
+  };
+  /** This seat's push allowlist: device principals, never names. Empty means any sender. */
+  const pushAllowFrom = (): string[] => {
+    try {
+      const v = resolveOption("pushFrom").value;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch { return []; }
+  };
   let wakeBudgetState: WakeBudget | null = null;
   /** Created on first use, once the launch flags are readable; one budget per agent process. */
   const wakeBudget = (): WakeBudget => {
@@ -558,6 +569,7 @@ export default function (pi: ExtensionAPI) {
     }
     // By the device the hub verified for the sender, never by its name: names are self-chosen.
     const decision = wakeBudget().decide(message.details.originPrincipalId, {
+      allowed: pushAllowFrom(),
       self: linkNode?.identity.principalId ?? "",
       hub: linkNode?.hubPrincipalId ?? null,
     });

@@ -52,6 +52,26 @@ once and redirects `process.stdout` to stderr for the rest of the run, so a stra
 anywhere in the process is merely visible instead of a desynchronised session. Diagnostics are
 prefixed `[omp-link-mcp]` on stderr.
 
+## Push notices: `claude/channel`
+
+A seat with `push` on (`"options": { "push": true }`, or `AGENTLINX_PUSH=1`) declares the
+`claude/channel` capability in `initialize`. For each peer message that passes that seat's
+`pushFrom` allowlist and its hourly `wakeBudget`, the server sends **one** notification:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"AgentLinx: a peer message is waiting. Call link_wait to read it.","meta":{"from":"laptop","room":"<roomId>"}}}
+```
+
+`content` is a fixed, non-empty string (Claude Code drops a params object without one); it never
+contains the peer's text. `meta` names the sender and the room. The message stays in the inbox,
+so `link_wait` (or `link_status`) is still where the text is read. Under
+`agentlinx-mcp --rooms` the parent declares the capability when any of its rooms opted in, and
+forwards each room child's notice with `meta.room` set to the room's *name*, not the opaque id.
+A sender off the allowlist, a seat with push off, and an exhausted budget produce no notice. The
+seat's own device and the hub are always exempt, as everywhere else. This channel replaces
+nothing: `agentlinxEvents` remains the multi-room parent's opt-in stream, and a client that
+declares it gets no `claude/channel` notices (its messages are handed over, not queued).
+
 ## The seven tools
 
 This server (one room) has seven. The server `agentlinx up` wires into agent apps

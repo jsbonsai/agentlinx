@@ -100,6 +100,11 @@ export interface LinkRuntime {
 
 export interface LinkHooks {
   onMessages(room: Room, msgs: LinkMessage[]): void;
+  /**
+   * The child's own `claude/channel` notice (already allowlisted and budgeted by the child, from
+   * the room's own `push`/`pushFrom`/`wakeBudget`). `params` is passed through untouched.
+   */
+  onChannelNotice?(room: Room, params: Record<string, unknown>): void;
   onRoster(room: Room, names: string[]): void;
   /** Phase, detail or roster changed. Fired only on a real change, never per poll. */
   onChange?(room: Room): void;
@@ -136,6 +141,9 @@ const WAIT_SEC = 20;
 const EVENTS_CAPABILITY = "agentlinxEvents";
 const EVENT_MESSAGES = "notifications/agentlinx/messages";
 const EVENT_CHANGED = "notifications/agentlinx/changed";
+// Mirrors src/mcp-server.ts. Literals on purpose: this module never imports the link core.
+const CHANNEL_CAPABILITY = "claude/channel";
+const CHANNEL_NOTICE = "notifications/claude/channel";
 
 /** How guidance names the CLI: `agentlinx` in a source checkout, else `npx -y agentlinx` (mirrors `src/mcp-server.ts`). */
 const AGENTLINX_CLI = (() => {
@@ -162,6 +170,8 @@ export class LinkConn {
   hasWait = false;
   /** The child accepted the push-events capability: messages and changes arrive as notifications. */
   hasEvents = false;
+  /** The child declared `claude/channel`: it will send content-free push notices. */
+  hasChannel = false;
   /** Was attached at least once in this child's life (decides whether backoff may reset). */
   everAttached = false;
   /** The child's own tools/list, kept so the multi-room server can pass the other tools through. */
@@ -310,6 +320,7 @@ export class LinkConn {
     }
     const caps = isRecord(init.result.capabilities) ? init.result.capabilities : {};
     this.hasEvents = isRecord(caps.experimental) && isRecord(caps.experimental[EVENTS_CAPABILITY]);
+    this.hasChannel = isRecord(caps.experimental) && isRecord(caps.experimental[CHANNEL_CAPABILITY]);
     this.notify("notifications/initialized");
     const list = await this.request("tools/list", {}, 10_000);
     const tools = isRecord(list.result) && Array.isArray(list.result.tools) ? list.result.tools : [];
@@ -376,6 +387,8 @@ export class LinkConn {
     if (this.phase === "dead") return;
     if (frame.method === EVENT_MESSAGES) {
       this.takeMessages(isRecord(frame.params) ? frame.params : undefined);
+    } else if (frame.method === CHANNEL_NOTICE) {
+      this.hooks.onChannelNotice?.(this.room, isRecord(frame.params) ? frame.params : {});
     } else if (frame.method === EVENT_CHANGED) {
       void this.pollStatus();
     }

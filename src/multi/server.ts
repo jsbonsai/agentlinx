@@ -23,6 +23,10 @@ import { createWireTrace } from "../wire-trace.js";
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+// Mirrors src/mcp-server.ts. A notice is fixed text plus who/where; never the peer's words.
+const CHANNEL_CAPABILITY = "claude/channel";
+const CHANNEL_NOTICE = "notifications/claude/channel";
+const CHANNEL_CONTENT = "AgentLinx: a peer message is waiting. Call link_wait to read it.";
 const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
@@ -373,6 +377,11 @@ class InvalidArguments extends Error {}
 
 export interface MultiServerOptions {
   rooms: Room[];
+  /**
+   * How this runtime pushes a notification to its own client (the multi-room parent's stdout or
+   * an HTTP session). Optional: a transport with no push channel simply gets no notices.
+   */
+  notify?: (frame: Record<string, unknown>) => void;
   /** The single-room launcher each child runs (bin/agentlinx-mcp.mjs or bin/omp-link-mcp.mjs). */
   childScript: string;
   /** Where each room child's stderr goes. */
@@ -418,6 +427,20 @@ export function createMultiRuntime(
   const queue: Queued[] = [];
   const waiters = new Set<Waiter>();
   let stopping = false;
+  const notify = (frame: Record<string, unknown>): void => { try { options.notify?.(frame); } catch {} };
+  // The capability belongs to the seat, and the seat's push setting lives in each room's own
+  // `link.json`: declare it when any of this server's rooms opted in (or the environment did).
+  const channelPush = (() => {
+    const env = process.env.AGENTLINX_PUSH;
+    if (typeof env === "string" && /^(1|true|yes|on)$/i.test(env.trim())) return true;
+    for (const room of options.rooms) {
+      try {
+        const doc = JSON.parse(fs.readFileSync(path.join(room.dir, "link.json"), "utf8"));
+        if (doc?.options?.push === true) return true;
+      } catch {}
+    }
+    return false;
+  })();
 
   const hooks = {
     onMessages(room: Room, msgs: LinkMessage[]) {
@@ -441,6 +464,19 @@ export function createMultiRuntime(
           w.resolve(taken);
         }
       }
+    },
+    onChannelNotice(room: Room, params: Record<string, unknown>) {
+      // The child already decided (its own allowlist and budget); this only re-labels the room,
+      // because the caller knows it by name and the child knows only the opaque room id.
+      const meta = isRecord(params.meta) ? params.meta : {};
+      notify({
+        jsonrpc: "2.0",
+        method: CHANNEL_NOTICE,
+        params: {
+          content: CHANNEL_CONTENT,
+          meta: { from: str(meta.from) ?? "peer", room: room.name },
+        },
+      });
     },
     onRoster() {},
     log,
@@ -773,7 +809,10 @@ export function createMultiRuntime(
           id,
           result: {
             protocolVersion: negotiate(params),
-            capabilities: { tools: { listChanged: false } },
+            capabilities: {
+              tools: { listChanged: false },
+              ...(channelPush ? { experimental: { [CHANNEL_CAPABILITY]: {} } } : {}),
+            },
             serverInfo: { name: "agentlinx-mcp", title: "AgentLinx (multi-room)", version },
             instructions:
               `AgentLinx connects this agent to peer AI agents across ${slots.length} room(s): ${roomNames()}. `
@@ -865,7 +904,7 @@ export function startMultiServer(options: MultiServerOptions): { stop(): Promise
     } catch {}
   };
 
-  const core = createMultiRuntime(options, log);
+  const core = createMultiRuntime({ ...options, notify: send }, log);
 
   function onLine(line: string): void {
     if (!line.trim()) return;

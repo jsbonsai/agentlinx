@@ -32,6 +32,7 @@
  */
 
 import { getOption } from "./options.js";
+import { WakeBudget } from "./wake.js";
 import { Reconnector } from "./reconnect.js";
 import { AskBroker } from "./ask.js";
 import * as fs from "node:fs";
@@ -60,6 +61,19 @@ import { createWireTrace } from "./wire-trace.js";
 
 // Push-event contract with the multi-room parent (`src/multi/room-conn.ts` imports these).
 export const EVENTS_CAPABILITY = "agentlinxEvents";
+/**
+ * The Claude channel: a *notice* that a peer message is waiting, for a seat that opted into push.
+ * Unlike EVENTS_CAPABILITY it carries no message content and does not take the message out of the
+ * inbox — the model still fetches it with `link_wait`. Declared only on a seat with `push` on.
+ */
+export const CLAUDE_CHANNEL_CAPABILITY = "claude/channel";
+export const CLAUDE_CHANNEL_NOTICE = "notifications/claude/channel";
+/**
+ * The only text a channel notice carries: fixed, server-written, and identical for every sender.
+ * Claude Code 2.1.346 dropped a params object without `content`; it must be a non-empty string,
+ * and it must never be peer text, so the peer's words stay in the inbox for `link_wait`.
+ */
+export const CLAUDE_CHANNEL_CONTENT = "AgentLinx: a peer message is waiting. Call link_wait to read it.";
 export const EVENT_MESSAGES = "notifications/agentlinx/messages";
 export const EVENT_CHANGED = "notifications/agentlinx/changed";
 
@@ -329,6 +343,19 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
   // multi-room parent does: an ordinary MCP host never sees a notification it did not opt into.
   let eventsEnabled = false;
   let changeScheduled = false;
+  /**
+   * `push` (opt-in, per seat) turns on the Claude channel: for each peer message that passes the
+   * seat's `pushFrom` allowlist and its hourly `wakeBudget`, one notice names the sender, the
+   * room and `link_wait`. Peer text is never copied into it, and the message stays in the inbox.
+   */
+  const channelPush = (() => { try { return getOption<boolean>("push") === true; } catch { return false; } })();
+  const channelAllowlist = (() => {
+    try {
+      const v = getOption<string[]>("pushFrom");
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch { return []; }
+  })();
+  const channelBudget = new WakeBudget((() => { try { return Number(getOption<number>("wakeBudget")) || 0; } catch { return 0; } })());
 
   /**
    * Tell an opted-in client that phase, detail or roster may have changed. Coalesced to one
@@ -416,6 +443,28 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
       receivedAt: Date.now(),
       originPrincipalId: msg.originPrincipalId,
     };
+    // Claude channel: a content-free notice, so a host that opted into push can start a turn
+    // without being told what the message says. Budgeted and allowlisted here, before the events
+    // branch, because the multi-room parent is itself an events client and forwards this notice
+    // to its own caller. The message is queued below (or handed over in events mode), so
+    // `link_wait` remains the only place the peer's text is read.
+    if (channelPush) {
+      const decision = channelBudget.decide(received.originPrincipalId, {
+        self: node.identity.principalId,
+        hub: node.hubPrincipalId,
+        allowed: channelAllowlist,
+      });
+      if (decision.wake) {
+        send({
+          jsonrpc: "2.0",
+          method: CLAUDE_CHANNEL_NOTICE,
+          params: {
+            content: CLAUDE_CHANNEL_CONTENT,
+            meta: { from: received.from, room: node.roomId },
+          } as unknown as JsonValue,
+        });
+      }
+    }
     if (eventsEnabled) {
       // The client owns the queue: hand the message over now instead of holding it for a poll.
       send({ jsonrpc: "2.0", method: EVENT_MESSAGES, params: { messages: [received] } as unknown as JsonValue });
@@ -1227,9 +1276,17 @@ export function startMcpServer(options: McpServerOptions = {}): McpServerHandle 
         }
         sendResult(id, {
           protocolVersion: negotiateVersion(params),
-          capabilities: eventsEnabled
-            ? { tools: { listChanged: false }, experimental: { [EVENTS_CAPABILITY]: {} } }
-            : { tools: { listChanged: false } },
+          capabilities: {
+            tools: { listChanged: false },
+            ...(eventsEnabled || channelPush
+              ? {
+                experimental: {
+                  ...(eventsEnabled ? { [EVENTS_CAPABILITY]: {} } : {}),
+                  ...(channelPush ? { [CLAUDE_CHANNEL_CAPABILITY]: {} } : {}),
+                },
+              }
+              : {}),
+          },
           serverInfo: { name: SERVER_NAME, title: "omp-link", version },
           instructions: INSTRUCTIONS,
         });
