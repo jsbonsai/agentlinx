@@ -60,6 +60,14 @@ export const OPTIONS: readonly OptionSpec[] = Object.freeze([
     doc: "With --link-wake: how many times per hour other agents may wake this seat. 0: never. OMP_LINK_WAKE_BUDGET is still read.",
   },
   {
+    name: "push", type: "bool", default: false, env: "AGENTLINX_PUSH",
+    doc: "Per-seat opt-in, persisted in this seat's link.json: a peer message that reaches an idle agent may start a turn (a push). The per-launch `--link-wake` flag and AGENTLINX_WAKE still work and win; this key makes the opt-in survive restarts. Wakes stay budgeted by `wakeBudget`.",
+  },
+  {
+    name: "pushFrom", type: "list", default: [], env: "AGENTLINX_PUSH_FROM",
+    doc: "This seat's push allowlist: device principals whose messages may start a turn here. Empty: any sender within the budget. Self and the hub device are always exempt; names are never consulted, only the hub-bound principal. A sender left off the list is still delivered to the inbox, it just never wakes this seat.",
+  },
+  {
     name: "inviteDefaultGrants", type: "list", default: ["message"], env: "AGENTLINX_INVITE_DEFAULT_GRANTS",
     doc: "On a hub: what a device that joins by invite may do before anyone raises it, besides what the invite itself grants. Comma-separated from: message, observe, inspectMetadata, readContent, readDiff, fileInbox. Default message only; add observe if peers should see link_peer_status and the roster.",
   },

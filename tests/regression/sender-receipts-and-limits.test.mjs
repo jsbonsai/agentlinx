@@ -95,38 +95,50 @@ after(() => {
 });
 
 describe("REGRESSION WO-002 A/B: the sender's own receipt record", () => {
-  let hub, sender, hubDir, senderDir, inbox = [], seen = [];
+  // One hub per test, with its own expiry. A hold that must survive every CLI call needs a long
+  // TTL (each `cli()` spawns a node process, which can outlast a short one); the expiry test needs
+  // a short one. Sharing a hub made the pair a race in both directions.
+  let hubA, senderA, dirHubA, dirSenderA;
+  let hubB, senderB, dirHubB, dirSenderB;
+  const inbox = [], seen = [];
+
+  async function makePair(prefix, holdExpiryMs) {
+    const hubDir = mkTmp(`${prefix}-hub-`);
+    const senderDir = mkTmp(`${prefix}-sender-`);
+    writeHubConfig(hubDir, { holdExpiryMs, messageReceiptMs: 100 });
+    const hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "hub", holdEvery: 1 });
+    await hub.startHub();
+    const sender = new LinkNode({ port: 0, customOmpDir: senderDir, terminalName: "sender" });
+    sender.onMessage = (m) => { inbox.push(m); seen.push(m.id); };
+    await pairToHub(hub, sender);
+    writeRoom(senderDir, hub, hub.port);
+    return { hub, sender, hubDir, senderDir };
+  }
 
   before(async () => {
     const logDir = mkTmp("sr-log-");
     setCustomAuditLogPath(path.join(logDir, "audit.log"));
-    hubDir = mkTmp("sr-hub-");
-    senderDir = mkTmp("sr-sender-");
-    writeHubConfig(hubDir, { holdExpiryMs: 600, messageReceiptMs: 100 });
-    hub = new LinkNode({ port: 0, bindHost: "127.0.0.1", customOmpDir: hubDir, terminalName: "hub", holdEvery: 1 });
-    await hub.startHub();
-    sender = new LinkNode({ port: 0, customOmpDir: senderDir, terminalName: "sender" });
-    sender.onMessage = (m) => { inbox.push(m); seen.push(m.id); };
-    await pairToHub(hub, sender);
-    writeRoom(senderDir, hub, hub.port);
+    // A: the hold must survive the CLI calls this test makes (long).
+    ({ hub: hubA, sender: senderA, hubDir: dirHubA, senderDir: dirSenderA } = await makePair("sr-a", 60_000));
+    // B: the same pair, on a hub whose holds expire while the test watches (short).
+    ({ hub: hubB, sender: senderB, hubDir: dirHubB, senderDir: dirSenderB } = await makePair("sr-b", 600));
   });
 
   after(async () => {
-    try { await sender?.stop(); } catch {}
-    try { await hub?.stop(); } catch {}
+    for (const node of [senderA, senderB, hubA, hubB]) { try { await node?.stop(); } catch {} }
   });
 
   test("A: accepted then held at once, and the CLI names the exact release command", async () => {
-    const sent = await sender.sendMessageDetailed("hub", "work-1");
+    const sent = await senderA.sendMessageDetailed("hub", "work-1");
     assert.strictEqual(sent.delivered, false);
     assert.strictEqual(sent.reason, "held for the owner");
     assert.ok(typeof sent.id === "string" && sent.id.length > 8, "the sender quotes this id");
 
-    const held = entry(senderDir, sent.id);
+    const held = entry(dirSenderA, sent.id);
     assert.ok(held, "the sender recorded its own send");
     assert.deepStrictEqual(held.events.map((e) => e.state), ["accepted", "held"]);
 
-    const viaCli = cli(senderDir, ["receipts", sent.id]);
+    const viaCli = cli(dirSenderA, ["receipts", sent.id]);
     assert.strictEqual(viaCli.code, 0, viaCli.stderr);
     assert.match(viaCli.stdout, /: held/);
     assert.match(viaCli.stdout, new RegExp(`agentlinx release ${sent.id}`), "the release command names the held id");
@@ -134,39 +146,38 @@ describe("REGRESSION WO-002 A/B: the sender's own receipt record", () => {
 
     // Control: the record says held and nothing stronger until the hub says so.
     await sleep(200);
-    assert.deepStrictEqual(entry(senderDir, sent.id).events.map((e) => e.state), ["accepted", "held"]);
+    assert.deepStrictEqual(entry(dirSenderA, sent.id).events.map((e) => e.state), ["accepted", "held"]);
 
-    const heldId = hub.getHeldMessages()[0].id;
-    assert.strictEqual(hub.approveMessage(heldId), true);
+    const heldId = hubA.getHeldMessages()[0].id;
+    assert.strictEqual(hubA.approveMessage(heldId), true);
     assert.ok(
-      await pollUntil(() => entry(senderDir, sent.id)?.events.some((e) => e.state === "delivered")),
+      await pollUntil(() => entry(dirSenderA, sent.id)?.events.some((e) => e.state === "delivered")),
       "release must reach the sender's own record as delivered",
     );
-    assert.deepStrictEqual(entry(senderDir, sent.id).events.map((e) => e.state), ["accepted", "held", "delivered"]);
-    const after = cli(senderDir, ["receipts", sent.id]);
+    assert.deepStrictEqual(entry(dirSenderA, sent.id).events.map((e) => e.state), ["accepted", "held", "delivered"]);
+    const after = cli(dirSenderA, ["receipts", sent.id]);
     assert.match(after.stdout, /: delivered/);
 
     // Control: a second message is held for the same reason, and its record does not claim
     // anything the hub did not say — no delivered, no invented state.
-    const second = await sender.sendMessageDetailed("hub", "work-2");
+    const second = await senderA.sendMessageDetailed("hub", "work-2");
     await sleep(200);
-    assert.deepStrictEqual(entry(senderDir, second.id).events.map((e) => e.state), ["accepted", "held"]);
+    assert.deepStrictEqual(entry(dirSenderA, second.id).events.map((e) => e.state), ["accepted", "held"]);
     assert.notStrictEqual(second.id, sent.id, "each send gets its own id");
   });
 
   test("B: a hold that expires turns the sender's record to expired, not silently held", async () => {
-    for (const h of hub.getHeldMessages()) assert.strictEqual(hub.approveMessage(h.id), true);
-    const sent = await sender.sendMessageDetailed("hub", "work-expiring");
+    const sent = await senderB.sendMessageDetailed("hub", "work-expiring");
     assert.strictEqual(sent.reason, "held for the owner");
-    assert.deepStrictEqual(entry(senderDir, sent.id).events.map((e) => e.state), ["accepted", "held"]);
+    assert.deepStrictEqual(entry(dirSenderB, sent.id).events.map((e) => e.state), ["accepted", "held"]);
     // The expiry receipt arrives after the sender's wait ended: the late-receipt path.
     assert.ok(
-      await pollUntil(() => entry(senderDir, sent.id)?.events.some((e) => e.state === "expired"), 5_000),
+      await pollUntil(() => entry(dirSenderB, sent.id)?.events.some((e) => e.state === "expired"), 5_000),
       "the sender must learn the hold expired",
     );
-    const expired = entry(senderDir, sent.id).events.find((e) => e.state === "expired");
+    const expired = entry(dirSenderB, sent.id).events.find((e) => e.state === "expired");
     assert.strictEqual(expired.reason, "hold-expired");
-    const viaCli = cli(senderDir, ["receipts", sent.id]);
+    const viaCli = cli(dirSenderB, ["receipts", sent.id]);
     assert.strictEqual(viaCli.code, 0, viaCli.stderr);
     assert.match(viaCli.stdout, /: expired/);
   });

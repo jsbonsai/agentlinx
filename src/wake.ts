@@ -28,6 +28,13 @@ export interface WakeTrust {
   self: string;
   /** The hub's device principal, when known. */
   hub: string | null | undefined;
+  /**
+   * This seat's push allowlist (`pushFrom`): device principals whose messages may start a turn
+   * here. Empty means "any sender within the budget". Self and hub are always exempt whatever it
+   * says; a principal not on it is never woken, even with budget left. Names are never consulted:
+   * a peer chooses its own name, so only the hub-bound principal counts.
+   */
+  allowed?: readonly string[];
 }
 
 /** `--link-wake` / `OMP_LINK_WAKE`: the flag wins; the env accepts `1`, `true`, `yes`, `on`. */
@@ -61,6 +68,17 @@ export function isWakeExempt(senderPrincipal: string | null | undefined, trust: 
   return typeof trust.hub === "string" && trust.hub.length > 0 && senderPrincipal === trust.hub;
 }
 
+/**
+ * May this sender push at all? The exemptions are not gated by the allowlist (a local sibling
+ * and the room owner are not peers pushing at this seat). Any other sender must be named when
+ * the allowlist is non-empty.
+ */
+export function isWakeAllowed(senderPrincipal: string | null | undefined, trust: WakeTrust): boolean {
+  const allowed = trust.allowed ?? [];
+  if (allowed.length === 0) return true;
+  return typeof senderPrincipal === "string" && senderPrincipal.length > 0 && allowed.includes(senderPrincipal);
+}
+
 export interface WakeDecision {
   /** Start a turn for this message. */
   wake: boolean;
@@ -73,11 +91,16 @@ export interface WakeDecision {
 export class WakeBudget {
   private stamps: number[] = [];
   private noticePosted = false;
+  // Plain fields, assigned in the constructor. A parameter property (`constructor(readonly x: T)`)
+  // is TypeScript-only syntax that Node's strip-only mode rejects at load time, and the MCP
+  // launcher imports this file: `agentlinx-mcp` failed to start on a runtime without tsx.
+  readonly perHour: number;
+  private readonly now: () => number;
 
-  constructor(
-    readonly perHour: number = DEFAULT_WAKE_BUDGET,
-    private readonly now: () => number = Date.now,
-  ) {}
+  constructor(perHour: number = DEFAULT_WAKE_BUDGET, now: () => number = Date.now) {
+    this.perHour = perHour;
+    this.now = now;
+  }
 
   /** Wakes spent in the current sliding hour. */
   used(): number {
@@ -88,6 +111,9 @@ export class WakeBudget {
   /** Decide for one message that reached an idle agent. Spends a wake when it allows one. */
   decide(senderPrincipal: string | null | undefined, trust: WakeTrust): WakeDecision {
     if (isWakeExempt(senderPrincipal, trust)) return { wake: true, exempt: true, notice: null };
+    // Not on this seat's push allowlist: the message is still delivered, it simply never starts
+    // a turn. No notice is posted; being off one seat's list is not a budget event.
+    if (!isWakeAllowed(senderPrincipal, trust)) return { wake: false, exempt: false, notice: null };
     this.prune();
     if (this.stamps.length < this.perHour) {
       this.stamps.push(this.now());
